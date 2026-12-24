@@ -64,12 +64,19 @@ services:
 
   backup:
     <<: *app
-    environment: *owner
+    environment:
+      <<: *owner
+      # Storage on another server for a copy of each backup. See deploy/README.md.
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_REGION: ${BACKUP_S3_REGION:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_KEY_ID: ${BACKUP_S3_KEY_ID:-}
+      BACKUP_S3_SECRET: ${BACKUP_S3_SECRET:-}
     command: python -m app.backup daily /backups
     volumes: [backups:/backups]
     depends_on: { setup: { condition: service_completed_successfully } }
-    healthcheck: # Unhealthy when the newest backup is older than 26 hours.
-      test: test -n "$$(find /backups -name '*.dump' -mmin -1560)"
+    healthcheck: # Unhealthy when the newest backup, or its copy, is older than 26 hours.
+      test: python -m app.backup healthy /backups
       interval: 10m
       start_period: 2m
 

@@ -127,6 +127,18 @@ def update(
         raise HTTPException(404, "Not found")
 
 
+def locked_until(caller: Caller) -> date | None:
+    """The last day of the months that the owner or accountant has locked."""
+    return caller.db.execute("SELECT locked_until FROM businesses").fetchone()["locked_until"]
+
+
+def refuse_locked(caller: Caller, day: date) -> None:
+    last = locked_until(caller)
+    if last and day <= last:
+        raise HTTPException(409, f"The books are locked up to {last:%d-%m-%Y}. Choose a later date, or "
+                                 "ask the owner to open that month.")
+
+
 def one_store(caller: Caller) -> UUID:
     """The store that a change belongs to. A business with one store never has to say."""
     if caller.store:

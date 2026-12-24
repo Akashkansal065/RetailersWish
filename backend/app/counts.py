@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.core import Caller, every_store, lock, needs, one_store
 from app.fields import Name
-from app.stock import Move, enter
+from app.stock import AVERAGE, Move, enter
 
 router = APIRouter()
 
@@ -50,7 +50,7 @@ def compare(caller: Caller, count: dict) -> list[dict]:
             " AND m.store_id = %(store)s AND m.at <= n.last), 0)::bigint"
         )
     rows = caller.db.execute(
-        f"SELECT n.item_id, i.name, i.unit, i.pack, i.barcode, i.cost, n.counted, n.last, "
+        f"SELECT n.item_id, i.name, i.unit, i.pack, i.barcode, {AVERAGE} AS cost, n.counted, n.last, "
         f"       {expected} AS expected FROM ("
         "  SELECT item_id, sum(qty)::bigint AS counted, max(at) AS last FROM stock_count_entries "
         "  WHERE count_id = %(count)s GROUP BY item_id) n JOIN items i ON i.id = n.item_id "
@@ -88,7 +88,7 @@ def count(count_id: UUID, caller: See):
         # In stock by the system, but not counted by anyone.
         found["missed"] = caller.db.execute(
             "SELECT i.id AS item_id, i.name, i.unit, i.pack, sum(m.qty)::bigint AS expected "
-            "FROM stock_moves m JOIN items i ON i.id = m.item_id WHERE m.store_id = %(store)s "
+            "FROM stock_totals m JOIN items i ON i.id = m.item_id WHERE m.store_id = %(store)s "
             "AND NOT EXISTS (SELECT FROM stock_count_entries n "
             "  WHERE n.count_id = %(count)s AND n.item_id = i.id) "
             "GROUP BY i.id HAVING sum(m.qty) <> 0 ORDER BY i.name",
@@ -156,7 +156,7 @@ def finish_count(count_id: UUID, body: Finish, caller: Edit):
         raise HTTPException(422, "A counted quantity is below zero. Correct it first.")
     if body.missed_are_gone:
         for row in caller.db.execute(
-            "SELECT item_id, sum(qty)::bigint AS qty FROM stock_moves WHERE store_id = %s "
+            "SELECT item_id, sum(qty)::bigint AS qty FROM stock_totals WHERE store_id = %s "
             "GROUP BY item_id", (found["store_id"],),
         ).fetchall():
             changes.setdefault(row["item_id"], -row["qty"])

@@ -16,8 +16,10 @@ from app.core import (
     financial_year,
     fingerprint,
     lock,
+    locked_until,
     needs,
     one_store,
+    today,
 )
 from app.documents import Line
 from app.fields import MAX_AMOUNT, Free, Note, Paise, Qty
@@ -144,6 +146,8 @@ def add_purchase(body: Purchase, caller: Edit):
         "party_id": supplier["id"], "party_name": supplier["name"],
         "party_gstin": supplier["gstin"], "gst_scheme": business["gst_scheme"],
         "supplier_ref": body.supplier_ref.strip(), "supplier_date": body.supplier_date,
+        # That month's GST may be filed already, so a late bill counts from today.
+        "tax_day": today() if (last := locked_until(caller)) and body.supplier_date <= last else None,
         "round_off": difference, "note": body.note, "order_id": body.order_id, "request_hash": request_hash,
     }, lines)
     serials.receive(caller, body.id, lines, [line.serials for line in body.lines])

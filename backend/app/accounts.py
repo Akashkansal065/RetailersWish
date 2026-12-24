@@ -21,8 +21,10 @@ from app.core import (
     financial_year,
     fingerprint,
     lock,
+    locked_until,
     needs,
     one_store,
+    refuse_locked,
     today,
     update,
 )
@@ -128,20 +130,27 @@ def balances(caller: Caller, before: datetime, since: datetime | None = None) ->
 
 
 def stock_value(caller: Caller, before: datetime) -> int:
-    """Stock at the last known cost. Goods between two stores still count."""
-    now = before > datetime.now(UTC)
+    """Stock at its average cost at that moment. Goods between two stores still count.
+
+    Starts from what is there now and takes off what moved since, so a recent day
+    does not need years of movements.
+    """
+    cost = "coalesce(i.avg_cost, i.cost)"
+    if before <= datetime.now(UTC):
+        cost = (
+            "coalesce((SELECT coalesce(n.avg_cost, n.cost) FROM stock_moves n "
+            "  WHERE n.business_id = i.business_id AND n.item_id = i.id AND n.at < %(before)s "
+            f"    AND coalesce(n.avg_cost, n.cost) IS NOT NULL ORDER BY n.at DESC LIMIT 1), {cost})"
+        )
     return caller.db.execute(
-        "SELECT coalesce(sum(round(qty * cost / 1000.0)), 0)::bigint AS n FROM ("
-        "  SELECT greatest(sum(m.qty), 0) AS qty, CASE WHEN %(now)s THEN coalesce(i.cost, old.cost) "
-        "    ELSE coalesce(old.cost, i.cost) END AS cost "
-        "  FROM stock_moves m JOIN items i ON i.id = m.item_id "
-        "  LEFT JOIN LATERAL (SELECT n.cost FROM stock_moves n WHERE n.business_id = i.business_id "
-        "    AND n.item_id = i.id AND n.at < %(before)s AND n.cost IS NOT NULL "
-        "    ORDER BY n.at DESC LIMIT 1) old ON true "
-        "  WHERE m.at < %(before)s AND NOT EXISTS (SELECT FROM transfers t WHERE t.id = m.transfer_id "
-        "    AND NOT EXISTS (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id "
-        "      AND r.at < %(before)s)) "
-        "  GROUP BY i.id, old.cost) s", {"before": before, "now": now},
+        f"SELECT coalesce(sum(round(q.qty * {cost} / 1000.0)), 0)::bigint AS n FROM ("
+        "  SELECT item_id, sum(qty) AS qty FROM (SELECT item_id, qty FROM stock_totals "
+        "    UNION ALL SELECT item_id, -qty FROM stock_moves WHERE at >= %(before)s "
+        "    UNION ALL SELECT l.item_id, l.qty FROM transfer_lines l "
+        "      JOIN transfers t ON t.id = l.transfer_id WHERE t.at < %(before)s "
+        "      AND NOT EXISTS (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id "
+        "        AND r.at < %(before)s)) x GROUP BY item_id HAVING sum(qty) > 0) q "
+        "JOIN items i ON i.id = q.item_id", {"before": before},
     ).fetchone()["n"]
 
 
@@ -256,6 +265,7 @@ def add_journal(caller: Caller, body: Journal, reverses: UUID | None = None) -> 
         return old
     if sum(line.amount for line in body.lines) or not all(line.amount for line in body.lines):
         raise HTTPException(422, "The debits and credits must be the same, and no line may be empty")
+    refuse_locked(caller, body.day)
     if body.day > today() or body.day.year < 2000:
         raise HTTPException(422, "The date is wrong")
     if not reverses:
@@ -348,6 +358,29 @@ def cancel_journal(journal_id: UUID, body: Cancel, caller: Edit):
                         lines=[JournalLine(**line) for line in lines]), journal_id,
     )
     caller.store = before
+
+
+# ---- Locking finished months ----
+
+
+class Lock(BaseModel):
+    until: date | None  # None opens every month
+
+
+@router.get("/api/books-lock")
+def books_lock(caller: Annotated[Caller, needs(
+    "money.accounts.view", "reports.books.view", "purchases.bills.edit",
+)]):
+    return {"until": locked_until(caller)}
+
+
+@router.post("/api/books-lock", status_code=204)
+def lock_books(body: Lock, caller: Annotated[Caller, needs("money.lock.edit")]):
+    """After this, nothing can be entered in the books up to that day. The change history
+    shows who locked or opened a month."""
+    if body.until and body.until >= today():
+        raise HTTPException(422, "Only days that are over can be locked")
+    caller.db.execute("UPDATE businesses SET locked_until = %s", (body.until,))
 
 
 # ---- Profit and loss, and the balance sheet ----

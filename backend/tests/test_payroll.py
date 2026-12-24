@@ -231,6 +231,17 @@ def test_a_cancelled_payslip_leaves_no_trace_in_the_books(shop, admin):
     assert uneven(shop, admin) == []
 
 
+def test_a_locked_month_takes_no_payslip_and_loses_none(shop):
+    ravi, meena = employ(shop), employ(shop, "Meena")
+    made = slip(shop, ravi)
+    assert make(shop, made).status_code == 204
+    shop.ok("POST", "/api/books-lock", json={"until": str(LAST)})
+    assert make(shop, slip(shop, meena)).status_code == 409
+    assert shop.owner.post(f"/api/payslips/{made['id']}/cancel").status_code == 409
+    shop.ok("POST", "/api/books-lock", json={"until": None})
+    shop.ok("POST", f"/api/payslips/{made['id']}/cancel")
+
+
 def test_the_salary_is_a_cost_of_its_own_month(shop):
     ravi = employ(shop)
     assert make(shop, slip(shop, ravi)).status_code == 204

@@ -19,6 +19,7 @@ from app import (
     employees,
     field,
     gstr1,
+    gstr2b,
     help,
     items,
     loyalty,
@@ -65,7 +66,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 ROUTERS = [m.router for m in (
     sign_in, staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
     reports, offers, loyalty, stock, serials, counts,
-    sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1,
+    sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1, gstr2b,
     online, einvoice, employees, payroll, subscriptions, help,
     medical, price_lists, dues, field, trips,
 )]

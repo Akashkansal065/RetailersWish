@@ -102,12 +102,35 @@ docker compose logs --tail 5 backup
 docker compose ps backup      # "unhealthy" means there is no recent backup
 ```
 
-**These backups are on the same server, so they are lost if the server is lost.**
-Copy them somewhere else every day, for example from another computer:
+**These backups are on the same server, so they are lost if the server is lost.** Let the
+server copy each one to storage elsewhere. Any storage that works like Amazon S3 will do.
+
+1. Make a bucket with another company or in another place than the server, in India if you
+   can. Keep it private, turn on encryption, and add a rule that deletes files after 30 days.
+2. Make a key that may only add files to this bucket (`s3:PutObject`). Someone who breaks
+   into the server then cannot read or delete the copies. If the storage can keep old
+   versions, turn that on too, so that a copy cannot be overwritten either.
+3. Add these to `.env`, with your own values, and run `docker compose up -d`:
+
+```sh
+BACKUP_S3_ENDPOINT=https://s3.ap-south-1.amazonaws.com
+BACKUP_S3_REGION=ap-south-1
+BACKUP_S3_BUCKET=my-shop-backups
+BACKUP_S3_KEY_ID=...
+BACKUP_S3_SECRET=...
+```
+
+4. Run `docker compose run --rm backup python -m app.backup copy /backups` and look in the
+   bucket for the files. From then on a failed copy is tried again every 10 minutes, and
+   "unhealthy" also means that there is no recent copy.
+
+Without such storage, copy the files yourself every day from another computer:
 
 ```sh
 docker compose cp backup:/backups ./copy-of-backups
 ```
+
+Once in a while, download a copy and restore it on another computer.
 
 To restore into a new, empty server, install as above, do not create a shop, and then:
 

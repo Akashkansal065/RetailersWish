@@ -2,10 +2,15 @@
 
 python -m app.backup create backups/
 python -m app.backup check backups/20261224-103000.dump
+python -m app.backup copy backups/
 python -m app.backup daily backups/
+python -m app.backup healthy backups/
 
 "daily" keeps running: it makes and checks a backup every night at 2:00 in India,
-and keeps each one for 30 days. All need ADMIN_DATABASE_URL, pg_dump and pg_restore. "check" restores into a
+and keeps each one for 30 days. With the BACKUP_S3_ settings it also copies each one to
+storage on another server, and tries again every 10 minutes until that works. "copy" does
+only that, once. "healthy" fails when there is no backup, or no copy, from the last 26 hours.
+The rest need ADMIN_DATABASE_URL, pg_dump and pg_restore. "check" restores into a
 temporary database, compares every table's row count with the count taken at
 backup time, and then drops the temporary database.
 """
@@ -24,9 +29,11 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from app.core import IST
+from app.offsite import send, storage
 
 KEEP = timedelta(days=30)
 HOUR = 2
+RECENT = timedelta(hours=26)
 
 
 def row_counts(db) -> dict[str, int]:
@@ -94,6 +101,7 @@ def remove_old(folder: Path, now: datetime) -> None:
         if made_at(dump) < now - KEEP:
             dump.unlink()
             dump.with_suffix(".json").unlink(missing_ok=True)
+            dump.with_suffix(".copied").unlink(missing_ok=True)
 
 
 def due(folder: Path, now: datetime) -> bool:
@@ -116,6 +124,26 @@ def nightly(folder: Path) -> None:
     remove_old(folder, datetime.now(UTC))
 
 
+def copy(folder: Path) -> int:
+    """Copy the backups that are not on the other server yet, the newest first."""
+    to = storage()
+    waiting = [
+        dump for dump in sorted(folder.glob("*.dump"), reverse=True)
+        if not dump.with_suffix(".copied").exists()
+    ] if to else []
+    for dump in waiting:
+        send(dump.with_suffix(".json"), to)
+        send(dump, to)
+        dump.with_suffix(".copied").touch()
+        print(f"Copied {dump.name} to {to.bucket}")
+    return len(waiting)
+
+
+def healthy(folder: Path, now: datetime) -> bool:
+    kind = "*.copied" if storage() else "*.dump"
+    return any(made_at(file) > now - RECENT for file in folder.glob(kind))
+
+
 def daily(folder: Path) -> None:
     while True:
         if due(folder, datetime.now(UTC)):
@@ -123,16 +151,26 @@ def daily(folder: Path) -> None:
                 nightly(folder)
             except Exception as error:  # noqa: BLE001 - tonight's problem must not end the backups.
                 print(f"BACKUP FAILED: {error}", file=sys.stderr)
+        try:
+            copy(folder)
+        except Exception as error:  # noqa: BLE001
+            print(f"COPYING THE BACKUP FAILED: {error}", file=sys.stderr)
         time.sleep(600)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("create", "check", "daily"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("create", "check", "copy", "daily", "healthy"):
         sys.exit(__doc__)
     path = Path(sys.argv[2])
     if sys.argv[1] == "daily":
         daily(path)
     elif sys.argv[1] == "create":
         print(f"Saved {create(path)}")
+    elif sys.argv[1] == "copy":
+        if not storage():
+            sys.exit("Set BACKUP_S3_ENDPOINT and the other BACKUP_S3_ settings first")
+        print(f"{copy(path)} copied")
+    elif sys.argv[1] == "healthy":
+        sys.exit(not healthy(path, datetime.now(UTC)))
     else:
         print(f"Restored and matched {sum(check(path).values())} rows")

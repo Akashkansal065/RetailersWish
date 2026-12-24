@@ -2,15 +2,17 @@
 
 from datetime import datetime
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from psycopg.errors import ForeignKeyViolation
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.core import Caller, every_store, lock, needs, one_store, update
 from app.fields import Address, City, Gstin, Licence, Name, Note, Phone, Pincode
 from app.money import Payment, record, reverse_money
+from app.sheets import MAX_ROWS, cell, read_file, read_rows
 
 router = APIRouter()
 
@@ -135,6 +137,16 @@ def reverse_payment(caller: Caller, party_id: UUID, entry_id: UUID) -> None:
         reverse_money(caller, one)
 
 
+def insert_party(caller: Caller, kind: str, party: NewParty) -> None:
+    values = party.model_dump(exclude={"opening"}) | {"business_id": caller.business_id, "kind": kind}
+    caller.db.execute(
+        f"INSERT INTO parties ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
+        list(values.values()),
+    )
+    if party.opening:
+        add_entry(caller, party.id, party.opening, "opening")
+
+
 def add_routes(kind: str) -> None:
     """The same routes for customers and for suppliers, each with its own permissions."""
     path, feature = f"/api/{kind}s", f"{kind}s"
@@ -164,17 +176,15 @@ def add_routes(kind: str) -> None:
         lock(caller, body.id)
         if caller.db.execute("SELECT 1 FROM parties WHERE id = %s", (body.id,)).fetchone():
             return {"id": body.id}
-        values = body.model_dump(exclude={"opening"}) | {"business_id": caller.business_id, "kind": kind}
         try:
-            caller.db.execute(
-                f"INSERT INTO parties ({', '.join(values)}) "
-                f"VALUES ({', '.join(['%s'] * len(values))})", list(values.values()),
-            )
+            insert_party(caller, kind, body)
         except ForeignKeyViolation:
             raise HTTPException(404, "No such beat or price list") from None
-        if body.opening:
-            add_entry(caller, body.id, body.opening, "opening")
         return {"id": body.id}
+
+    @router.post(path + "/import", name=f"import {feature}")
+    async def bring(request: Request, caller: edit, save: bool = False):
+        return await run_in_threadpool(import_parties, caller, kind, await read_file(request), save)
 
     @router.patch(path + "/{party_id}", status_code=204, name=f"edit {kind}")
     def change(party_id: UUID, body: change_of, caller: edit):
@@ -222,6 +232,100 @@ def add_routes(kind: str) -> None:
     def cancel_payment(party_id: UUID, entry_id: UUID, caller: pay):
         find_party(caller, party_id, kind)
         reverse_payment(caller, party_id, entry_id)
+
+
+# ---- Import ----
+
+COLUMNS = {
+    "name": "name", "customer": "name", "customer name": "name", "supplier": "name",
+    "supplier name": "name", "party name": "name", "phone": "phone", "mobile": "phone",
+    "phone number": "phone", "mobile number": "phone", "gstin": "gstin", "gst number": "gstin",
+    "address": "address", "town": "city", "city": "city", "pin code": "pincode", "pincode": "pincode",
+    "opening due": "opening", "opening balance": "opening", "due": "opening", "balance": "opening",
+    "drug licence": "drug_licence", "credit limit": "credit_limit", "pays within (days)": "credit_days",
+    "credit days": "credit_days",
+}
+SCALE = {"opening": 100, "credit_limit": 100, "credit_days": 1}
+
+
+def import_parties(caller: Caller, kind: str, data: bytes, save: bool) -> dict:
+    """Check a file, and save it only when every row is good. A row is someone the shop
+    already has when the phone, the GSTIN or, without those, the name is the same."""
+    new_kind, change_of = (NewCustomer, CustomerEdit) if kind == "customer" else (NewParty, PartyEdit)
+    rows = read_rows(data)
+    header = [str(value or "").strip().lower() for value in (rows[0] if rows else [])]
+    fields = [field if (field := COLUMNS.get(title)) in new_kind.model_fields else None for title in header]
+    if "name" not in fields:
+        raise HTTPException(422, "The first row must have the column Name")
+    if len(rows) > MAX_ROWS + 1:
+        raise HTTPException(422, f"Import up to {MAX_ROWS:,} rows at a time")
+    if {"credit_limit", "credit_days"} & set(fields) and not caller.can("customers.limits.edit"):
+        raise HTTPException(403, "Your role does not allow changing prices or credit limits")
+
+    lock(caller, f"{kind} import")
+    known: dict[tuple, UUID] = {}
+    nameless = {}  # people who can only be told apart by their name
+    for row in caller.db.execute(
+        "SELECT id, name, phone, gstin FROM parties WHERE kind = %s ORDER BY active", (kind,)
+    ):
+        for key in keys_of(row["name"], row["phone"], row["gstin"]):
+            known[key] = row["id"]
+        nameless[row["name"].lower()] = row["id"]
+    seen, errors, new, changed = {}, [], [], []
+    for number, row in enumerate(rows[1:], start=2):
+        values = {
+            field: value for field, value in zip(fields, row, strict=False)
+            if field and value is not None and str(value).strip()
+        }
+        if not values:
+            continue
+        try:
+            party = new_kind(
+                id=uuid4(), **{field: cell(field, value, SCALE) for field, value in values.items()}
+            )
+        except ValidationError as error:
+            first = error.errors()[0]
+            errors.append({"row": number, "problem": f"{first['loc'][0]}: {first['msg']}"})
+            continue
+        except ValueError as error:
+            errors.append({"row": number, "problem": str(error)})
+            continue
+        keys = keys_of(party.name, party.phone, party.gstin)
+        if repeat := next((seen[key] for key in keys if key in seen), None):
+            errors.append({"row": number, "problem": f"Same phone, GSTIN or name as row {repeat}"})
+            continue
+        seen.update(dict.fromkeys(keys, number))
+        matches = {known[key] for key in keys if key in known}
+        if not matches and not party.phone and not party.gstin and party.name.lower() in nameless:
+            matches = {nameless[party.name.lower()]}
+        if len(matches) > 1:
+            errors.append({"row": number, "problem": "The phone and the GSTIN belong to two different people"})
+        elif matches:
+            changed.append((matches.pop(), party))
+        else:
+            new.append(party)
+
+    result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "saved": False,
+              # What is already owed is only for new people. For the others it would count twice.
+              "opening": sum(party.opening for party in new),
+              "skipped": sum(1 for _, party in changed if party.opening)}
+    if save and not errors:
+        for party in new:
+            insert_party(caller, kind, party)
+        for party_id, party in changed:
+            sent = party.model_dump(include=party.model_fields_set - {"opening", "id"})
+            update(caller, "parties", party_id, change_of(**sent))
+        result["saved"] = True
+    return result
+
+
+def keys_of(name: str, phone: str, gstin: str | None) -> set[tuple]:
+    keys = set()
+    if digits := "".join(filter(str.isdigit, phone))[-10:]:
+        keys.add(("phone", digits))
+    if gstin:
+        keys.add(("gstin", gstin))
+    return keys or {("name", name.lower())}
 
 
 add_routes("customer")

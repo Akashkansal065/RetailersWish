@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { get, patch, post, type Customer, type PriceList } from '../api';
 import { downloadCsv, METHODS, rupees, whatsapp, when } from '../format';
+import { ImportDialog } from '../importing';
 import {
   Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
@@ -69,15 +70,16 @@ export function PartiesPage({ kind }: { kind: Kind }) {
   const { data, error, reload } = useLoad<Party[]>(`${kind}s`);
   const [search, setSearch] = useState('');
   const [dues, setDues] = useState(false);
-  const [open, setOpen] = useState<string | 'new'>();
+  const [open, setOpen] = useState<string | 'new' | 'import'>();
   const label = kind === 'customer' ? 'Customers' : 'Suppliers';
   let rows = data ?? [];
   if (search) rows = matches(rows, search);
   else rows = rows.filter((party) => party.active || party.balance);
   if (dues) rows = rows.filter((party) => party.balance > 0).sort((a, b) => b.balance - a.balance);
   return (
-    <Page title={label} actions={can(`${kind}s.list.edit`)
-      && <button className="primary" onClick={() => setOpen('new')}>Add {kind}</button>}>
+    <Page title={label} actions={can(`${kind}s.list.edit`) && <>
+      <button onClick={() => setOpen('import')}>Import from Excel</button>
+      <button className="primary" onClick={() => setOpen('new')}>Add {kind}</button></>}>
       <div className="filters">
         <input type="search" placeholder="Search name or phone" aria-label="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
         <label className="check"><input type="checkbox" checked={dues} onChange={(e) => setDues(e.target.checked)} /> Only with dues</label>
@@ -97,9 +99,21 @@ export function PartiesPage({ kind }: { kind: Kind }) {
           <PartyForm kind={kind} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} />
         </Dialog>
       )}
-      {open && open !== 'new' && <Ledger kind={kind} id={open} onClose={() => { setOpen(undefined); reload(); }} />}
+      {open === 'import' && <ImportParties kind={kind} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} />}
+      {open && open !== 'new' && open !== 'import' && <Ledger kind={kind} id={open} onClose={() => { setOpen(undefined); reload(); }} />}
     </Page>
   );
+}
+
+function ImportParties({ kind, onClose, onSaved }: { kind: Kind; onClose: () => void; onSaved: () => void }) {
+  const { me, can } = useMe();
+  return <ImportDialog<{ new: number; changed: number; errors: { row: number; problem: string }[]; saved: boolean; opening: number; skipped: number }>
+    what={`${kind}s`} path={`${kind}s/import`} onClose={onClose} onSaved={onSaved}
+    required={`Only Name is required. Opening due is what ${kind === 'customer' ? 'the customer already owes the shop' : 'the shop already owes the supplier'}.`}
+    found={({ opening, skipped }) => <>{opening !== 0 && <>The new ones {opening < 0 ? 'have paid in advance' : kind === 'customer' ? 'owe the shop' : 'are owed'} <b>{rupees(Math.abs(opening))}</b> in all. </>}
+      {skipped > 0 && `The opening due of ${skipped} who ${skipped === 1 ? 'is' : 'are'} already here is left out, because it would count twice.`}</>}
+    columns={['Name', 'Phone', 'GSTIN', 'Address', 'Town', 'PIN code', 'Opening due', ...(me.medical ? ['Drug licence'] : []),
+      ...(kind === 'customer' && can('customers.limits.edit') ? ['Credit limit', 'Pays within (days)'] : [])]} />;
 }
 
 const ENTRY: Record<string, string> = {

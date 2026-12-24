@@ -6,7 +6,8 @@ from typing import Annotated, Literal
 from fastapi import APIRouter
 
 from app.core import Caller, between, day_start, every_store, needs, today
-from app.documents import ADDS, LATE, SALE_KINDS
+from app.documents import ADDS, BELOW_COST, LATE, SALE_KINDS
+from app.items import LOW_STORES
 
 router = APIRouter()
 
@@ -30,8 +31,9 @@ def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
         "SELECT count(*) FILTER (WHERE kind = 'sale') AS bills, "
         "  coalesce(sum(total) FILTER (WHERE kind IN ('sale', 'sale_debit')), 0)::bigint AS sales, "
         "  coalesce(sum(total) FILTER (WHERE kind IN ('sale_return', 'sale_credit')), 0)::bigint AS returns, "
-        "  count(*) FILTER (WHERE flags <> '{}') AS to_check "
-        f"FROM documents WHERE at >= %s AND kind IN {SALE_KINDS}", (start,),
+        "  count(*) FILTER (WHERE array_remove(flags, %s) <> '{}') AS to_check "
+        f"FROM documents WHERE at >= %s AND kind IN {SALE_KINDS}",
+        (None if caller.can("items.cost.view") else BELOW_COST, start),
     ).fetchone()
     one["received"] = caller.db.execute(
         "SELECT method, sum(amount)::bigint AS amount FROM money_entries "
@@ -40,9 +42,12 @@ def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
     ).fetchall()
     if caller.can("stock.levels.view"):
         one["low_stock"] = caller.db.execute(
-            "SELECT count(*) AS n FROM (SELECT FROM items i "
-            "  LEFT JOIN stock_moves m ON m.item_id = i.id WHERE i.active AND i.low_stock > 0 "
-            "  GROUP BY i.id HAVING coalesce(sum(m.qty), 0) <= i.low_stock) low"
+            "SELECT count(*) AS n FROM (SELECT coalesce(v.low_stock, i.low_stock) AS level, "
+            "    coalesce((SELECT sum(m.qty) FROM stock_totals m WHERE m.item_id = i.id), 0) AS qty, "
+            f"   {LOW_STORES} AS stores FROM items i "
+            "  LEFT JOIN store_levels v ON v.item_id = i.id AND v.store_id = current_store() "
+            "  WHERE i.active AND NOT i.is_service) low "
+            "WHERE (level > 0 AND qty <= level) OR stores <> '{}'"
         ).fetchone()["n"]
     for kind in ("customer", "supplier"):
         if caller.can(f"{kind}s.list.view"):
@@ -119,7 +124,8 @@ def profit_report(
 def gst_report(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")]):
     """The figures an accountant needs for GSTR-1 and GSTR-3B, laid out in that order.
 
-    Purchases are counted by the date on the supplier's bill. Returns are filed for the
+    Purchases are counted by the date on the supplier's bill, or by the day they
+    were entered when that month was already locked. Returns are filed for the
     whole GSTIN, so this covers every store whichever one is chosen.
     """
     with every_store(caller):
@@ -185,7 +191,7 @@ def gst_figures(caller: Caller, start: date, end: date) -> dict:
         ).fetchall(),
         "purchases": caller.db.execute(
             f"SELECT l.gst_bp, {sums} {joined} WHERE "
-            "  (d.kind = 'purchase' AND d.supplier_date BETWEEN %(first)s AND %(last)s) OR "
+            "  (d.kind = 'purchase' AND coalesce(d.tax_day, d.supplier_date) BETWEEN %(first)s AND %(last)s) OR "
             "  (d.kind LIKE 'purchase_%%' AND d.at >= %(start)s AND d.at < %(end)s) "
             "GROUP BY l.gst_bp ORDER BY l.gst_bp", period,
         ).fetchall(),

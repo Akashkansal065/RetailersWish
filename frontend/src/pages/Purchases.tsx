@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { post, type Business, type Item } from '../api';
 import { read, write } from '../device';
-import { isoDay, monthEnd, monthOf, percent, rupees } from '../format';
+import { day, isoDay, monthEnd, monthOf, percent, rupees } from '../format';
 import { onTop, roundOff, sum, taxOf, times } from '../taxes';
 import {
   Amount, Dialog, Finder, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth,
@@ -80,6 +80,7 @@ export function NewPurchasePage() {
   const items = useLoad<Item[]>('items');
   const suppliers = useLoad<Party[]>(can('suppliers.list.view') ? 'suppliers' : null);
   const shop = useLoad<Business>(can('business.details.view') ? 'business' : null);
+  const locked = useLoad<{ until: string | null }>('books-lock').data?.until;
   const [draft, setDraft] = useState<Draft>();
   const [dialog, setDialog] = useState<'supplier' | { barcode: string } | null>(null);
   const editPrices = can('items.list.edit');
@@ -153,7 +154,8 @@ export function NewPurchasePage() {
               {can('suppliers.list.edit') && <button type="button" className="plain link" onClick={() => setDialog('supplier')}>New supplier</button>}</div>
           )}
           <Text label="Supplier's bill number" value={draft.ref} onChange={(ref) => set({ ref })} required maxLength={60} />
-          <Text label="Date on the bill" type="date" value={draft.date} onChange={(date) => set({ date })} required max={isoDay()} />
+          <Text label="Date on the bill" type="date" value={draft.date} onChange={(date) => set({ date })} required max={isoDay()}
+            hint={locked && draft.date <= locked ? `The books are locked up to ${day(locked)}, so the GST of this bill counts from today.` : undefined} />
           <label className="check"><input type="checkbox" checked={draft.interstate} onChange={(e) => set({ interstate: e.target.checked })} /> From another state (IGST)</label>
         </div>
         <Finder list={items.data} onPick={add} label="Scan or search items" placeholder="Scan each item, or type its name"

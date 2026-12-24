@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, get, Offline, post, type Batch, type Me, type Credit, type Customer, type Delivery, type Document, type Item, type Payment, type Prescription } from '../api';
-import { addQty, billLines, discountOf, freeOf, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy, type Priced } from '../cart';
+import { addQty, belowCost, billLines, discountOf, freeOf, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy, type Priced } from '../cart';
 import {
   read, recentBills, refreshData, retryRefused, sendBills, storeBill, takeCounter, totals, unsent, write,
   type Counter, type CounterData, type StoredBill,
@@ -391,6 +391,7 @@ function Billing({ counter, data, problem, onRefresh }: {
                         batches: batchesOf(line.item).filter((one) => one.id === line.batch!.id || !cart.lines.some((other) => other.batch?.id === one.id)) })}>Other batch</button>}
                       {line.item.salt && <button className="plain link" tabIndex={-1} onClick={() => setSwapping(line)}>Same salt</button>}
                     </div>}
+                    {bill && belowCost(bill[place], line.item.avg_cost) && <Tag tone="warn">Below cost {rupees(line.item.avg_cost)}</Tag>}
                     {priced[place].wholesale && <Tag>{list?.name ?? 'Wholesale'}</Tag>}
                     {priced[place].offers.map(([id, amount]) => <Tag key={id} tone="good">{offers.find((one) => one.id === id)!.name} {rupees(-amount)}</Tag>)}</td>
                   <td className="number">{rupees(priced[place].price)}</td>

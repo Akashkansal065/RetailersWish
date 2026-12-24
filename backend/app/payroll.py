@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from app.core import (
+    IST,
     Caller,
     SignedIn,
     day_start,
@@ -21,6 +22,7 @@ from app.core import (
     fingerprint,
     lock,
     needs,
+    refuse_locked,
     today,
     update,
 )
@@ -419,6 +421,7 @@ def make_payslip(caller: Caller, run: Run, slip: Slip) -> None:
     name, ends = person["name"], run.ends(person)
     if ends > today():
         raise HTTPException(422, f"{name}'s month is not over yet")
+    refuse_locked(caller, ends)
     if caller.db.execute(SLIP + "AND p.month = %s AND p.employee_id = %s", (run.first, person["id"])).fetchone():
         raise HTTPException(409, f"{name} already has a payslip for this month")
     if figures["net"] != slip.net:
@@ -443,7 +446,7 @@ def make_payslip(caller: Caller, run: Run, slip: Slip) -> None:
 
 @router.post("/api/payslips/{payslip_id}/cancel", status_code=204)
 def cancel_payslip(payslip_id: UUID, caller: EditSalaries):
-    slip = caller.db.execute("SELECT employee_id, net FROM payslips WHERE id = %s", (payslip_id,)).fetchone()
+    slip = caller.db.execute("SELECT employee_id, net, at FROM payslips WHERE id = %s", (payslip_id,)).fetchone()
     if not slip:
         raise HTTPException(404, "Not found")
     find_employee(caller, slip["employee_id"])
@@ -451,6 +454,7 @@ def cancel_payslip(payslip_id: UUID, caller: EditSalaries):
         return
     if staff_balances(caller, "salary")[slip["employee_id"]] < slip["net"]:
         raise HTTPException(409, "This salary was already paid. Cancel the payment first.")
+    refuse_locked(caller, slip["at"].astimezone(IST).date())
     caller.db.execute(
         "INSERT INTO payslip_cancels (payslip_id, business_id, user_id) VALUES (%s, %s, %s)",
         (payslip_id, caller.business_id, caller.user_id),
