@@ -18,7 +18,8 @@ from app.gstr1 import percent, rupees, unit_code
 router = APIRouter()
 
 See = Annotated[Caller, needs("billing.einvoices.view")]
-Edit = Annotated[Caller, needs("billing.einvoices.edit")]
+SeeTrips = Annotated[Caller, needs("billing.ewaybills.view")]
+EditTrips = Annotated[Caller, needs("billing.ewaybills.edit")]
 
 TYPES = {"sale": "INV", "sale_return": "CRN", "sale_credit": "CRN", "sale_debit": "DBN"}
 CODE = (
@@ -148,7 +149,7 @@ class Trip(BaseModel):
 
 
 @router.get("/api/eway/{document_id}")
-def eway_details(document_id: UUID, caller: See):
+def eway_details(document_id: UUID, caller: SeeTrips):
     """The bill, with the address that the form starts from."""
     one = caller.db.execute(DOCUMENTS + "WHERE d.id = %s AND d.kind = 'sale'", (document_id,)).fetchone()
     if not one:
@@ -162,7 +163,7 @@ def eway_details(document_id: UUID, caller: See):
 
 
 @router.post("/api/eway/{document_id}/file")
-def eway_file(document_id: UUID, body: Trip, caller: Edit):
+def eway_file(document_id: UUID, body: Trip, caller: EditTrips):
     one = caller.db.execute(DOCUMENTS + "WHERE d.id = %s AND d.kind = 'sale'", (document_id,)).fetchone()
     if not one:
         raise HTTPException(404, "Not found")
@@ -211,8 +212,13 @@ class Code(BaseModel):
 
 
 @router.post("/api/documents/{document_id}/codes", status_code=204)
-def add_code(document_id: UUID, body: Code, caller: Edit):
+def add_code(
+    document_id: UUID, body: Code,
+    caller: Annotated[Caller, needs("billing.einvoices.edit", "billing.ewaybills.edit")],
+):
     """Keep the number that a portal gave. An empty number takes a wrong one back."""
+    if not caller.can("billing.einvoices.edit" if body.kind == "einvoice" else "billing.ewaybills.edit"):
+        raise HTTPException(403, "Your role or plan does not allow this")
     shape = r"[0-9a-fA-F]{64}" if body.kind == "einvoice" else r"[0-9]{12}"
     if body.number and not re.fullmatch(shape, body.number):
         raise HTTPException(422, "An IRN has 64 letters and digits" if body.kind == "einvoice"

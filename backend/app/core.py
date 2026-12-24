@@ -58,11 +58,11 @@ def signed_in(
         )
         # Read on every request, so a changed role takes effect at once.
         role = db.execute(
-            "SELECT r.is_owner, r.permissions, u.store_id, p.left_out, "
-            "  CASE WHEN subscription_over(s.ends_on) THEN s.ends_on + x.grace_days END AS last_day "
+            "SELECT r.is_owner, r.permissions, u.store_id, x.left_out, "
+            "  CASE WHEN subscription_over(s.ends_on) THEN s.ends_on + g.grace_days END AS last_day "
             "FROM users u JOIN roles r ON r.id = u.role_id "
-            "JOIN subscriptions s ON s.business_id = u.business_id JOIN plans p ON p.id = s.plan_id "
-            "CROSS JOIN service_settings x WHERE u.id = %s", (found["user_id"],)
+            "JOIN subscriptions s ON s.business_id = u.business_id JOIN subscription_rights x ON x.business_id = s.business_id "
+            "CROSS JOIN service_settings g WHERE u.id = %s", (found["user_id"],)
         ).fetchone()
         home = role["store_id"]
         if x_store and home and x_store != home:

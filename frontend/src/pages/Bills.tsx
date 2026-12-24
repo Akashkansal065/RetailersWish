@@ -114,7 +114,7 @@ export function DocumentDialog({ path, onClose, extra }: {
       <div className="actions end">
         {extra?.(doc)}
         {!bought && <button onClick={() => whatsapp(doc.party_phone, billText(doc, me.business))}>WhatsApp</button>}
-        {doc.kind === 'sale' && doc.gst_scheme !== 'unregistered' && can('billing.einvoices.edit') && <button onClick={() => setReturning('eway')}>E-way bill</button>}
+        {doc.kind === 'sale' && doc.gst_scheme !== 'unregistered' && can('billing.ewaybills.edit') && <button onClick={() => setReturning('eway')}>E-way bill</button>}
         {mayChange && <button onClick={() => setReturning('value')}>Correct the amount</button>}
         {mayChange && left && <button onClick={() => setReturning('goods')}>{bought ? 'Send goods back' : 'Take goods back'}</button>}
         {!['purchase', 'purchase_debit'].includes(doc.kind) && (

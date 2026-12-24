@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, Field, StringConstraints
 
+from app import billing
 from app.admin import create_business
 from app.core import today
 from app.fields import Email, Name, Note, Password, Phone, ShopCode, Username
@@ -56,7 +57,12 @@ def one_shop(shop: UUID, member: See):
     owners = member.db.execute(
         "SELECT u.name, u.username FROM users u JOIN roles r ON r.id = u.role_id "
         "WHERE u.business_id = %s AND r.is_owner AND u.active ORDER BY u.created_at", (shop,)).fetchall()
-    return {**row, **used, "owners": owners}
+    limits = member.db.execute(
+        "SELECT max_users, max_stores FROM subscription_rights WHERE business_id = %s", (shop,)).fetchone()
+    addons = [
+        {key: one[key] for key in ("id", "name", "paid", "given")}
+        for one in billing.held_addons(member.db, shop).values()]
+    return {**row, **used, **limits, "owners": owners, "addons": addons}
 
 
 @router.get("/api/overview")
@@ -189,6 +195,29 @@ def edit_subscription(
     member.log(
         "Changed a subscription", shop, plan=[old["plan"], plan["name"]],
         ends_on=[old["ends_on"], body.ends_on], trial=[old["trial"], body.trial], why=body.why)
+
+
+class Given(BaseModel):
+    given: Annotated[int, Field(ge=0, le=1000)]
+
+
+@router.put("/api/shops/{shop}/addons/{addon}", status_code=204)
+def give_addon(shop: UUID, addon: UUID, body: Given, member: Annotated[Member, needs("money.subscriptions.edit")]):
+    """Free of charge. What the shop paid for stays as it is."""
+    find(member, shop)
+    db = member.db
+    db.execute("SELECT 1 FROM subscriptions WHERE business_id = %s FOR UPDATE", (shop,))
+    details = db.execute("SELECT name FROM addons WHERE id = %s", (addon,)).fetchone()
+    if not details:
+        raise HTTPException(404, "No such add-on")
+    old = billing.held_addons(db, shop).get(addon, {"paid": 0, "given": 0})
+    if not old["paid"] and not body.given:
+        db.execute("DELETE FROM subscription_addons WHERE business_id = %s AND addon_id = %s", (shop, addon))
+    else:
+        db.execute(
+            "INSERT INTO subscription_addons (business_id, addon_id, given) VALUES (%s, %s, %s) "
+            "ON CONFLICT (business_id, addon_id) DO UPDATE SET given = excluded.given", (shop, addon, body.given))
+    member.log("Gave an add-on", shop, name=details["name"], given=[old["given"], body.given])
 
 
 # ---- Notes ----

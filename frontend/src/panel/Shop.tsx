@@ -1,15 +1,18 @@
 import { useState } from 'react';
-import { patch, post, remove } from '../api';
+import { patch, post, put, remove } from '../api';
 import { day, isoDay, when } from '../format';
 import { SignInTable, type SignIn } from '../pages/Admin';
 import { details, whatChanged, type Change } from '../pages/Settings';
-import { Amount, Confirm, Dialog, Field, Form, Loading, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe } from '../ui';
-import { PaymentTable, usePlans, type Payment } from './Money';
+import { Amount, Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe } from '../ui';
+import { PaymentTable, useForSale, type Payment } from './Money';
 import { PeopleTable, StandingTag, TeamLog, useOlder, type Person, type Shop } from './Shops';
 import { QuestionTable } from './Support';
 
-interface WholeShop extends Shop { owners: { name: string; username: string }[] }
-type Action = 'edit' | 'subscription' | 'payment' | 'block' | 'unblock' | 'close' | 'reopen';
+interface WholeShop extends Shop {
+  owners: { name: string; username: string }[]; addons: { id: string; name: string; paid: number; given: number }[];
+  max_users: number | null; max_stores: number | null;
+}
+type Action = 'edit' | 'subscription' | 'addons' | 'payment' | 'block' | 'unblock' | 'close' | 'reopen';
 
 export function ShopPage() {
   const id = location.hash.split('?')[1] ?? '';
@@ -28,6 +31,7 @@ export function ShopPage() {
     <Page title={shop.name} actions={<>
       {button('unblock', 'Approve', 'shops.block.edit', shop.state === 'waiting')}
       {button('subscription', 'Change subscription', 'money.subscriptions.edit')}
+      {button('addons', 'Give add-ons', 'money.subscriptions.edit')}
       {button('payment', 'Record payment', 'money.payments.edit')}
       {button('edit', 'Edit', 'shops.list.edit')}
       {button('block', 'Block', 'shops.block.edit', ['active', 'waiting'].includes(shop.state))}
@@ -39,23 +43,25 @@ export function ShopPage() {
       {['blocked', 'closed'].includes(shop.state) && <div className="warning">{shop.state === 'blocked' ? 'Blocked' : 'Closed'}: {shop.reason}</div>}
       <div className="card"><div className="grid">
         <dl className="facts"><dt>State</dt><dd><StandingTag of={shop.standing} /></dd><dt>Plan</dt><dd>{shop.plan}</dd>
+          {shop.addons.length > 0 && <><dt>Add-ons</dt><dd>{shop.addons.map((one) => <div key={one.id}>{one.paid + one.given} × {one.name}{one.given > 0 && <small> ({one.paid ? `${one.given} ` : ''}free)</small>}</div>)}</dd></>}
           <dt>Last day</dt><dd>{shop.ends_on ? day(shop.ends_on) : 'No end'}</dd><dt>Joined</dt><dd>{day(shop.created_at)}</dd></dl>
         <dl className="facts"><dt>Shop code</dt><dd>{shop.code}</dd><dt>Owner</dt><dd>{shop.owners.map((one) => `${one.name} (${one.username})`).join(', ')}</dd>
           <dt>Phone</dt><dd>{shop.contact_phone && <a href={`tel:${shop.contact_phone.replaceAll(' ', '')}`}>{shop.contact_phone}</a>}</dd><dt>Email</dt><dd>{shop.contact_email && <a href={`mailto:${shop.contact_email}`}>{shop.contact_email}</a>}</dd>
           <dt>GSTIN</dt><dd>{shop.gstin}</dd></dl>
-        <dl className="facts"><dt>People</dt><dd>{shop.users}</dd><dt>Stores</dt><dd>{shop.stores}</dd><dt>Items</dt><dd>{shop.items.toLocaleString('en-IN')}</dd>
+        <dl className="facts"><dt>People</dt><dd>{shop.users}{shop.max_users !== null && ` of ${shop.max_users}`}</dd><dt>Stores</dt><dd>{shop.stores}{shop.max_stores !== null && ` of ${shop.max_stores}`}</dd><dt>Items</dt><dd>{shop.items.toLocaleString('en-IN')}</dd>
           <dt>Bills</dt><dd>{shop.bills.toLocaleString('en-IN')}, {shop.recent_bills.toLocaleString('en-IN')} in 30 days</dd><dt>Last bill</dt><dd>{shop.last_bill ? when(shop.last_bill) : 'None'}</dd></dl>
       </div></div>
       <div className="tabs" role="tablist">{views.map(([key, label]) => <button key={key} role="tab" aria-selected={view === key} onClick={() => setView(key)}>{label}</button>)}</div>
       {view === 'people' && <People shop={shop.id} onChange={reload} />}
-      {view === 'payments' && <Payments key={shop.ends_on} shop={shop.id} onChange={reload} />}
+      {view === 'payments' && <Payments key={`${shop.ends_on} ${JSON.stringify(shop.addons)}`} shop={shop.id} onChange={reload} />}
       {view === 'questions' && <QuestionTable path={`questions?state=all&shop=${shop.id}`} />}
       {view === 'notes' && <Notes shop={shop.id} />}
       {view === 'sign-ins' && <SignIns shop={shop.id} />}
       {view === 'changes' && <Changes shop={shop.id} />}
-      {view === 'log' && <TeamLog key={`${shop.state} ${shop.ends_on}`} shop={shop.id} />}
+      {view === 'log' && <TeamLog key={`${shop.state} ${shop.ends_on} ${JSON.stringify(shop.addons)}`} shop={shop.id} />}
       {action === 'edit' && <EditShop shop={shop} onClose={() => setAction(undefined)} onSaved={done} />}
       {action === 'subscription' && <EditSubscription shop={shop} onClose={() => setAction(undefined)} onSaved={done} />}
+      {action === 'addons' && <GiveAddons shop={shop} onClose={() => setAction(undefined)} onSaved={done} />}
       {action === 'payment' && <RecordPayment shop={shop} onClose={() => setAction(undefined)} onSaved={done} />}
       {action === 'block' && <Because title={`Block ${shop.name}?`} label="Block shop" text="Everyone in the shop is stopped at once. Counters without internet can still make bills, and send them once the shop is unblocked." path={`shops/${id}/block`} onClose={() => setAction(undefined)} onDone={done} />}
       {action === 'close' && <Because title={`Close ${shop.name}?`} label="Close shop" text="Nobody can sign in any more. All its data stays, and you can open it again." path={`shops/${id}/close`} onClose={() => setAction(undefined)} onDone={done} />}
@@ -75,7 +81,7 @@ function Because({ title, label, text, path, onClose, onDone }: { title: string;
     <p>{text}</p><Text label="Reason" value={reason} onChange={setReason} required maxLength={300} autoFocus hint="They see this when they try to sign in" /></Form></Dialog>;
 }
 
-interface Dialogs { shop: Shop; onClose: () => void; onSaved: () => void }
+interface Dialogs { shop: WholeShop; onClose: () => void; onSaved: () => void }
 
 function EditShop({ shop, onClose, onSaved }: Dialogs) {
   const [name, setName] = useState(shop.name);
@@ -88,7 +94,7 @@ function EditShop({ shop, onClose, onSaved }: Dialogs) {
 }
 
 function EditSubscription({ shop, onClose, onSaved }: Dialogs) {
-  const plans = usePlans(shop);
+  const { plans } = useForSale(shop);
   const [plan, setPlan] = useState(shop.plan_id);
   const [forever, setForever] = useState(!shop.ends_on);
   const [ends, setEnds] = useState(shop.ends_on ?? isoDay(30));
@@ -112,8 +118,29 @@ function EditSubscription({ shop, onClose, onSaved }: Dialogs) {
   </Form></Dialog>;
 }
 
+/** How many of each add-on, with a field for each. */
+function Quantities({ title, options, value, onChange }: { title: string; options: [string, string][]; value: Record<string, number>; onChange: (value: Record<string, number>) => void }) {
+  return <table className="grid-table"><thead><tr><th>Add-on</th><th>{title}</th></tr></thead><tbody>
+    {options.map(([id, name]) => <tr key={id}><td>{name}</td><td><NumberInput places={0} aria-label={name} placeholder="0" value={value[id] || null} onChange={(next) => onChange({ ...value, [id]: next ?? 0 })} /></td></tr>)}
+  </tbody></table>;
+}
+
+function GiveAddons({ shop, onClose, onSaved }: Dialogs) {
+  const { addons } = useForSale(shop);
+  const before = Object.fromEntries(shop.addons.map((one) => [one.id, one.given]));
+  const [given, setGiven] = useState<Record<string, number>>(before);
+  return <Dialog title={`Free add-ons for ${shop.name}`} onClose={onClose}><Form onCancel={onClose} save={async () => {
+    for (const [id, count] of Object.entries(given)) if (count !== (before[id] ?? 0)) await put(`shops/${shop.id}/addons/${id}`, { given: count });
+    onSaved();
+  }}>
+    <p className="quiet">The shop keeps these when it renews, and pays nothing for them. Add-ons that it paid for stay as they are. An add-on that opens a tab is needed only once.</p>
+    <Quantities title="Free" options={addons} value={given} onChange={setGiven} />
+  </Form></Dialog>;
+}
+
 function RecordPayment({ shop, onClose, onSaved }: Dialogs) {
-  const plans = usePlans(shop);
+  const { plans, addons } = useForSale(shop);
+  const [bought, setBought] = useState<Record<string, number>>(() => Object.fromEntries(shop.addons.map((one) => [one.id, one.paid])));
   const [id] = useState(() => crypto.randomUUID());
   const [plan, setPlan] = useState(shop.plan_id);
   const [months, setMonths] = useState('12');
@@ -121,12 +148,19 @@ function RecordPayment({ shop, onClose, onSaved }: Dialogs) {
   const [method, setMethod] = useState('upi');
   const [reference, setReference] = useState('');
   return <Dialog title={`Payment from ${shop.name}`} onClose={onClose}><Form onCancel={onClose} save={async () => {
-    await post(`shops/${shop.id}/payments`, { id, plan_id: plan, months: Number(months), amount, method, reference });
+    await post(`shops/${shop.id}/payments`, { id, plan_id: plan, months: Number(months) || null, amount,
+      addons: Object.fromEntries(Object.entries(bought).filter(([, count]) => count > 0)), method, reference });
     onSaved();
   }}>
-    <p className="quiet">This makes the subscription longer and gives the shop an invoice. A saved payment cannot be changed.</p>
-    <Pick label="Plan" value={plan} onChange={setPlan} options={plans} />
-    <Pick label="For" value={months} onChange={setMonths} options={[['1', '1 month'], ['3', '3 months'], ['6', '6 months'], ['12', '1 year'], ['24', '2 years'], ['36', '3 years']]} />
+    <p className="quiet">This changes the subscription and gives the shop an invoice. A saved payment cannot be changed.</p>
+    <Pick label="For" value={months} onChange={(next) => {
+      // A renewal starts with what the shop has, and more add-ons start at nothing.
+      if (!Number(next) || !Number(months)) setBought(Number(next) ? Object.fromEntries(shop.addons.map((one) => [one.id, one.paid])) : {});
+      setMonths(next);
+    }} options={[['0', 'More add-ons, until the present last day'], ['1', '1 month'], ['3', '3 months'], ['6', '6 months'], ['12', '1 year'], ['24', '2 years'], ['36', '3 years']]} />
+    {Number(months) > 0 && <Pick label="Plan" value={plan} onChange={setPlan} options={plans} />}
+    <details open={!Number(months) || Object.values(bought).some((count) => count > 0)}><summary>Add-ons</summary>
+      <Quantities title={Number(months) ? 'Paid for' : 'More'} options={addons} value={bought} onChange={setBought} /></details>
     <Amount label="Amount with GST, ₹" value={amount} onChange={setAmount} required />
     <Pick label="Paid by" value={method} onChange={setMethod} options={[['upi', 'UPI'], ['bank', 'Bank'], ['cash', 'Cash'], ['card', 'Card'], ['other', 'Other']]} />
     <Text label="Reference" value={reference} onChange={setReference} maxLength={300} placeholder="UTR or cheque number" />

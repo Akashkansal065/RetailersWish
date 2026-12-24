@@ -9,7 +9,7 @@ import { AccountPage, TeamPage } from './Team';
 import { AnnouncementsPage, ProblemsPage, QuestionsPage } from './Support';
 import { KeysPage, SettingsPage } from './Service';
 import { OverviewPage, PeoplePage, ShopsPage, SignInsPage, TeamLogPage } from './Shops';
-import { PaymentsPage, PlansPage } from './Money';
+import { AddonsPage, PaymentsPage, PlansPage } from './Money';
 import { ShopPage } from './Shop';
 
 export interface Member { id: string; username: string; name: string; role: string; two_steps: boolean; permissions: string[] }
@@ -23,6 +23,7 @@ const TABS: Tab[] = [
   { path: 'people', label: 'People in the shops', group: 'Shops', page: PeoplePage, needs: 'users.list.view' },
   { path: 'payments', label: 'Payments', group: 'Subscriptions', page: PaymentsPage, needs: 'money.payments.view' },
   { path: 'plans', label: 'Plans and prices', group: 'Subscriptions', page: PlansPage, needs: 'money.plans.view' },
+  { path: 'addons', label: 'Add-ons', group: 'Subscriptions', page: AddonsPage, needs: 'money.plans.view' },
   { path: 'questions', label: 'Questions', group: 'Support', page: QuestionsPage, needs: 'support.questions.view' },
   { path: 'problems', label: 'Errors', group: 'Support', page: ProblemsPage, needs: 'support.problems.view' },
   { path: 'announcements', label: 'Announcements', group: 'Support', page: AnnouncementsPage, needs: 'support.announcements.view' },

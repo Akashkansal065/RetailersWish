@@ -28,9 +28,9 @@ CATALOGUE = {
     "money": {
         "label": "Subscriptions",
         "tabs": {
-            "subscriptions": _tab("Change a shop's plan and last day", "edit"),
+            "subscriptions": _tab("Change a shop's plan and last day, and give add-ons", "edit"),
             "payments": _tab("Payments and invoices", "view", "edit"),
-            "plans": _tab("Plans and prices", "view", "edit"),
+            "plans": _tab("Plans, add-ons and prices", "view", "edit"),
         },
     },
     "support": {

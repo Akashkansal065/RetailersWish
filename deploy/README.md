@@ -44,7 +44,9 @@ Open `https://panel.example.com` and sign in.
 
 1. **My account:** turn on the code from your phone. This login reaches every shop.
 2. **Plans and prices:** give the plan a price, or make your own plans. Until then a shop
-   can try the service and not pay.
+   can try the service and not pay. "Basic" leaves out GST reports, e-way bills and
+   e-invoices, and has room for 3 people and one store. "Complete" has everything.
+   **Add-ons:** give those same things a price, and shops on "Basic" can buy them.
 3. **Settings:** the trial, the sign-up page, your phone and email for support, and what
    goes on your invoices. Ask your accountant about the GST rate and the invoice.
 4. **Keys:** the Razorpay key ID and secret, then press "Check the keys". Start with test

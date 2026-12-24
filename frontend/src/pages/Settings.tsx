@@ -306,9 +306,9 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 // ---- Change history ----
 
 export interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
-const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment' };
+const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
-const HIDDEN = new Set(['invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name']);
+const HIDDEN = new Set(['invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name', 'addons']);
 const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut']);
 
 export function details({ before, after }: Change): string {

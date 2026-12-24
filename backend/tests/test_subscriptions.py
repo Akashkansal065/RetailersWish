@@ -215,7 +215,8 @@ def test_the_new_last_day(monkeypatch):
     large = {"id": 2, "price_month": None, "price_year": 1_200_000}
 
     def end(ends_on, old=small, new=small, months=1, trial=False):
-        return str(billing.new_end(date.fromisoformat(ends_on), trial, old, new, months))
+        return str(billing.new_end(
+            date.fromisoformat(ends_on), trial, billing.worth(old, []), billing.worth(new, []), months))
 
     assert end("2027-02-10") == "2027-03-10"  # early renewal keeps the days that are left
     assert end("2027-01-31") == "2027-02-28"

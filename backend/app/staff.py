@@ -174,11 +174,9 @@ class RoleEdit(BaseModel):
 
 
 def refuse_over_limit(caller: Caller, what: Literal["users", "stores"]) -> None:
-    """Whether the plan has room for one more."""
+    """Whether the plan and its add-ons have room for one more."""
     most = caller.db.execute(
-        "SELECT p.max_users AS users, p.max_stores AS stores, p.name "
-        "FROM subscriptions s JOIN plans p ON p.id = s.plan_id"
-    ).fetchone()
+        "SELECT max_users AS users, max_stores AS stores FROM subscription_rights").fetchone()
     now = caller.db.execute(
         "SELECT count(*) AS n FROM stores" if what == "stores"
         else "SELECT count(*) AS n FROM users WHERE active"
@@ -186,7 +184,8 @@ def refuse_over_limit(caller: Caller, what: Literal["users", "stores"]) -> None:
     if most[what] is not None and now >= most[what]:
         label = {"users": "people who can sign in", "stores": "stores"}[what]
         raise HTTPException(
-            402, f"The {most['name']} plan has room for {most[what]} {label}. Choose a larger plan for more.")
+            402, f"Your subscription has room for {most[what]} {label}. For more, buy an add-on or a "
+                 "larger plan under Subscription.")
 
 
 def lock_staff(caller: Caller) -> None:
@@ -213,8 +212,7 @@ def find_role(caller: Caller, role_id: UUID) -> dict:
 def permission_list(caller: Annotated[Caller, needs("staff.roles.view")]):
     """Every feature, tab and action of the shop's plan, for the screen that edits a role."""
     left_out = caller.db.execute(
-        "SELECT p.left_out FROM subscriptions s JOIN plans p ON p.id = s.plan_id"
-    ).fetchone()["left_out"]
+        "SELECT left_out FROM subscription_rights").fetchone()["left_out"]
     offered = without_tabs(ALL, left_out)
     shown = {
         feature: {**entry, "tabs": {

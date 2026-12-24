@@ -1,6 +1,7 @@
 """Input rules shared by the web server and the admin command line."""
 
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import BeforeValidator, Field, StringConstraints
 
@@ -37,3 +38,6 @@ MAX_AMOUNT = 1_000_000_000_000
 Email = Annotated[str, _tidy(str.lower), StringConstraints(
     max_length=200, pattern=r"^([^@\s]+@[^@\s]+\.[^@\s]+)?$",
 )]
+
+# How many of each add-on
+Addons = Annotated[dict[UUID, Annotated[int, Field(ge=1, le=1000)]], Field(max_length=50)]
