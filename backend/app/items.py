@@ -52,6 +52,7 @@ class NewItem(BaseModel):
     wholesale_price: Paise | None = None
     # Anyone buying this many gets the wholesale price, not only wholesale customers.
     wholesale_qty: Qty | None = None
+    online: bool = False  # shown on the shop's online page, when the shop chooses what it shows
     is_service: bool = False  # such as a delivery charge or a repair, with no stock
     tracks_batches: bool = False
     tracks_serials: bool = False
@@ -78,6 +79,7 @@ class ItemEdit(BaseModel):
     wholesale_price: Paise | None = None
     wholesale_qty: Qty | None = None
     is_service: bool = None
+    online: bool = None
     tracks_batches: bool = None
     tracks_serials: bool = None
     warranty_months: Annotated[int, Field(ge=0, le=600)] = None
@@ -101,7 +103,7 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
     return caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
         f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
-        "       i.tracks_batches, i.tracks_serials, i.warranty_months, i.is_service, "
+        "       i.tracks_batches, i.tracks_serials, i.warranty_months, i.is_service, i.online, "
         f"      i.active{extra} "
         "FROM items i LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_moves GROUP BY item_id"

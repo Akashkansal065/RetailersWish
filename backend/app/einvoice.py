@@ -1,0 +1,228 @@
+"""Files for the government's e-invoice and e-way bill portals, and the numbers they give back.
+
+Both portals take a file by hand without any account with us. E-invoices are for bills and
+notes to GST-registered buyers, once the business is large enough to need them.
+"""
+
+import re
+from datetime import date
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, StringConstraints
+
+from app.core import IST, Caller, between, needs
+from app.gstr1 import percent, rupees, unit_code
+
+router = APIRouter()
+
+See = Annotated[Caller, needs("billing.einvoices.view")]
+Edit = Annotated[Caller, needs("billing.einvoices.edit")]
+
+TYPES = {"sale": "INV", "sale_return": "CRN", "sale_credit": "CRN", "sale_debit": "DBN"}
+CODE = (
+    "LEFT JOIN LATERAL (SELECT number, ack, day, qr FROM document_codes c WHERE c.document_id = d.id "
+    "  AND c.kind = '{kind}' ORDER BY c.seq DESC LIMIT 1) {name} ON true "
+)
+DOCUMENTS = (
+    "SELECT d.id, d.kind, d.number, d.at, d.party_name, d.party_gstin, d.place, d.taxable, d.cgst, d.sgst, "
+    "  d.igst, d.round_off, d.total, o.number AS original_number, o.at AS original_at, "
+    "  b.name AS seller, b.gstin, b.state_code, s.address AS from_address, s.city AS from_city, "
+    "  s.pincode AS from_pincode, coalesce(p.address, '') AS address, coalesce(p.city, '') AS city, "
+    "  coalesce(p.pincode, '') AS pincode, coalesce(p.phone, '') AS phone, y.address AS delivery_address, "
+    "  coalesce(nullif(i.number, ''), '') AS irn, coalesce(nullif(w.number, ''), '') AS eway "
+    "FROM documents d JOIN businesses b ON b.id = d.business_id JOIN stores s ON s.id = d.store_id "
+    "LEFT JOIN documents o ON o.id = d.original_id LEFT JOIN parties p ON p.id = d.party_id "
+    "LEFT JOIN deliveries y ON y.document_id = d.id "
+    + CODE.format(kind="einvoice", name="i") + CODE.format(kind="eway", name="w")
+)
+# Notes that change a value have no quantity.
+LINES = (
+    "SELECT l.document_id, l.line, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.taxable, l.cgst, l.sgst, "
+    "  l.igst, l.total FROM document_lines l WHERE l.document_id = ANY(%s) ORDER BY l.document_id, l.line"
+)
+
+
+def day(at) -> str:
+    return f"{at.astimezone(IST):%d/%m/%Y}"
+
+
+def tidy(text: str, most: int) -> str:
+    """The portals refuse line breaks and some marks."""
+    return " ".join(re.sub(r"[\"\\\r\n\t]", " ", text).split())[:most]
+
+
+def with_lines(caller: Caller, documents: list[dict]) -> list[dict]:
+    lines: dict[UUID, list] = {}
+    for row in caller.db.execute(LINES, ([one["id"] for one in documents],)):
+        lines.setdefault(row["document_id"], []).append(row)
+    return [one | {"lines": lines[one["id"]]} for one in documents]
+
+
+def missing(document: dict) -> list[str]:
+    """What the portal would refuse this document for."""
+    found = []
+    for who, prefix in (("the store", "from_"), ("the customer", "")):
+        gaps = [
+            name for name, ok in (
+                ("address", document[f"{prefix}address"].strip()),
+                ("town", len(document[f"{prefix}city"].strip()) >= 3),
+                ("PIN code", re.fullmatch(r"[1-9]\d{5}", document[f"{prefix}pincode"])),
+            ) if not ok
+        ]
+        if gaps:
+            found.append(f"{' and '.join(gaps)} of {who}")
+    if any(not 4 <= len(line["hsn"]) <= 8 for line in document["lines"]):
+        found.append("HSN code of an item")
+    return found
+
+
+def invoice(one: dict) -> dict:
+    state = one["state_code"] or one["gstin"][:2]
+    money = {"CgstVal": one["cgst"], "SgstVal": one["sgst"], "IgstVal": one["igst"]}
+    body = {
+        "Version": "1.1",
+        "TranDtls": {"TaxSch": "GST", "SupTyp": "B2B", "RegRev": "N", "IgstOnIntra": "N"},
+        "DocDtls": {"Typ": TYPES[one["kind"]], "No": one["number"], "Dt": day(one["at"])},
+        "SellerDtls": {
+            "Gstin": one["gstin"], "LglNm": tidy(one["seller"], 100), "Addr1": tidy(one["from_address"], 100),
+            "Loc": tidy(one["from_city"], 50), "Pin": int(one["from_pincode"]), "Stcd": state,
+        },
+        "BuyerDtls": {
+            "Gstin": one["party_gstin"], "LglNm": tidy(one["party_name"], 100), "Pos": one["place"] or state,
+            "Addr1": tidy(one["address"], 100), "Loc": tidy(one["city"], 100), "Pin": int(one["pincode"]),
+            "Stcd": one["party_gstin"][:2],
+        },
+        "ItemList": [goods(place, line) for place, line in enumerate(one["lines"], start=1)],
+        "ValDtls": {
+            "AssVal": rupees(one["taxable"]), **{name: rupees(amount) for name, amount in money.items()},
+            "RndOffAmt": rupees(one["round_off"]), "TotInvVal": rupees(one["total"]),
+        },
+    }
+    if one["original_number"]:
+        body["RefDtls"] = {"PrecDocDtls": [
+            {"InvNo": one["original_number"], "InvDt": day(one["original_at"])},
+        ]}
+    return body
+
+
+def goods(place: int, line: dict) -> dict:
+    qty = line["qty"] or 1000  # A note about the value only still needs a quantity.
+    return {
+        "SlNo": str(place), "PrdDesc": tidy(line["name"], 300), "IsServc": "Y" if line["hsn"].startswith("99") else "N",
+        "HsnCd": line["hsn"], "Qty": qty / 1000, "Unit": unit_code(line["unit"]),
+        "UnitPrice": round(line["taxable"] * 10 / qty, 3), "TotAmt": rupees(line["taxable"]), "Discount": 0,
+        "AssAmt": rupees(line["taxable"]), "GstRt": percent(line), "IgstAmt": rupees(line["igst"]),
+        "CgstAmt": rupees(line["cgst"]), "SgstAmt": rupees(line["sgst"]), "TotItemVal": rupees(line["total"]),
+    }
+
+
+@router.get("/api/einvoices")
+def einvoices(start: date, end: date, caller: See):
+    """Bills and notes to registered buyers, what each still misses, and one file for the rest."""
+    documents = with_lines(caller, caller.db.execute(
+        DOCUMENTS + "WHERE d.kind LIKE 'sale%%' AND d.gst_scheme = 'regular' AND d.party_gstin IS NOT NULL "
+        "AND d.at >= %s AND d.at < %s ORDER BY d.at, d.number LIMIT 2000", between(start, end),
+    ).fetchall())
+    rows, file = [], []
+    for one in documents:
+        gaps = missing(one)
+        rows.append({key: one[key] for key in ("id", "kind", "number", "at", "party_name", "party_gstin", "total", "irn")}
+                    | {"missing": gaps})
+        if not gaps and not one["irn"]:
+            file.append(invoice(one))
+    return {"documents": rows, "file": file}
+
+
+class Trip(BaseModel):
+    """What only the person sending the goods knows."""
+
+    to_address: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    to_city: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    to_pincode: Annotated[str, Field(pattern=r"^[1-9][0-9]{5}$")]
+    km: Annotated[int, Field(ge=0, le=4000)]  # 0 lets the portal work it out
+    vehicle: Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, max_length=15)] = ""
+    transporter: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] = ""
+    transporter_id: Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, max_length=15)] = ""
+
+
+@router.get("/api/eway/{document_id}")
+def eway_details(document_id: UUID, caller: See):
+    """The bill, with the address that the form starts from."""
+    one = caller.db.execute(DOCUMENTS + "WHERE d.id = %s AND d.kind = 'sale'", (document_id,)).fetchone()
+    if not one:
+        raise HTTPException(404, "Not found")
+    [one] = with_lines(caller, [one])
+    return {
+        "number": one["number"], "total": one["total"], "eway": one["eway"], "irn": one["irn"],
+        "to_address": one["delivery_address"] or one["address"], "to_city": one["city"], "to_pincode": one["pincode"],
+        "missing": [gap for gap in missing(one) if "customer" not in gap],
+    }
+
+
+@router.post("/api/eway/{document_id}/file")
+def eway_file(document_id: UUID, body: Trip, caller: Edit):
+    one = caller.db.execute(DOCUMENTS + "WHERE d.id = %s AND d.kind = 'sale'", (document_id,)).fetchone()
+    if not one:
+        raise HTTPException(404, "Not found")
+    if not one["gstin"]:
+        raise HTTPException(409, "Fill in the GSTIN of the business first")
+    if not body.vehicle and not body.transporter_id:
+        raise HTTPException(422, "Enter the vehicle number, or the transporter's ID")
+    [one] = with_lines(caller, [one])
+    if gaps := [gap for gap in missing(one) if "customer" not in gap]:
+        raise HTTPException(409, f"Fill in first: {'; '.join(gaps)}")
+    state = int(one["state_code"] or one["gstin"][:2])
+    to_state = int(one["place"] or state)
+    plate = re.sub(r"[^A-Z0-9]", "", body.vehicle)
+    return {"version": "1.0.0621", "billLists": [{
+        "userGstin": one["gstin"], "supplyType": "O", "subSupplyType": 1, "subSupplyDesc": "",
+        "docType": "INV" if one["cgst"] or one["igst"] else "BIL", "docNo": one["number"], "docDate": day(one["at"]),
+        "transType": 1, "fromGstin": one["gstin"], "fromTrdName": tidy(one["seller"], 100),
+        "fromAddr1": tidy(one["from_address"], 120), "fromAddr2": "", "fromPlace": tidy(one["from_city"], 50),
+        "fromPincode": int(one["from_pincode"]), "fromStateCode": state, "actualFromStateCode": state,
+        "toGstin": one["party_gstin"] or "URP", "toTrdName": tidy(one["party_name"] or "Customer", 100),
+        "toAddr1": tidy(body.to_address, 120), "toAddr2": "", "toPlace": tidy(body.to_city, 50),
+        "toPincode": int(body.to_pincode), "toStateCode": to_state, "actualToStateCode": to_state,
+        "totalValue": rupees(one["taxable"]), "cgstValue": rupees(one["cgst"]), "sgstValue": rupees(one["sgst"]),
+        "igstValue": rupees(one["igst"]), "cessValue": 0, "TotNonAdvolVal": 0, "OthValue": rupees(one["round_off"]),
+        "totInvValue": rupees(one["total"]), "transMode": 1, "transDistance": body.km,
+        "transporterName": tidy(body.transporter, 100), "transporterId": body.transporter_id,
+        "transDocNo": "", "transDocDate": "", "vehicleNo": plate, "vehicleType": "R",
+        "mainHsnCode": int(max(one["lines"], key=lambda line: line["taxable"])["hsn"]),
+        "itemList": [
+            {"itemNo": place, "productName": tidy(line["name"], 100), "productDesc": tidy(line["name"], 100),
+             "hsnCode": int(line["hsn"]), "quantity": line["qty"] / 1000, "qtyUnit": unit_code(line["unit"]),
+             "taxableAmount": rupees(line["taxable"]),
+             "sgstRate": 0 if line["igst"] else percent(line) / 2, "cgstRate": 0 if line["igst"] else percent(line) / 2,
+             "igstRate": percent(line) if line["igst"] else 0, "cessRate": 0, "cessNonAdvol": 0}
+            for place, line in enumerate(one["lines"], start=1)
+        ],
+    }]}
+
+
+class Code(BaseModel):
+    kind: Literal["einvoice", "eway"]
+    number: Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)]
+    ack: Annotated[str, StringConstraints(strip_whitespace=True, max_length=20, pattern=r"^[0-9]*$")] = ""
+    day: date | None = None
+    qr: Annotated[str, StringConstraints(strip_whitespace=True, max_length=3000)] = ""
+
+
+@router.post("/api/documents/{document_id}/codes", status_code=204)
+def add_code(document_id: UUID, body: Code, caller: Edit):
+    """Keep the number that a portal gave. An empty number takes a wrong one back."""
+    shape = r"[0-9a-fA-F]{64}" if body.kind == "einvoice" else r"[0-9]{12}"
+    if body.number and not re.fullmatch(shape, body.number):
+        raise HTTPException(422, "An IRN has 64 letters and digits" if body.kind == "einvoice"
+                            else "An e-way bill number has 12 digits")
+    if not caller.db.execute(
+        "SELECT 1 FROM documents WHERE id = %s AND kind LIKE 'sale%%'", (document_id,)
+    ).fetchone():
+        raise HTTPException(404, "Not found")
+    caller.db.execute(
+        "INSERT INTO document_codes (business_id, document_id, kind, number, ack, day, qr, user_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (caller.business_id, document_id, *body.model_dump().values(), caller.user_id),
+    )

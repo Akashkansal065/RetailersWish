@@ -5,10 +5,21 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
-from pydantic import AfterValidator, BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from app.core import Caller, held_by, needs, update
-from app.fields import Address, Gstin, Name, Note, Password, Phone, StateCode, Username
+from app.fields import (
+    Address,
+    City,
+    Gstin,
+    Name,
+    Note,
+    Password,
+    Phone,
+    Pincode,
+    StateCode,
+    Username,
+)
 from app.permissions import ALL, CATALOGUE, HISTORY_NEEDS, complete
 from app.security import hash_password, token_hash
 
@@ -25,6 +36,11 @@ def end_sessions(caller: Caller, user_id: UUID, keep: str | None = None) -> None
 # ---- Business and stores ----
 
 
+UpiId = Annotated[str, StringConstraints(
+    strip_whitespace=True, pattern=r"^([A-Za-z0-9._-]{2,100}@[A-Za-z][A-Za-z0-9]{1,60})?$",
+)]
+
+
 # In the Edit models a field may be left out, but only gstin may be sent as null.
 class BusinessEdit(BaseModel):
     name: Name = None
@@ -37,13 +53,16 @@ class BusinessEdit(BaseModel):
     credit_days: Annotated[int, Field(ge=0, le=3650)] = None
     point_spend: Annotated[int, Field(ge=0, le=10_000_000)] = None
     point_value: Annotated[int, Field(gt=0, le=1_000_000)] = None
+    upi_id: UpiId = None
+    online: Literal["off", "chosen", "all"] = None
+    online_note: Note = None
 
 
 @router.get("/api/business")
 def business(caller: Annotated[Caller, needs("business.details.view")]):
     return caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-        "       credit_days, point_spend, point_value "
+        "       credit_days, point_spend, point_value, upi_id, online, online_note "
         "FROM businesses"
     ).fetchone()
 
@@ -63,24 +82,29 @@ def edit_business(body: BusinessEdit, caller: Annotated[Caller, needs("business.
 class NewStore(BaseModel):
     name: Name
     address: Address = ""
+    city: City = ""
+    pincode: Pincode = ""
 
 
 class StoreEdit(BaseModel):
     name: Name = None
     address: Address = None
+    city: City = None
+    pincode: Pincode = None
 
 
 @router.get("/api/stores")
 def stores(caller: Annotated[Caller, needs("stores.list.view")]):
-    return caller.db.execute("SELECT id, name, address FROM stores ORDER BY name").fetchall()
+    return caller.db.execute("SELECT id, name, address, city, pincode FROM stores ORDER BY name").fetchall()
 
 
 @router.post("/api/stores", status_code=201)
 def add_store(body: NewStore, caller: Annotated[Caller, needs("stores.list.edit")]):
     try:
         return caller.db.execute(
-            "INSERT INTO stores (business_id, name, address) VALUES (%s, %s, %s) RETURNING id",
-            (caller.business_id, body.name, body.address),
+            "INSERT INTO stores (business_id, name, address, city, pincode) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (caller.business_id, body.name, body.address, body.city, body.pincode),
         ).fetchone()
     except UniqueViolation:
         raise HTTPException(409, "Another store has this name") from None

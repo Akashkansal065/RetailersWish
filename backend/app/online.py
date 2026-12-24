@@ -1,0 +1,130 @@
+"""A page where customers see the goods and send an order. Nobody signs in there, so it
+shows only what a price tag shows, and nothing is billed until the shop takes the order."""
+
+import json
+from datetime import date
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request
+from psycopg import Connection
+from pydantic import BaseModel, Field, StringConstraints
+
+from app.core import Caller, between, lock, needs
+from app.db import transaction
+from app.fields import Note, Qty, ShopCode
+from app.taxes import round_off, times
+
+router = APIRouter()
+
+See = Annotated[Caller, needs("billing.online.view")]
+Edit = Annotated[Caller, needs("billing.online.edit")]
+# Enough for a busy shop, and a limit on how much a prankster can send.
+PER_SHOP, PER_PHONE = 100, 5  # in an hour
+SOLD = "i.active AND i.price > 0 AND (i.online OR b.online = 'all')"
+
+
+def enter_shop(db: Connection, code: str) -> UUID:
+    """Limit this transaction to the shop, as a sign-in would."""
+    found = db.execute("SELECT find_online_shop(%s) AS id", (code.lower(),)).fetchone()["id"]
+    if not found:
+        raise HTTPException(404, "This shop has no online page")
+    db.execute("SELECT set_config('app.business_id', %s, true)", (str(found),))
+    return found
+
+
+@router.get("/api/shop/{code}")
+def shop_page(code: ShopCode, request: Request):
+    with transaction(request.app.state.pool) as db:
+        enter_shop(db, code)
+        shop = db.execute("SELECT name, phone, online_note AS note FROM businesses").fetchone()
+        shop["items"] = db.execute(
+            "SELECT i.id, i.name, i.unit, i.price, i.mrp, i.category, i.brand, i.style, i.size, i.colour, "
+            "  (i.is_service OR coalesce(m.qty, 0) > 0) AS available "
+            "FROM items i CROSS JOIN businesses b LEFT JOIN (SELECT item_id, sum(qty) AS qty "
+            f"  FROM stock_moves GROUP BY item_id) m ON m.item_id = i.id WHERE {SOLD} "
+            "ORDER BY i.category = '', i.category, i.name"
+        ).fetchall()
+    return shop
+
+
+class OnlineLine(BaseModel):
+    item_id: UUID
+    qty: Annotated[Qty, Field(le=1_000_000)]
+
+
+class OnlineOrder(BaseModel):
+    id: UUID
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    phone: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9+ -]{10,20}$")]
+    address: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] = ""
+    note: Note = ""
+    lines: Annotated[list[OnlineLine], Field(min_length=1, max_length=100)]
+
+
+@router.post("/api/shop/{code}/orders", status_code=201)
+def send_order(code: ShopCode, body: OnlineOrder, request: Request):
+    with transaction(request.app.state.pool) as db:
+        business = enter_shop(db, code)
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{business}:online",))
+        done = db.execute("SELECT total FROM online_orders WHERE id = %s", (body.id,)).fetchone()
+        if done:
+            return done
+        digits = "".join(filter(str.isdigit, body.phone))[-10:]
+        sent = db.execute(
+            "SELECT count(*) AS shop, count(*) FILTER (WHERE "
+            "  right(regexp_replace(phone, '\\D', '', 'g'), 10) = %s) AS phone "
+            "FROM online_orders WHERE at > now() - interval '1 hour'", (digits,),
+        ).fetchone()
+        if sent["shop"] >= PER_SHOP or sent["phone"] >= PER_PHONE:
+            raise HTTPException(429, "Too many orders just now. Please call the shop.")
+        items = {row["id"]: row for row in db.execute(
+            f"SELECT i.id, i.name, i.unit, i.price FROM items i CROSS JOIN businesses b "
+            f"WHERE {SOLD} AND i.id = ANY(%s)", ([line.item_id for line in body.lines],),
+        )}
+        if len(items) != len(body.lines):
+            raise HTTPException(422, "Something in your basket is no longer sold. Reload the page.")
+        # The price is the shop's, never what the visitor's page says.
+        lines = [
+            {"item_id": str(line.item_id), "name": item["name"], "unit": item["unit"], "qty": line.qty,
+             "price": item["price"]}
+            for line in body.lines for item in [items[line.item_id]]
+        ]
+        net = sum(times(line["price"], line["qty"]) for line in lines)
+        total = net + round_off(net)
+        db.execute(
+            "INSERT INTO online_orders (id, business_id, name, phone, address, note, lines, total) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            (body.id, business, body.name, body.phone, body.address, body.note, json.dumps(lines), total),
+        )
+    return {"total": total}
+
+
+@router.get("/api/online-orders")
+def online_orders(start: date, end: date, caller: See):
+    """Orders that nobody has answered, and those of this period."""
+    return caller.db.execute(
+        "SELECT o.id, o.name, o.phone, o.address, o.note, o.lines, o.total, o.at, "
+        "       coalesce(e.kind, 'new') AS state, u.name AS by "
+        "FROM online_orders o LEFT JOIN online_order_ends e ON e.order_id = o.id "
+        "LEFT JOIN users u ON u.id = e.user_id "
+        "WHERE e.order_id IS NULL OR (o.at >= %s AND o.at < %s) "
+        "ORDER BY e.order_id IS NULL DESC, o.at DESC LIMIT 1000", between(start, end),
+    ).fetchall()
+
+
+class End(BaseModel):
+    kind: Literal["taken", "declined"]
+
+
+@router.post("/api/online-orders/{order_id}/end", status_code=204)
+def end_order(order_id: UUID, body: End, caller: Edit):
+    lock(caller, order_id)
+    if not caller.db.execute("SELECT 1 FROM online_orders WHERE id = %s", (order_id,)).fetchone():
+        raise HTTPException(404, "Not found")
+    if caller.db.execute("SELECT 1 FROM online_order_ends WHERE order_id = %s", (order_id,)).fetchone():
+        raise HTTPException(409, "Someone already answered this order")
+    caller.db.execute(
+        "INSERT INTO online_order_ends (order_id, business_id, kind, user_id) VALUES (%s, %s, %s, %s)",
+        (order_id, caller.business_id, body.kind, caller.user_id),
+    )

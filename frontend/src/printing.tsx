@@ -6,6 +6,7 @@ import { get, type Business, type Document, type Me } from './api';
 import { bars } from './barcode';
 import { read, write, type CounterData, type StoredBill } from './device';
 import { day, METHODS, percent, quantity, rupees, STATES, when } from './format';
+import { Qr, upiLink } from './qr';
 import { inside, sum, times } from './taxes';
 
 // ---- Sending something to the printer ----
@@ -45,6 +46,7 @@ type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_na
   | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
   & { payments: Document['payments']; offers?: Document['offers']; points?: number;
     advance?: number; delivery_address?: string | null; delivery?: { address: string } | null; heading?: string; until?: string;
+    codes?: Document['codes'];
     lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
 
 export function fromCounter({ bill, cashier, earned }: StoredBill): Printable {
@@ -156,6 +158,30 @@ const Bars = ({ code }: { code: string }) => {
   );
 };
 
+/** Codes for others to scan: the government's for an e-invoice, and one to pay what is due. */
+function Scans({ doc, shop }: { doc: Printable; shop: Shop }) {
+  const invoice = doc.codes?.find((one) => one.kind === 'einvoice');
+  const eway = doc.codes?.find((one) => one.kind === 'eway');
+  const due = doc.kind === 'sale' && !doc.heading ? doc.total - (doc.advance ?? 0) - sum(doc.payments.map((one) => one.amount)) : 0;
+  return <>
+    {invoice && <div className="codes"><p className="irn">IRN {invoice.number}</p>{invoice.ack && <p>Ack. {invoice.ack}{invoice.day && `, ${day(invoice.day)}`}</p>}
+      {invoice.qr && <Qr text={invoice.qr} size="42mm" label="E-invoice" />}</div>}
+    {eway && <p>E-way bill {eway.number}</p>}
+    {due > 0 && shop.business.upi_id && <div className="codes"><p>Scan to pay {rupees(due)} by UPI</p>
+      <Qr text={upiLink(shop.business.upi_id, shop.business.name, due, doc.number)} size="30mm" label="Pay by UPI" /></div>}
+  </>;
+}
+
+/** The bill as a message. */
+export const billText = (doc: Printable, business: string, footer = '') => {
+  const due = doc.total - (doc.advance ?? 0) - sum(doc.payments.map((one) => one.amount));
+  return [
+    `${business}: ${titleOf(doc).toLowerCase()} ${doc.number}, ${day(doc.at)}`, '',
+    ...doc.lines.map((line) => `${line.name}${line.qty ? ` × ${quantity(line.qty)}` : ''}: ${rupees(line.total)}`), '',
+    `Total ${rupees(doc.total)}`, ...(due > 0 && doc.kind === 'sale' ? [`Still to pay ${rupees(due)}`] : []), footer || 'Thank you.',
+  ].join('\n');
+};
+
 /** A bill's number as a barcode finds it again for a return. Store credit has its own code to spend. */
 function Codes({ doc, narrow }: { doc: Printable; narrow: boolean }) {
   if (doc.heading) return null;
@@ -207,6 +233,7 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
       {doc.points ? <p>Points earned: {doc.points}</p> : null}
+      <Scans doc={doc} shop={shop} />
       <Codes doc={doc} narrow={narrow} />
       <p className="footer">{shop.business.bill_footer || 'Thank you. Please visit again.'}</p>
     </div>
@@ -234,6 +261,7 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
       {doc.points ? <p>Points earned: {doc.points}</p> : null}
+      <Scans doc={doc} shop={shop} />
       <Codes doc={doc} narrow={false} />
       <p className="footer">{shop.business.bill_footer}</p>
       <p className="sign">For {shop.business.name}<br /><br /><br />Authorised signatory</p>

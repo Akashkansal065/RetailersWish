@@ -17,6 +17,8 @@ CATALOGUE = {
             "bills": _tab("Everyone's bills", "view"),
             "orders": _tab("Quotations and customer orders", "view", "edit"),
             "deliveries": _tab("Home deliveries", "view", "edit"),
+            "online": _tab("Orders from the online page", "view", "edit"),
+            "einvoices": _tab("E-invoices and e-way bills", "view", "edit"),
             "offers": _tab("Offers and combos", "view", "edit"),
             "discounts": _tab("Discounts above the limit", "edit"),
             "returns": _tab("Customer returns, credit and debit notes", "view", "edit"),
@@ -141,6 +143,7 @@ _CASHIER = {
 STARTER_ROLES = {
     "Owner": ALL,
     "Manager": _CASHIER | {
+        "billing.online.view", "billing.online.edit", "billing.einvoices.view", "billing.einvoices.edit",
         "billing.bills.view", "billing.offers.view", "billing.offers.edit", "billing.discounts.edit", "billing.returns.view",
         "billing.returns.edit", "billing.vouchers.view", "billing.vouchers.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
         "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit", "stock.batches.view",

@@ -34,6 +34,8 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       {form.gst_scheme !== 'unregistered' && <Text label="GSTIN" value={form.gstin} onChange={(gstin) => set({ gstin: gstin.toUpperCase() })} required maxLength={15} />}
       {form.gst_scheme === 'unregistered' && <Pick label="State" value={form.state_code} onChange={(state_code) => set({ state_code })}
         options={[['', 'Choose'], ...Object.entries(STATES)]} />}
+      <Text label="UPI ID" value={form.upi_id} onChange={(upi_id) => set({ upi_id: upi_id.trim() })} maxLength={160} placeholder="shopname@okbank" pattern="[A-Za-z0-9._\-]+@[A-Za-z][A-Za-z0-9]+"
+        hint="The counter shows a QR code with the amount, and bills with dues print one" />
       <Text label="Phone on bills" value={form.phone} onChange={(phone) => set({ phone })} type="tel" pattern="[0-9+ \-]{0,20}" />
       <Text label="Message at the end of a bill" value={form.bill_footer} onChange={(bill_footer) => set({ bill_footer })} maxLength={300} placeholder="Thank you. Please visit again." />
       <Field label="Largest discount without special permission (%)">
@@ -56,9 +58,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id });
       setSaved(true);
       onSaved();
     }}>
@@ -68,7 +70,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   );
 }
 
-interface Store { id: string; name: string; address: string }
+interface Store { id: string; name: string; address: string; city: string; pincode: string }
 
 export function StorePage({ onStores }: { onStores: () => void }) {
   const [adding, setAdding] = useState(false);
@@ -90,16 +92,20 @@ export function StorePage({ onStores }: { onStores: () => void }) {
 function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onSaved: () => void }) {
   const [name, setName] = useState(store?.name ?? '');
   const [address, setAddress] = useState(store?.address ?? '');
+  const [city, setCity] = useState(store?.city ?? '');
+  const [pincode, setPincode] = useState(store?.pincode ?? '');
   const [saved, setSaved] = useState(false);
   const fields = (
     <fieldset disabled={!edit}>
       <Text label="Store name" value={name} onChange={setName} required maxLength={120} />
       <Field label="Address on bills"><textarea value={address} maxLength={500} rows={4} onChange={(e) => setAddress(e.target.value)} /></Field>
+      <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} hint="For e-way bills" />
+        <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" /></div>
     </fieldset>
   );
   if (!edit) return fields;
   return <Form save={async () => {
-    await (store ? patch(`stores/${store.id}`, { name, address }) : post('stores', { name, address }));
+    await (store ? patch(`stores/${store.id}`, { name, address, city, pincode }) : post('stores', { name, address, city, pincode }));
     setSaved(true);
     onSaved();
   }}>{fields}{saved && <p className="good" role="status">Saved.</p>}</Form>;

@@ -66,11 +66,12 @@ export interface Item {
   price: number; mrp: number | null; cost?: number | null; low_stock: number; active: boolean; stock?: number;
   category: string; brand: string; style: string; size: string; colour: string;
   wholesale_price: number | null; wholesale_qty: number | null;
-  tracks_batches: boolean; tracks_serials: boolean; warranty_months: number; is_service: boolean;
+  tracks_batches: boolean; tracks_serials: boolean; warranty_months: number; is_service: boolean; online: boolean;
 }
 export interface Business {
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
   state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
+  upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
 }
 export interface Customer { id: string; name: string; phone: string; gstin: string | null; wholesale?: boolean; credit_left?: number | null; points?: number }
@@ -94,6 +95,7 @@ export interface Document {
   discount: number; taxable: number; cgst: number; sgst: number; igst: number; round_off: number;
   total: number; note: string; flags: string[]; payments: (Payment & { code?: string | null })[];
   offers?: OfferUsed[]; points?: number; // Points earned with this bill.
+  party_phone: string; codes: { kind: 'einvoice' | 'eway'; number: string; ack: string; day: string | null; qr: string }[];
   advance?: number; salesperson?: string | null; order_number?: string | null; delivery_address?: string | null;
   changes: { id: string; kind: Kind; number: string; at: string; total: number }[];
   lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number; batch?: string })[];

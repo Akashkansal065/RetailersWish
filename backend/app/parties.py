@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core import Caller, every_store, lock, needs, one_store, update
-from app.fields import Address, Gstin, Name, Note, Phone
+from app.fields import Address, City, Gstin, Name, Note, Phone, Pincode
 from app.money import Payment, record, reverse_money
 
 router = APIRouter()
@@ -20,6 +20,8 @@ class NewParty(BaseModel):
     phone: Phone = ""
     gstin: Gstin | None = None
     address: Address = ""
+    city: City = ""
+    pincode: Pincode = ""
     # What was already owed when the shop started. Negative means an advance.
     opening: Annotated[int, Field(ge=-1_000_000_000_000, le=1_000_000_000_000)] = 0
 
@@ -34,6 +36,8 @@ class PartyEdit(BaseModel):
     phone: Phone = None
     gstin: Gstin | None = None
     address: Address = None
+    city: City = None
+    pincode: Pincode = None
     active: bool = None
 
 
@@ -60,7 +64,7 @@ def add_entry(caller: Caller, party_id: UUID, amount: int, kind: str, **more) ->
 
 def find_party(caller: Caller, party_id: UUID, kind: str) -> dict:
     party = caller.db.execute(
-        "SELECT id, name, phone, gstin, address, active, wholesale, credit_limit FROM parties WHERE id = %s AND kind = %s",
+        "SELECT id, name, phone, gstin, address, city, pincode, active, wholesale, credit_limit FROM parties WHERE id = %s AND kind = %s",
         (party_id, kind),
     ).fetchone()
     if not party:
@@ -131,7 +135,7 @@ def add_routes(kind: str) -> None:
     @router.get(path, name=f"{feature}")
     def listing(caller: view):
         return caller.db.execute(
-            "SELECT p.id, p.name, p.phone, p.gstin, p.address, p.active, p.wholesale, "
+            "SELECT p.id, p.name, p.phone, p.gstin, p.address, p.city, p.pincode, p.active, p.wholesale, "
             "       p.credit_limit, coalesce(e.balance, 0)::bigint AS balance, "
             "       coalesce(q.points, 0)::bigint AS points "
             "FROM parties p LEFT JOIN ("
@@ -148,9 +152,10 @@ def add_routes(kind: str) -> None:
         if caller.db.execute("SELECT 1 FROM parties WHERE id = %s", (body.id,)).fetchone():
             return {"id": body.id}
         caller.db.execute(
-            "INSERT INTO parties (id, business_id, kind, name, phone, gstin, address, wholesale, "
-            "credit_limit) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "INSERT INTO parties (id, business_id, kind, name, phone, gstin, address, city, pincode, wholesale, "
+            "credit_limit) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (body.id, caller.business_id, kind, body.name, body.phone, body.gstin, body.address,
+             body.city, body.pincode,
              getattr(body, "wholesale", False), getattr(body, "credit_limit", None)),
         )
         if body.opening:

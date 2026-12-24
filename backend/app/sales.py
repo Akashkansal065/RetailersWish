@@ -102,7 +102,7 @@ def counter_data(caller: Counter, code: str):
     return {
         "business": caller.db.execute(
             "SELECT name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-            "       point_spend, point_value "
+            "       point_spend, point_value, upi_id "
             "FROM businesses"
         ).fetchone(),
         "store": caller.db.execute(

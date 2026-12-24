@@ -18,6 +18,8 @@ import { VouchersPage } from './pages/Vouchers';
 import { AccountsPage, JournalsPage } from './pages/Accounts';
 import { BankPage } from './pages/Bank';
 import { BooksPage, TallyPage } from './pages/Books';
+import { EinvoicesPage } from './pages/Government';
+import { OnlineOrdersPage } from './pages/Online';
 import { DeliveriesPage } from './pages/Deliveries';
 import { SaleOrdersPage } from './pages/SaleOrders';
 import { CommissionPage, SalespeoplePage } from './pages/Salespeople';
@@ -36,6 +38,7 @@ const TABS: Tab[] = [
   { path: 'bills', label: 'Bills', group: 'Billing', page: BillsPage, needs: ['billing.bills.view', 'billing.counter.edit'] },
   { path: 'sale-orders', label: 'Quotations and orders', group: 'Billing', page: SaleOrdersPage, needs: ['billing.orders.view'] },
   { path: 'deliveries', label: 'Home deliveries', group: 'Billing', page: DeliveriesPage, needs: ['billing.deliveries.view'] },
+  { path: 'online-orders', label: 'Online orders', group: 'Billing', page: OnlineOrdersPage, needs: ['billing.online.view'] },
   { path: 'returns', label: 'Returns and notes', group: 'Billing', page: ReturnsPage, needs: ['billing.returns.view'] },
   { path: 'vouchers', label: 'Credit and vouchers', group: 'Billing', page: VouchersPage, needs: ['billing.vouchers.view'] },
   { path: 'offers', label: 'Offers', group: 'Billing', page: OffersPage, needs: ['billing.offers.view'] },
@@ -64,6 +67,7 @@ const TABS: Tab[] = [
   { path: 'books', label: 'Profit and balance', group: 'Reports', page: BooksPage, needs: ['reports.books.view'] },
   { path: 'tally', label: 'Tally export', group: 'Reports', page: TallyPage, needs: ['reports.tally.view'] },
   { path: 'gst', label: 'GST summary', group: 'Reports', page: GstPage, needs: ['reports.gst.view'] },
+  { path: 'einvoices', label: 'E-invoices', group: 'Reports', page: EinvoicesPage, needs: ['billing.einvoices.view'] },
   { path: 'commission', label: 'Commission', group: 'Reports', page: CommissionPage, needs: ['reports.commission.view'] },
   { path: 'business', label: 'Business details', group: 'Settings', page: BusinessPage, needs: ['business.details.view'] },
   { path: 'store', label: 'Stores', group: 'Settings', page: StorePage, needs: ['stores.list.view'] },

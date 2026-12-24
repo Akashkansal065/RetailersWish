@@ -361,8 +361,8 @@ def books(start: date, end: date, caller: Annotated[Caller, needs("reports.books
 
     def rows(amounts: dict, sign: int, *groups: str) -> list[dict]:
         return [
-            {"code": code, "name": known[code]["name"], "group": known[code]["group"], "amount": sign * amount}
-            for code, amount in amounts.items() if known[code]["group"] in groups
+            {"code": code, "name": known[code]["name"], "group": known[code]["group"], "amount": sign * amounts[code]}
+            for code in known if code in amounts and known[code]["group"] in groups
         ]
 
     money = rows(until, 1, "bank", "receivable", "fixed")

@@ -22,6 +22,8 @@ Gstin = Annotated[
     StringConstraints(pattern=r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"),
 ]
 Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+City = Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)]
+Pincode = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^([1-9][0-9]{5})?$")]
 Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9+ -]{0,20}$")]
 StateCode = Annotated[str, StringConstraints(pattern=r"^([0-9]{2})?$")]
 # Paise, up to 10 crore rupees for one unit, and thousandths, up to 10 lakh units.

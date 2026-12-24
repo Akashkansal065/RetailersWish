@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { get, post, type Document, type Kind, type Payment } from '../api';
 import { voucherCode } from '../cart';
-import { day, isoDay, METHODS, percent, quantity, rupees, STATES, when } from '../format';
-import { printDocument, shopDetails, usePrinters } from '../printing';
+import { day, isoDay, METHODS, percent, quantity, rupees, STATES, whatsapp, when } from '../format';
+import { billText, printDocument, shopDetails, usePrinters } from '../printing';
+import { EwayDialog } from './Government';
 import {
   Dialog, Form, Loading, MONEY, NumberInput, Page, PeriodPick, Pick, Problem, query, storeColumn, Table, Tag, Text, thisMonth, today,
   useAction, useLoad, useMe,
@@ -62,7 +63,7 @@ export function DocumentDialog({ path, onClose, extra }: {
   const { me, can } = useMe();
   const { data: doc, error, reload } = useLoad<Document>(path);
   const [printers] = usePrinters();
-  const [returning, setReturning] = useState<'goods' | 'value'>();
+  const [returning, setReturning] = useState<'goods' | 'value' | 'eway'>();
   const { busy, error: problem, run } = useAction();
   if (!doc) return <Dialog title="Loading" onClose={onClose}><Loading error={error} /></Dialog>;
   const bought = doc.kind.startsWith('purchase');
@@ -83,6 +84,7 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.salesperson && <><dt>Sold by</dt><dd>{doc.salesperson}</dd></>}
         {doc.order_number && <><dt>Order</dt><dd>{doc.order_number}</dd></>}
         {doc.delivery_address && <><dt>Deliver to</dt><dd>{doc.delivery_address}</dd></>}
+        {doc.codes.map((one) => <Fragment key={one.kind}><dt>{one.kind === 'eway' ? 'E-way bill' : 'E-invoice'}</dt><dd className="irn">{one.number}</dd></Fragment>)}
         {doc.note && <><dt>Note</dt><dd>{doc.note}</dd></>}
         {doc.changes.length > 0 && <><dt>Changed by</dt><dd>{doc.changes.map((one) => (
           <div key={one.id}>{TITLES[one.kind]} {one.number}, {rupees(one.total)}, {when(one.at)}</div>))}</dd></>}
@@ -108,12 +110,15 @@ export function DocumentDialog({ path, onClose, extra }: {
       <Problem text={problem} />
       <div className="actions end">
         {extra?.(doc)}
+        {!bought && <button onClick={() => whatsapp(doc.party_phone, billText(doc, me.business))}>WhatsApp</button>}
+        {doc.kind === 'sale' && doc.gst_scheme !== 'unregistered' && can('billing.einvoices.edit') && <button onClick={() => setReturning('eway')}>E-way bill</button>}
         {mayChange && <button onClick={() => setReturning('value')}>Correct the amount</button>}
         {mayChange && left && <button onClick={() => setReturning('goods')}>{bought ? 'Send goods back' : 'Take goods back'}</button>}
         {!['purchase', 'purchase_debit'].includes(doc.kind) && (
           <button className="primary" disabled={busy} onClick={() => void run(async () => printDocument(doc, await shopDetails(me, doc), printers.paper))}>Print</button>
         )}
       </div>
+      {returning === 'eway' && <EwayDialog id={doc.id} onClose={() => { setReturning(undefined); reload(); }} />}
       {returning === 'goods' && <ReturnForm doc={doc} onClose={() => setReturning(undefined)} onSaved={() => { setReturning(undefined); reload(); }} />}
       {returning === 'value' && <NoteForm doc={doc} onClose={() => setReturning(undefined)} onSaved={() => { setReturning(undefined); reload(); }} />}
     </Dialog>

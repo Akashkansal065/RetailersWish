@@ -71,7 +71,7 @@ export function BooksPage() {
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} />
         <button onClick={() => setPeriod(thisYear())}>This financial year</button></div>
       <p className="quiet">Made from your bills, purchases, expenses and journal entries, for all stores. Have your accountant check it before you use it for tax.</p>
-      {data && data.unknown_cost > 0 && <div className="warning">{data.unknown_cost} items have no cost price, so their stock counts as nothing and the profit is too low.</div>}
+      {data && data.unknown_cost > 0 && <div className="warning">{data.unknown_cost === 1 ? '1 item has' : `${data.unknown_cost} items have`} no cost price, so that stock counts as nothing and the profit is too low.</div>}
       {!list ? <Loading error={error} /> : (
         <div className="halves">
           <section className="card"><h2>Profit and loss</h2><Statement list={list.profit} onRow={rows} /></section>

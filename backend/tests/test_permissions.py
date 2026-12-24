@@ -9,7 +9,7 @@ from app import main
 from app.main import app
 from app.permissions import ALL, HISTORY_NEEDS
 
-NO_SIGN_IN = {"/api/login", "/api/health"}
+NO_SIGN_IN = {"/api/login", "/api/health", "/api/shop/{code}", "/api/shop/{code}/orders"}
 ANY_SIGNED_IN = {"/api/logout", "/api/me", "/api/me/password"}
 ID = "00000000-0000-0000-0000-000000000000"
 

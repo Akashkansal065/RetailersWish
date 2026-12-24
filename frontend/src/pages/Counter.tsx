@@ -1,21 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, get, Offline, post, type Batch, type Credit, type Customer, type Delivery, type Document, type Item, type Payment } from '../api';
+import { ApiError, get, Offline, post, type Batch, type Me, type Credit, type Customer, type Delivery, type Document, type Item, type Payment } from '../api';
 import { billLines, discountOf, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy, type Priced } from '../cart';
 import {
   read, recentBills, refreshData, retryRefused, sendBills, storeBill, takeCounter, totals, unsent, write,
   type Counter, type CounterData, type StoredBill,
 } from '../device';
-import { day, isoDay, quantity, rupees, STATES, when } from '../format';
+import { day, isoDay, quantity, rupees, STATES, whatsapp, when } from '../format';
 import { runningOn } from '../offers';
-import { fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
+import { billText, fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
 import { sum } from '../taxes';
 import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, Tag, Text, useMe, useTyping } from '../ui';
+import { Qr, upiLink } from '../qr';
 import { asRefund, MoneyBack, useReturn } from './Bills';
 import { DeliveryForm } from './Deliveries';
 import { PartyForm } from './Parties';
 import { OrderForm } from './SaleOrders';
 
-export interface Cart {
+interface Cart {
   lines: CartLine[]; customer: Customer | null; discount: string; place: string; note: string; paying: Paying;
   credits: Credit[]; exchange: Exchange | null; points: number | null;
   order: { id: string; number: string; advance: number } | null; salesperson: string; delivery: Delivery | null;
@@ -26,12 +27,21 @@ interface Exchange { id: string; code: string; bill_id: string; number: string; 
 function lineTotal(line: CartLine, { gross, off }: Priced): number {
   return gross - off - (discountOf(line.discount, gross - off) ?? 0);
 }
-export const EMPTY: Cart = {
+const EMPTY: Cart = {
   lines: [], customer: null, discount: '', place: '', note: '',
   paying: { by: 'cash', cash: null, upi: null, card: null },
   credits: [], exchange: null, points: null, order: null, salesperson: '', delivery: null,
 };
-export interface Held { at: string; cart: Cart }
+interface Held { at: string; cart: Cart }
+
+/** Puts something to bill on this device's counter. A bill that was being made there is held. */
+export async function openOnCounter(me: Me, cart: Partial<Cart>) {
+  const cartKey = `cart:${me.business_id}`, heldKey = `held:${me.business_id}`;
+  const [now, held] = await Promise.all([read<Cart>(cartKey), read<Held[]>(heldKey)]);
+  if (now?.lines.length) await write(heldKey, [...(held ?? []), { at: new Date().toISOString(), cart: now }]);
+  await write(cartKey, { ...EMPTY, ...cart } satisfies Cart);
+  location.hash = '#/counter';
+}
 
 export function CounterPage() {
   const { me, store } = useMe();
@@ -180,6 +190,7 @@ function Billing({ counter, data, problem, onRefresh }: {
   // An advance is already on the customer's account, so this part of the bill goes there too.
   const advance = customer && cart.order ? Math.min(cart.order.advance, unpaid - points * worth) : 0;
   const settled = settleUp(unpaid - points * worth - advance, cart.paying);
+  const upi = sum(settled.payments.filter((one) => one.method === 'upi').map((one) => one.amount));
   const spare = cart.exchange ? cart.exchange.total - back : 0;
   const gross = sum(priced.map((line) => line.gross));
   const overLimit = (sums.discount - sum(given.map((one) => one.amount))) * 100 > gross * business.discount_limit && !can('billing.discounts.edit');
@@ -332,6 +343,7 @@ function Billing({ counter, data, problem, onRefresh }: {
             {last.kept > 0 && <div className="change">{rupees(last.kept)} stays as store credit. Print the credit note: the customer needs its code.</div>}
             {last.returned && <button onClick={() => void printReturn(last.returned!)}>Print credit note</button>}
             <button onClick={() => printDocument(fromCounter(last.stored), data, printers.paper)}>Print{printers.auto ? ' again' : ''}</button>
+            <button onClick={() => whatsapp(data.customers.find((one) => one.id === last.stored.bill.party_id)?.phone ?? '', billText(fromCounter(last.stored), business.name, business.bill_footer))}>WhatsApp</button>
           </div>
         )}
         {lines.length > 0 && (
@@ -434,6 +446,8 @@ function Billing({ counter, data, problem, onRefresh }: {
           <PayBox label="UPI" value={cart.paying.upi} onChange={(upi) => pay({ upi })} />
           <PayBox label="Card" value={cart.paying.card} onChange={(card) => pay({ card })} />
         </>}
+        {upi > 0 && business.upi_id && <div className="scan-pay"><Qr text={upiLink(business.upi_id, business.name, upi, counter.name)} size="11rem" label="Pay by UPI" />
+          <p>The customer scans this to pay <b>{rupees(upi)}</b>. Check that the money arrived before you save.</p></div>}
         {settled.change > 0 && <div className="change">Give back {rupees(settled.change)}</div>}
         {spare > 0 && <>
           <div className="change">Old goods were worth {rupees(spare)} more</div>

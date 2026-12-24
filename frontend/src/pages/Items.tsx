@@ -38,12 +38,13 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   const nameBox = useRef<HTMLInputElement>(null);
   const showCost = can('items.cost.view');
 
+  const [online, setOnline] = useState(item?.online ?? false);
   const [service, setService] = useState(item?.is_service ?? false);
 
   async function save() {
     const body = {
       name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
-      wholesale_qty: bulk || null, is_service: service, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
+      wholesale_qty: bulk || null, is_service: service, online, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -84,6 +85,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
         <Amount label="Warn when stock falls to" places={3} value={low} onChange={setLow} />
       </Field2>
       <label className="check"><input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> A service without stock, such as a delivery charge or a repair</label>
+      <label className="check"><input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} /> Show on the online page</label>
       <details open={batches || serials || Boolean(warranty)}><summary>Expiry dates, serial numbers and warranty</summary>
         <label className="check"><input type="checkbox" checked={batches} onChange={(e) => setBatches(e.target.checked)} /> Comes in batches with an expiry date, or at more than one printed price</label>
         <label className="check"><input type="checkbox" checked={serials} onChange={(e) => setSerials(e.target.checked)} /> Each piece has a serial number or IMEI</label>

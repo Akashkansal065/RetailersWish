@@ -15,12 +15,14 @@ from app import (
     bank,
     counts,
     deliveries,
+    einvoice,
     gstr1,
     items,
     loyalty,
     money,
     notes,
     offers,
+    online,
     orders,
     parties,
     purchases,
@@ -58,6 +60,7 @@ ROUTERS = [m.router for m in (
     staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
     reports, offers, loyalty, stock, serials, counts,
     sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1,
+    online, einvoice,
 )]
 for router in ROUTERS:
     app.include_router(router)

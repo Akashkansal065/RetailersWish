@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { get, post, type Business, type Customer, type Item, type Line } from '../api';
-import { read, write } from '../device';
 import { day, isoDay, quantity, rupees, when, whatsapp } from '../format';
 import { printSaleOrder, saleOrderText, shopDetails, usePrinters, type SaleOrder, type WholeSaleOrder } from '../printing';
 import { times } from '../taxes';
@@ -8,7 +7,7 @@ import {
   Amount, Dialog, Field, Form, Loading, MethodPick, Page, PeriodPick, Pick, Problem, query, storeColumn, Table, Tag, Text, thisMonth,
   useAction, useLoad, useMe,
 } from '../ui';
-import { EMPTY, type Cart, type Held } from './Counter';
+import { openOnCounter } from './Counter';
 
 const STATES = { open: 'Open', partly: 'Partly billed', billed: 'Billed', closed: 'Closed' };
 const NAME = { quote: 'Quotation', order: 'Order' };
@@ -51,11 +50,10 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
   if (!data) return <Dialog title="Loading" onClose={onClose}><Loading error={error} /></Dialog>;
   const waiting = data.state === 'open' || data.state === 'partly';
 
-  /** Puts what is not billed yet on this device's counter. A bill that was being made there is held. */
+  /** Puts what is not billed yet on this device's counter. */
   async function toCounter() {
-    const cartKey = `cart:${me.business_id}`, heldKey = `held:${me.business_id}`;
-    const [items, customers, now, held] = await Promise.all([
-      get<Item[]>('items?active_only=true'), data!.party_id && can('customers.list.view') ? get<Customer[]>('customers') : [], read<Cart>(cartKey), read<Held[]>(heldKey),
+    const [items, customers] = await Promise.all([
+      get<Item[]>('items?active_only=true'), data!.party_id && can('customers.list.view') ? get<Customer[]>('customers') : [],
     ]);
     const lines = data!.lines.flatMap((line) => {
       const item = items.find((one) => one.id === line.item_id);
@@ -63,16 +61,14 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
       return item && left > 0 ? [{ item, qty: left, agreed: line.price, discount: line.discount ? String(Math.floor((line.discount * left) / line.qty) / 100) : '' }] : [];
     });
     if (!lines.length) throw new Error('None of these items are on sale any more');
-    if (now?.lines.length) await write(heldKey, [...(held ?? []), { at: new Date().toISOString(), cart: now }]);
     const customer = customers.find((one) => one.id === data!.party_id)
       ?? (data!.party_id ? { id: data!.party_id, name: data!.party_name, phone: data!.phone, gstin: null } : null);
     const used = data!.bills.reduce((all, one) => all + one.advance, 0);
-    await write(cartKey, {
-      ...EMPTY, lines, customer, note: data!.note, salesperson: data!.salesperson_id ?? '',
+    await openOnCounter(me, {
+      lines, customer, note: data!.note, salesperson: data!.salesperson_id ?? '',
       order: { id, number: data!.number, advance: data!.refunded ? 0 : data!.advance - used },
       delivery: data!.address ? { address: data!.address, phone: data!.phone, due: data!.due } : null,
-    } satisfies Cart);
-    location.hash = '#/counter';
+    });
   }
   return (
     <Dialog title={`${NAME[data.kind]} ${data.number}`} onClose={onClose} wide>
