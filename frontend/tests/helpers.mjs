@@ -22,7 +22,7 @@ export async function run(name, port, test) {
   const done = (text) => { step = text; console.log(`ok  ${name}: ${text}`); };
 
   async function device(username) {
-    const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'en-IN', timezoneId: 'Asia/Kolkata' });
+    const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, deviceScaleFactor: Number(process.env.SCALE ?? 1), locale: 'en-IN', timezoneId: 'Asia/Kolkata' });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     page.on('pageerror', (error) => errors.push(`${step}: ${error}`));
@@ -39,7 +39,7 @@ export async function run(name, port, test) {
   const go = async (page, tab) => {
     await page.getByRole('navigation').getByRole('link', { name: tab, exact: true }).click();
     await page.waitForFunction((label) => document.title.startsWith(label), tab);
-    await page.getByText('Loading…').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => !document.getElementById('root').textContent.includes('Loading…'));
   };
   /** What a barcode scanner does: very fast keys, then Enter, into whatever has the cursor. */
   const scan = async (page, code) => { await page.waitForTimeout(100); await page.keyboard.type(code); await page.keyboard.press('Enter'); };

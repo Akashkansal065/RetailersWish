@@ -7,6 +7,19 @@ export const rupees = (paise: number | null | undefined) =>
   paise == null ? '' : rupeeFormat.format(paise / 100);
 export const quantity = (thousandths: number | null | undefined) =>
   thousandths == null ? '' : numberFormat.format(thousandths / 1000);
+
+// Medicines are counted in strips, and sold down to one tablet. A part of a strip is rounded
+// down, so that loose tablets never cost more than their share of the MRP.
+export const tablets = (qty: number, pack: number) => Math.round((qty * pack) / 1000);
+export const ofTablets = (count: number, pack: number) => Math.floor(count / pack) * 1000 + Math.floor(((count % pack) * 1000) / pack);
+/** "2 + 5 loose" for two strips and five tablets, or just the number for other goods. */
+export function packs(qty: number | null | undefined, pack = 1, unit = ''): string {
+  const named = unit && ` ${unit}`;
+  if (qty == null || pack <= 1) return quantity(qty) + (qty == null ? '' : named);
+  const count = tablets(Math.abs(qty), pack);
+  const whole = Math.floor(count / pack), loose = count % pack;
+  return (qty < 0 ? '-' : '') + (loose ? `${whole ? `${numberFormat.format(whole)} + ` : ''}${loose} loose` : numberFormat.format(whole) + named);
+}
 export const percent = (basisPoints: number) => `${basisPoints / 100}%`;
 
 /** Reads "1,250.50" as 125050 with two places. Gives null when it is not such a number. */
@@ -29,6 +42,15 @@ const dateTime = new Intl.DateTimeFormat('en-IN', {
 const dateOnly = new Intl.DateTimeFormat('en-IN', { ...zone, day: '2-digit', month: 'short', year: 'numeric' });
 export const when = (iso: string) => dateTime.format(new Date(iso));
 export const day = (iso: string) => dateOnly.format(new Date(iso));
+
+/** An expiry date as medicine packs print it, such as 03/27. */
+export const monthOf = (date: string) => `${date.slice(5, 7)}/${date.slice(2, 4)}`;
+/** Reads 03/27, 3-2027 or 0327 as the last day of that month. */
+export function monthEnd(text: string): string | null {
+  const match = /^(\d{1,2})\s*[/.\- ]?\s*(?:20)?(\d{2})$/.exec(text.trim());
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 12) return null;
+  return new Date(Date.UTC(2000 + Number(match[2]), Number(match[1]), 0)).toISOString().slice(0, 10);
+}
 
 /** Today in India as YYYY-MM-DD, moved by some days. */
 export function isoDay(offset = 0): string {

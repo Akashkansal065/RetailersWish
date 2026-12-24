@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { post } from '../api';
-import { quantity } from '../format';
+import { packs } from '../format';
 import type { BatchRow } from './Batches';
 import {
-  Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, storeColumn, Table, Tag, Text, useLoad, useMe,
+  Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
-interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; tracks_batches: boolean; value?: number | null }
-interface Move { id: string; at: string; item: string; unit: string; qty: number; kind: string; note: string; number: string | null; by: string; store: string; batch: string }
+interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; tracks_batches: boolean; pack: number; rack: string; value?: number | null }
+interface Move { id: string; at: string; item: string; unit: string; pack: number; qty: number; kind: string; note: string; number: string | null; by: string; store: string; batch: string }
 
 const isLow = (row: Level) => row.stock < 0 || (row.low_stock > 0 && row.stock <= row.low_stock);
 
@@ -32,8 +32,9 @@ export function StockPage() {
         <Table rows={rows} rowKey={(row) => row.id} name="Stock" total={can('items.cost.view')} empty={low ? 'Nothing is running low.' : 'No items found.'} columns={[
           { title: 'Item', get: (row) => row.name, show: (row) => <>{row.name} {row.stock < 0 ? <Tag tone="warn">Below zero</Tag> : isLow(row) && <Tag tone="warn">Low</Tag>}</> },
           { title: 'Barcode', get: (row) => row.barcode },
-          { title: 'Stock', get: (row) => row.stock, kind: 'qty' },
+          { title: 'Stock', get: (row) => row.stock, kind: 'qty', show: (row) => packs(row.stock, row.pack) },
           { title: 'Unit', get: (row) => row.unit },
+          ...(rows.some((row) => row.rack) ? [{ title: 'Rack', get: (row: Level) => row.rack }] : []),
           ...(me.stores.length > 1 ? [{ title: 'On the way', get: (row: Level) => row.on_the_way || null, kind: 'qty' as const }] : []),
           { title: 'Warn at', get: (row) => row.low_stock || null, kind: 'qty' },
           ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: Level) => row.value, kind: 'money' as const }] : []),
@@ -66,17 +67,18 @@ function Correct({ levels, onClose }: { levels: Level[]; onClose: () => void }) 
         <Form label="Save" onCancel={() => setItem(undefined)} save={async () => {
           const text = note.trim() ? `${reason}: ${note.trim()}` : reason;
           await post('stock/corrections', {
-            id, item_id: item.id, batch_id: batch || null, reason: text, ...(mode === 'counted' ? { counted: qty } : { change: mode === 'add' ? qty : -qty! }),
+            id, item_id: item.id, batch_id: batch || null, reason: text, ...(mode === 'counted' ? { counted: qty ?? 0 } : { change: mode === 'add' ? qty ?? 0 : -(qty ?? 0) }),
           });
-          setSaved((old) => [`${item.name}: ${mode === 'counted' ? 'counted' : mode === 'add' ? 'added' : 'removed'} ${quantity(qty)} ${item.unit}`, ...old]);
+          setSaved((old) => [`${item.name}: ${mode === 'counted' ? 'counted' : mode === 'add' ? 'added' : 'removed'} ${packs(qty, item.pack, item.unit)}`, ...old]);
           setId(crypto.randomUUID());
           setItem(undefined);
         }}>
-          <p><b>{item.name}</b><br /><small>Stock was {quantity(item.stock)} {item.unit} when this screen opened</small></p>
+          <p><b>{item.name}</b><br /><small>Stock was {packs(item.stock, item.pack, item.unit)} when this screen opened</small></p>
           {mine.length > 0 && <Pick label="Batch" value={batch} onChange={setBatch} options={[['', 'All batches together'],
-            ...mine.map((one): [string, string] => [one.id, `${one.number}, ${quantity(one.qty)} in stock`])]} />}
+            ...mine.map((one): [string, string] => [one.id, `${one.number}, ${packs(one.qty, one.pack)} in stock`])]} />}
           <Pick label="What to do" value={mode} onChange={setMode} options={[['counted', 'Set to the quantity I counted'], ['add', 'Add'], ['remove', 'Remove']]} />
-          <Amount label={`Quantity (${item.unit})`} places={3} value={qty} onChange={setQty} required autoFocus />
+          {item.pack > 1 ? <Field label="Strips and loose tablets"><QtyInput pack={item.pack} label="Quantity" value={qty} onChange={setQty} autoFocus /></Field>
+            : <Amount label={`Quantity (${item.unit})`} places={3} value={qty} onChange={setQty} required autoFocus />}
           <Pick label="Reason" value={reason} onChange={setReason} options={REASONS.map((one) => [one, one])} />
           <Text label="Note" value={note} onChange={setNote} maxLength={250} required={reason === 'Other'} />
         </Form>
@@ -109,7 +111,7 @@ export function MovesPage() {
           { title: 'Date', get: (row) => row.at, kind: 'time' },
           { title: 'Item', get: (row) => row.item },
           ...(data.some((row) => row.batch) ? [{ title: 'Batch', get: (row: Move) => row.batch }] : []),
-          { title: 'Change', get: (row) => row.qty, kind: 'qty', show: (row) => `${row.qty > 0 ? '+' : ''}${quantity(row.qty)} ${row.unit}` },
+          { title: 'Change', get: (row) => row.qty, kind: 'qty', show: (row) => `${row.qty > 0 ? '+' : ''}${packs(row.qty, row.pack, row.unit)}` },
           { title: 'Why', get: (row) => `${KINDS[row.kind]}${row.number ? ` ${row.number}` : ''}${row.note ? ` (${row.note})` : ''}` },
           { title: 'By', get: (row) => row.by },
           ...(several ? [storeColumn] : []),

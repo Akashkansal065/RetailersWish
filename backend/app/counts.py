@@ -50,7 +50,7 @@ def compare(caller: Caller, count: dict) -> list[dict]:
             " AND m.store_id = %(store)s AND m.at <= n.last), 0)::bigint"
         )
     rows = caller.db.execute(
-        f"SELECT n.item_id, i.name, i.unit, i.barcode, i.cost, n.counted, n.last, "
+        f"SELECT n.item_id, i.name, i.unit, i.pack, i.barcode, i.cost, n.counted, n.last, "
         f"       {expected} AS expected FROM ("
         "  SELECT item_id, sum(qty)::bigint AS counted, max(at) AS last FROM stock_count_entries "
         "  WHERE count_id = %(count)s GROUP BY item_id) n JOIN items i ON i.id = n.item_id "
@@ -87,7 +87,7 @@ def count(count_id: UUID, caller: See):
     if caller.can("stock.levels.view"):
         # In stock by the system, but not counted by anyone.
         found["missed"] = caller.db.execute(
-            "SELECT i.id AS item_id, i.name, i.unit, sum(m.qty)::bigint AS expected "
+            "SELECT i.id AS item_id, i.name, i.unit, i.pack, sum(m.qty)::bigint AS expected "
             "FROM stock_moves m JOIN items i ON i.id = m.item_id WHERE m.store_id = %(store)s "
             "AND NOT EXISTS (SELECT FROM stock_count_entries n "
             "  WHERE n.count_id = %(count)s AND n.item_id = i.id) "

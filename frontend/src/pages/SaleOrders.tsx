@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { get, post, type Business, type Customer, type Item, type Line } from '../api';
+import { get, Offline, post, type Business, type Customer, type Item, type Line, type Me } from '../api';
+import { billLines, freeOf, priceCart, type CartLine } from '../cart';
+import { read, refreshData, sendBills, storeBill, totals, type Counter } from '../device';
 import { day, isoDay, quantity, rupees, when, whatsapp } from '../format';
 import { printSaleOrder, saleOrderText, shopDetails, usePrinters, type SaleOrder, type WholeSaleOrder } from '../printing';
-import { times } from '../taxes';
+import { sum, times } from '../taxes';
 import {
   Amount, Dialog, Field, Form, Loading, MethodPick, Page, PeriodPick, Pick, Problem, query, storeColumn, Table, Tag, Text, thisMonth,
   useAction, useLoad, useMe,
@@ -12,23 +14,91 @@ import { openOnCounter } from './Counter';
 const STATES = { open: 'Open', partly: 'Partly billed', billed: 'Billed', closed: 'Closed' };
 const NAME = { quote: 'Quotation', order: 'Order' };
 
+/** Bills whole orders on credit with this device's bill numbers. Orders that need a look are left out, with the reason. */
+async function billOrders(me: Me, ids: string[], mayExceed: boolean): Promise<{ made: string[]; left: string[] }> {
+  const counter = await read<Counter>(`counter:${me.business_id}`);
+  if (!counter) throw new Error('Open “Make bills” once on this device to set up its counter');
+  const data = await refreshData(counter);
+  const items = new Map(data.items.map((item) => [item.id, item]));
+  const customers = new Map(data.customers.map((one) => [one.id, { ...one }]));
+  const stock = new Map(data.items.map((item) => [item.id, item.stock]));
+  const made: string[] = [], left: string[] = [];
+  for (const id of ids) {
+    const order = await get<WholeSaleOrder>(`sale-orders/${id}`);
+    const customer = customers.get(order.party_id ?? '');
+    const lines = order.lines.filter((line) => line.billed < line.qty).map((line): CartLine & { item: Item } => ({
+      item: items.get(line.item_id)!, qty: line.qty - line.billed, agreed: line.price, free: line.billed ? undefined : line.free,
+      discount: line.discount ? String(Math.floor((line.discount * (line.qty - line.billed)) / line.qty) / 100) : '',
+    }));
+    const gone = lines.some((line) => !line.item);
+    const short = gone ? undefined : lines.find((line) => {
+      const have = stock.get(line.item.id);
+      return !line.item.is_service && have != null && have < sum(lines.filter((one) => one.item.id === line.item.id).map((one) => one.qty! + freeOf(one)));
+    });
+    const bill = gone ? null : billLines(lines, '', data.business.gst_scheme === 'regular', priceCart(lines));
+    const place = customer?.gstin && data.business.state_code && customer.gstin.slice(0, 2) !== data.business.state_code ? customer.gstin.slice(0, 2) : '';
+    const total = bill ? totals(bill, Boolean(place)).total : 0;
+    const why = !['open', 'partly'].includes(order.state) ? 'it is no longer open' : !customer ? 'the customer is not in use' : gone || !bill ? 'an item is no longer sold'
+      : order.store !== data.store.name ? `it is for ${order.store}` : order.advance ? 'it has an advance' : lines.some((line) => line.item.tracks_serials) ? 'it needs serial numbers'
+        : short ? `there is not enough ${short.item.name}` : data.business.medical && lines.some((line) => line.item.schedule) && !(customer.wholesale && customer.drug_licence) ? 'it has prescription medicines, and the customer has no drug licence entered'
+          : !mayExceed && customer.credit_left != null && total > customer.credit_left ? 'it is above the credit limit' : !mayExceed && (customer.overdue ?? 0) > 0 ? `${rupees(customer.overdue)} is overdue` : '';
+    if (why || !customer || !bill) { left.push(`${order.number} for ${order.party_name}: ${why}`); continue; }
+    await storeBill({
+      lines: bill, customer, place, payments: [], credits: [], points: null, offers: [], note: order.note, order: { id }, advance: 0,
+      salesperson: order.salesperson_id ?? '', delivery: order.address ? { address: order.address, phone: order.phone, due: order.due } : null,
+      goods: lines.map(({ item }) => ({ brand: item.brand, pack: item.pack, schedule: item.schedule })),
+    }, counter, data.business, me);
+    if (customer.credit_left != null) customer.credit_left -= total;
+    for (const line of lines) if (stock.get(line.item.id) != null) stock.set(line.item.id, stock.get(line.item.id)! - line.qty! - freeOf(line));
+    made.push(order.number);
+  }
+  try {
+    await sendBills(me);
+  } catch (reason) {
+    if (!(reason instanceof Offline)) throw reason; // They wait on this device like any other bill.
+  }
+  return { made, left };
+}
+
 export function SaleOrdersPage() {
-  const { can, several } = useMe();
+  const { me, can, several } = useMe();
   const [period, setPeriod] = useState(thisMonth);
   const [kind, setKind] = useState('');
   const [open, setOpen] = useState<string>();
   const { data, error, reload } = useLoad<SaleOrder[]>(`sale-orders?${query(period)}`);
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [result, setResult] = useState<{ made: string[]; left: string[] }>();
+  const { busy, error: problem, run } = useAction();
+  const bulk = me.distributor && can('billing.counter.edit');
+  const ready = (row: SaleOrder) => row.kind === 'order' && ['open', 'partly'].includes(row.state);
+  const shown = (data ?? []).filter((row) => !kind || row.kind === kind);
+  const toggle = (ids: string[], on: boolean) => setChosen((old) => new Set(on ? [...old, ...ids] : [...old].filter((id) => !ids.includes(id))));
   const late = (row: SaleOrder) => row.kind === 'order' && ['open', 'partly'].includes(row.state) && row.due !== null && row.due < isoDay();
   return (
     <Page title="Quotations and orders">
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} />
         <Pick label="Show" value={kind} onChange={setKind} options={[['', 'Both'], ['order', 'Orders'], ['quote', 'Quotations']]} /></div>
       {can('billing.orders.edit') && <p className="quiet">To make one, scan the items on the Make bills screen and press “Quotation or order”.</p>}
+      {bulk && shown.some(ready) && <div className="bar">
+        <label className="check"><input type="checkbox" checked={shown.filter(ready).every((row) => chosen.has(row.id))}
+          onChange={(e) => toggle(shown.filter(ready).map((row) => row.id), e.target.checked)} /> Choose all open orders</label>
+        <button className="primary" disabled={busy || !chosen.size} onClick={() => void run(async () => {
+          setResult(await billOrders(me, shown.filter((row) => chosen.has(row.id)).reverse().map((row) => row.id), can('customers.limits.edit')));
+          setChosen(new Set());
+          reload();
+        })}>{busy ? 'Making bills…' : `Bill ${chosen.size || ''} ${chosen.size === 1 ? 'order' : 'orders'} on credit`}</button>
+      </div>}
+      <Problem text={problem} />
+      {result && <div className={result.left.length ? 'warning' : 'done'} role="status"><div>{result.made.length} {result.made.length === 1 ? 'bill was' : 'bills were'} made.{' '}
+        {result.made.length > 0 && can('field.trips.view') && <a href="#/trips">Load them in a vehicle</a>}
+        {result.left.length > 0 && <><p>These were left out:</p><ul>{result.left.map((one) => <li key={one}>{one}</li>)}</ul></>}</div></div>}
       {!data ? <Loading error={error} /> : (
-        <Table rows={data.filter((row) => !kind || row.kind === kind)} rowKey={(row) => row.id} onRow={(row) => setOpen(row.id)} name="Quotations and orders" empty="Nothing in this period." columns={[
-          { title: 'Number', get: (row) => row.number },
+        <Table rows={shown} rowKey={(row) => row.id} onRow={(row) => setOpen(row.id)} name="Quotations and orders" empty="Nothing in this period." columns={[
+          { title: 'Number', get: (row) => row.number, show: (row) => <span className="item-name">{bulk && ready(row) && <input type="checkbox" aria-label={`Choose ${row.number}`} checked={chosen.has(row.id)}
+            onClick={(e) => e.stopPropagation()} onChange={(e) => toggle([row.id], e.target.checked)} />}{row.number}</span> },
           { title: 'Date', get: (row) => row.at, kind: 'day' },
           { title: 'Customer', get: (row) => row.party_name },
+          ...(shown.some((row) => row.beat) ? [{ title: 'Beat', get: (row: SaleOrder) => row.beat }] : []),
           { title: 'Due', get: (row) => row.due, show: (row) => <>{row.due && day(row.due)} {late(row) && <Tag tone="warn">Late</Tag>}</> },
           { title: 'State', get: (row) => STATES[row.state], show: (row) => <Tag tone={row.state === 'billed' ? 'good' : row.state === 'closed' ? '' : 'warn'}>{STATES[row.state]}</Tag> },
           ...(several ? [storeColumn] : []),
@@ -58,7 +128,7 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
     const lines = data!.lines.flatMap((line) => {
       const item = items.find((one) => one.id === line.item_id);
       const left = line.qty - line.billed;
-      return item && left > 0 ? [{ item, qty: left, agreed: line.price, discount: line.discount ? String(Math.floor((line.discount * left) / line.qty) / 100) : '' }] : [];
+      return item && left > 0 ? [{ item, qty: left, agreed: line.price, free: line.billed || !line.free ? undefined : line.free, discount: line.discount ? String(Math.floor((line.discount * left) / line.qty) / 100) : '' }] : [];
     });
     if (!lines.length) throw new Error('None of these items are on sale any more');
     const customer = customers.find((one) => one.id === data!.party_id)
@@ -84,6 +154,7 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
       <Table rows={data.lines} rowKey={(line) => String(line.line)} columns={[
         { title: 'Item', get: (line) => line.name },
         { title: 'Quantity', get: (line) => line.qty, kind: 'qty' },
+        ...(data.lines.some((line) => line.free) ? [{ title: 'Free', get: (line: WholeSaleOrder['lines'][number]) => line.free || null, kind: 'qty' as const }] : []),
         ...(data.bills.length ? [{ title: 'Billed', get: (line: WholeSaleOrder['lines'][number]) => line.billed, kind: 'qty' as const }] : []),
         { title: 'Price', get: (line) => line.price, kind: 'money' },
         { title: 'Discount', get: (line) => line.discount || null, kind: 'money' },
@@ -154,7 +225,7 @@ export function OrderForm({ lines, total, customer, salesperson, onClose, onSave
         if (kind === 'order' && !customer) throw new Error('Choose the customer on the bill first');
         await post('sale-orders', {
           id, kind, party_id: customer?.id ?? null, party_name: name, phone, due: due || null, address, note, salesperson_id: salesperson || null,
-          lines: lines.map(({ item_id, qty, price, discount }) => ({ item_id, qty, price, discount })),
+          lines: lines.map(({ item_id, qty, free, price, discount }) => ({ item_id, qty, free: free ?? 0, price, discount })),
           advance: kind === 'order' && advance ? [{ method, amount: advance }] : [],
         });
         setSaved(await get<WholeSaleOrder>(`sale-orders/${id}`));

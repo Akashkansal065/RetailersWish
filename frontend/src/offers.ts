@@ -1,6 +1,6 @@
-// What offers and wholesale prices do to a bill. best_offers in backend/app/offers.py must
-// give the same answers, and shared/offer_cases.json checks both.
-import type { Item } from './api';
+// What offers, wholesale prices, price lists and schemes do to a bill. backend/app/offers.py must
+// give the same answers, and shared/offer_cases.json and price_cases.json check both.
+import type { Item, PriceList } from './api';
 import { share, sum, times } from './taxes';
 
 export type OfferKind = 'percent' | 'price' | 'buy_get' | 'combo' | 'bill_percent' | 'bill_amount';
@@ -15,6 +15,21 @@ type Off = [string, number];
 /** Whether this many of an item go at its wholesale price. */
 export const wholesaleFor = (item: Item, qty: number, customer: boolean) =>
   item.wholesale_price != null && (customer || (item.wholesale_qty != null && qty >= item.wholesale_qty));
+
+/** What this customer pays for one, and whether that is a trade price, which no offer lowers further. */
+export function priceFor(item: Item, qty: number, usual: number, wholesale: boolean, list?: PriceList | null): [number, boolean] {
+  if (list) {
+    const own = list.items[item.id];
+    if (own !== undefined) return [own, true];
+    const base = list.base === 'wholesale' ? item.wholesale_price ?? usual : usual;
+    return [base - share(base, list.less_bp, 10000), true];
+  }
+  return wholesaleFor(item, qty, wholesale) ? [item.wholesale_price!, true] : [usual, false];
+}
+
+/** The free pieces that come with this many, for a scheme such as 10 + 1. */
+export const freeFor = (item: Pick<Item, 'scheme_buy' | 'scheme_free'>, qty: number) =>
+  (item.scheme_buy ? Math.floor(qty / (item.scheme_buy * 1000)) * item.scheme_free * 1000 : 0);
 
 export const runningOn = (offers: Offer[], day: string) =>
   offers.filter((offer) => offer.starts <= day && (!offer.ends || offer.ends >= day));

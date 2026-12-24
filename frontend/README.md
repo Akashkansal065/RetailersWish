@@ -7,15 +7,22 @@ npm run build      # the server then serves dist/
 npm test           # tax sums, discounts, payments, barcodes
 npm run test:day   # a full shop day in a real browser, against a real server
 npm run test:more  # the other features, the same way
+npm run test:medical      # a medical store
+npm run test:distributor  # a distributor, with a phone on the beat
 ```
 
-`test:day` and `test:more` need PostgreSQL, uv, `pdftoppm` and [Playwright](https://playwright.dev)
+The browser tests need PostgreSQL, uv, `pdftoppm` and [Playwright](https://playwright.dev)
 with Chromium. They save pictures of the screens and prints in `tests/out`.
 
 - `src/device.ts` keeps bills on the counter until the server has them. A bill and
   its number are stored in one step, so a power cut cannot lose or repeat a number.
-- `src/taxes.ts` must give the same answers as `backend/app/taxes.py`.
+- `src/taxes.ts` and `src/offers.ts` must give the same answers as `backend/app/taxes.py`
+  and `offers.py`.
+- Orders taken on a beat wait in the same way, in the outbox of `src/device.ts`.
+- Medicines are counted in strips. `packs` and `ofTablets` in `src/format.ts` turn parts of
+  a strip into tablets.
 - `src/App.tsx` lists the tabs and the permission each one needs. Hiding a tab is
-  only a convenience, because the server checks every request.
+  only a convenience, because the server checks every request. Tabs marked
+  `only` appear when the shop says it is a medical store or a distributor.
 - A barcode scanner acts as a very fast keyboard that ends with Enter. `Finder` and
   `useTyping` in `src/ui.tsx` handle scans, also when the cursor is in another box.

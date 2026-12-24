@@ -401,7 +401,9 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
     result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "saved": False}
     if save and not errors:
         try:
+            medical = caller.db.execute("SELECT medical FROM businesses").fetchone()["medical"]
             for item in new:
+                item.tracks_batches = medical  # Every medicine has a batch and an expiry date.
                 insert_item(caller, item)
             for item_id, item in changed:
                 # Opening stock is only for new items. Existing stock needs a correction.
@@ -494,7 +496,7 @@ def stock_moves(
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ):
     return caller.db.execute(
-        "SELECT m.id, m.at, i.name AS item, i.unit, m.qty, m.kind, m.note, "
+        "SELECT m.id, m.at, i.name AS item, i.unit, i.pack, m.qty, m.kind, m.note, "
         "       coalesce(b.number, '') AS batch, "
         "       coalesce(d.number, t.number) AS number, u.name AS by, s.name AS store "
         "FROM stock_moves m JOIN items i ON i.id = m.item_id JOIN users u ON u.id = m.user_id "
