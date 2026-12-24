@@ -2,21 +2,21 @@
 
 import json
 import os
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from psycopg.errors import UniqueViolation
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, StringConstraints, model_validator
 
 from app import billing, razorpay
 from app.admin import create_business
 from app.core import Caller, lock, needs, today
 from app.db import transaction
 from app.faults import visitor
-from app.fields import Email, Name, Password, ShopCode, Username
+from app.fields import Addons, Email, Name, Password, ShopCode, Username
 from app.permissions import CATALOGUE
 
 router = APIRouter()
@@ -96,67 +96,150 @@ def usage(caller: Caller) -> dict:
     ).fetchone()
 
 
-def missing_from(plan: dict) -> list[str]:
+def labels(tabs: list[str]) -> list[str]:
     return [
         details["label"] for feature, entry in CATALOGUE.items()
-        for tab, details in entry["tabs"].items() if f"{feature}.{tab}" in plan["left_out"]
+        for tab, details in entry["tabs"].items() if f"{feature}.{tab}" in tabs
+    ]
+
+
+def pays_by_year(caller: Caller) -> bool:
+    last = caller.db.execute(
+        "SELECT months FROM plan_payments WHERE state = 'paid' AND months IS NOT NULL ORDER BY paid_at DESC LIMIT 1"
+    ).fetchone()
+    return bool(last and last["months"] >= 12)
+
+
+def addon_list(caller: Caller, held: dict[UUID, dict], ends_on: date | None) -> list[dict]:
+    """The add-ons that the shop has or can buy. "now" is the price of one until the last day."""
+    by_year = pays_by_year(caller)
+    return [
+        {key: addon[key] for key in ("id", "name", "about", "price_month", "price_year", "users", "stores", "on_sale")}
+        | {"tabs": labels(addon["tabs"]), "paid": mine["paid"], "given": mine["given"],
+           "now": billing.price_until(addon, ends_on, by_year) if billing.days_left(ends_on) else None}
+        for addon in caller.db.execute("SELECT * FROM addons ORDER BY position, name").fetchall()
+        if (mine := held.get(addon["id"], {"paid": 0, "given": 0}))["paid"] or mine["given"]
+        or addon["on_sale"] and (addon["price_month"] or addon["price_year"])
     ]
 
 
 @router.get("/api/subscription")
 def subscription(caller: See):
     db = caller.db
-    held = db.execute(
-        "SELECT p.* FROM subscriptions s JOIN plans p ON p.id = s.plan_id").fetchone()
+    now = standing(caller)
+    rights = db.execute(
+        "SELECT s.plan_id, r.* FROM subscription_rights r JOIN subscriptions s ON s.business_id = r.business_id"
+    ).fetchone()
+    addons = db.execute("SELECT * FROM addons").fetchall()
     return {
-        **standing(caller), "plan_id": held["id"], "usage": usage(caller),
-        "max_users": held["max_users"], "max_stores": held["max_stores"],
-        "missing": missing_from(held),
+        **now, "plan_id": rights["plan_id"], "usage": usage(caller),
+        "max_users": rights["max_users"], "max_stores": rights["max_stores"],
+        "missing": labels(rights["left_out"]),
+        "addons": addon_list(caller, billing.held_addons(db, caller.business_id), now["ends_on"]),
+        # Which add-ons give something on the shop's own plan
+        "fits": [one["id"] for one in addons if billing.adds_to(billing.find_plan(db, rights["plan_id"]), one)],
         "can_pay_online": bool(db.execute(
             "SELECT count(*) = 2 AS ready FROM service_keys "
             "WHERE name IN ('razorpay.key_id', 'razorpay.key_secret')").fetchone()["ready"]),
         "plans": [
             {key: plan[key] for key in (
                 "id", "name", "about", "price_month", "price_year", "max_users", "max_stores")}
-            | {"missing": missing_from(plan)}
+            | {"missing": labels(plan["left_out"]), "fits": [one["id"] for one in addons if billing.adds_to(plan, one)]}
             for plan in db.execute(
                 "SELECT * FROM plans WHERE on_sale AND (price_month IS NOT NULL OR price_year IS NOT NULL) "
                 "ORDER BY position, price_month, name").fetchall()
         ],
         "payments": db.execute(
-            "SELECT p.id, p.at, p.paid_at, p.months, p.amount, p.method, p.state, p.number, p.invoice, "
+            "SELECT p.id, p.at, p.paid_at, p.months, p.addons, p.amount, p.method, p.state, p.number, p.invoice, "
             "  p.ends_on, p.link, n.name AS plan FROM plan_payments p JOIN plans n ON n.id = p.plan_id "
             "ORDER BY p.at DESC LIMIT 100").fetchall(),
     }
 
 
 class Choice(BaseModel):
-    plan_id: UUID
-    months: Literal[1, 12]
+    """A plan for some months with add-ons, or without months only more add-ons until the last day."""
+
+    plan_id: UUID | None = None
+    months: Literal[1, 12] | None = None
+    addons: Addons = {}
+
+    @model_validator(mode="after")
+    def one_or_the_other(self):
+        if (self.plan_id is None) != (self.months is None) or not (self.months or self.addons):
+            raise ValueError("choose a plan with months, or add-ons")
+        return self
 
 
 def quote(caller: Caller, choice: Choice) -> dict:
-    plan = billing.find_plan(caller.db, choice.plan_id)
-    amount = plan and plan["on_sale"] and billing.price(plan, choice.months)
-    if not amount:
-        raise HTTPException(404, "This plan is not on sale")
     now = caller.db.execute("SELECT * FROM subscriptions").fetchone()
     if not now["ends_on"]:
-        raise HTTPException(409, "Your subscription never ends, so there is nothing to pay")
+        raise HTTPException(409, "Your subscription never ends, so there is nothing to pay here. "
+                                 "Ask us under Help if you need an add-on.")
+    held = billing.held_addons(caller.db, caller.business_id)
+    plan = billing.find_plan(caller.db, choice.plan_id or now["plan_id"])
+    if not plan or choice.months and not (plan["on_sale"] and billing.price(plan, choice.months)):
+        raise HTTPException(404, "This plan is not on sale")
+    chosen = choose_addons(caller, plan, choice, held)
+    if not choice.months:
+        return quote_more(caller, now, chosen)
+    amount = billing.price(plan, choice.months)
+    for addon, quantity in chosen:
+        each = billing.addon_price(addon, choice.months)
+        if not each:
+            raise HTTPException(409, f"{addon['name']} is only sold by the year")
+        amount += each * quantity
+    has = chosen + [(one, one["given"]) for one in held.values()]
     used = usage(caller)
     for what, label in (("users", "people who can sign in"), ("stores", "stores")):
         most = plan[f"max_{what}"]
-        if most is not None and used[what] > most:
-            raise HTTPException(
-                409, f"The {plan['name']} plan has room for {most} {label}, and you have {used[what]}.")
-    old = billing.find_plan(caller.db, now["plan_id"])
-    return {"amount": amount, "plan": plan["name"], "ends_on": billing.new_end(
-        now["ends_on"], now["trial"], old, plan, choice.months)}
+        if most is None:
+            continue
+        most += sum(addon[what] * quantity for addon, quantity in has)
+        if used[what] > most:
+            raise HTTPException(409, f"With this choice there is room for {most} {label}, and you have {used[what]}. "
+                                     "Add more room, or choose a larger plan.")
+    old = billing.worth(billing.find_plan(caller.db, now["plan_id"]), billing.paid_for(held))
+    return {"amount": amount, "plan": plan, "addons": chosen, "covers_until": None, "ends_on": billing.new_end(
+        now["ends_on"], now["trial"], old, billing.worth(plan, chosen), choice.months)}
+
+
+def choose_addons(caller: Caller, plan: dict, choice: Choice, held: dict[UUID, dict]) -> list[tuple[dict, int]]:
+    rows = caller.db.execute("SELECT * FROM addons WHERE id = ANY(%s) ORDER BY position, name",
+                             (list(choice.addons),)).fetchall()
+    if len(rows) < len(choice.addons):
+        raise HTTPException(404, "This add-on is not on sale")
+    for addon in rows:
+        quantity, mine = choice.addons[addon["id"]], held.get(addon["id"], {"paid": 0, "given": 0})
+        # What a shop has already it can renew, even after it was taken off sale.
+        may_renew = choice.months and quantity <= mine["paid"]
+        if not (addon["on_sale"] or may_renew) or not (addon["price_month"] or addon["price_year"]):
+            raise HTTPException(404, f"{addon['name']} is not on sale")
+        if not billing.adds_to(plan, addon):
+            raise HTTPException(409, f"The {plan['name']} plan already includes this: {addon['name']}")
+        countable = addon["users"] or addon["stores"]
+        already = mine["given"] + (0 if choice.months else mine["paid"])
+        if not countable and quantity + already > 1:
+            raise HTTPException(409, f"You need this only once: {addon['name']}")
+    return [(addon, choice.addons[addon["id"]]) for addon in rows]
+
+
+def quote_more(caller: Caller, now: dict, chosen: list[tuple[dict, int]]) -> dict:
+    if now["trial"]:
+        raise HTTPException(409, "During the free trial, choose add-ons together with a plan")
+    if not billing.days_left(now["ends_on"]):
+        raise HTTPException(409, "Your subscription has ended. Renew it, and choose add-ons with it.")
+    by_year = pays_by_year(caller)
+    return {
+        "amount": sum(billing.price_until(addon, now["ends_on"], by_year) * quantity for addon, quantity in chosen),
+        "plan": billing.find_plan(caller.db, now["plan_id"]), "addons": chosen,
+        "ends_on": now["ends_on"], "covers_until": now["ends_on"],
+    }
 
 
 @router.post("/api/subscription/quote")
 def show_quote(body: Choice, caller: Edit):
-    return quote(caller, body)
+    offer = quote(caller, body)
+    return {"amount": offer["amount"], "ends_on": offer["ends_on"]}
 
 
 @router.post("/api/subscription/pay", status_code=201)
@@ -170,14 +253,15 @@ def pay(body: Choice, caller: Edit, request: Request):
     if waiting >= 10:
         raise HTTPException(429, "You started many payments. Use one of them, or wait an hour.")
     payment = {
-        "id": uuid4(), "business_id": caller.business_id, "plan_id": body.plan_id,
-        "months": body.months, "amount": offer["amount"], "method": "razorpay", "reference": "",
+        "id": uuid4(), "business_id": caller.business_id, "plan_id": offer["plan"]["id"],
+        "months": body.months, "covers_until": offer["covers_until"], "amount": offer["amount"],
+        "method": "razorpay", "reference": "",
     }
-    billing.add_payment(caller.db, payment)
+    billing.add_payment(caller.db, payment, offer["addons"])
     home = os.environ.get("PUBLIC_URL") or str(request.base_url)
-    period = "1 month" if body.months == 1 else "1 year"
+    what = f"{offer['plan']['name']}, {'1 month' if body.months == 1 else '1 year'}" if body.months else "add-ons"
     link = razorpay.make_link(
-        caller.db, payment, f"RetailersWish {offer['plan']}, {period}", f"{home.rstrip('/')}/?paid=1")
+        caller.db, payment, f"RetailersWish {what}", f"{home.rstrip('/')}/?paid=1")
     caller.db.execute(
         "UPDATE plan_payments SET link_id = %s, link = %s WHERE id = %s",
         (link["id"], link["short_url"], payment["id"]),

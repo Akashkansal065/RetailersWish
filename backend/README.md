@@ -82,6 +82,11 @@ INSECURE_COOKIES=1 uv run uvicorn app.panel.main:app --port 8001
 - `signed_in` in `app/core.py` takes away the tabs that a plan leaves out. After the last
   day and the days of grace only `.view` permissions stay, and those in `KEPT_AFTER_END`.
 - A new tab is in every plan until someone takes it out of a plan in the panel.
+- What a shop may use is its plan and its add-ons together. Always read that from the view
+  `subscription_rights`, never from `plans`.
+- Add-ons end together with the subscription. In between a shop pays for the days that are
+  left. When a renewal changes the plan or the add-ons, those days are turned into as many
+  as their price buys.
 - `app/billing.py` works out prices and last days. A payment counts only when Razorpay
   itself confirms it, either in answer to our question or in a signed call.
 - A key of an outside service goes in `KEYS` in `app/vault.py`, and is read with

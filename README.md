@@ -13,7 +13,7 @@ reminders. Distributors get beats, field orders on a phone, free goods, price li
 collections and loading sheets.
 
 Shops sign up by themselves, start with a free trial and pay for a plan through
-Razorpay. Each owner has an admin area for staff, roles, sign-ins and the subscription.
+Razorpay. They can buy add-ons, such as e-invoices, more people or another store. Each owner has an admin area for staff, roles, sign-ins and the subscription.
 Whoever runs the service has a separate panel for all shops, plans, payments, support
 questions, errors and encrypted keys, with roles for a support team.
 

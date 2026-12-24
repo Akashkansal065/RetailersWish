@@ -89,8 +89,8 @@ export function Dialog({ title, onClose, wide, children }: {
 }
 
 /** A form that shows its own error and cannot be sent twice. */
-export function Form({ save, label = 'Save', children, onCancel, danger }: {
-  save: () => Promise<unknown>; label?: string; children: ReactNode; onCancel?: () => void; danger?: boolean;
+export function Form({ save, label = 'Save', children, onCancel, danger, disabled = false }: {
+  save: () => Promise<unknown>; label?: string; children: ReactNode; onCancel?: () => void; danger?: boolean; disabled?: boolean;
 }) {
   const { busy, error, run } = useAction();
   const submit = (event: FormEvent) => {
@@ -104,7 +104,7 @@ export function Form({ save, label = 'Save', children, onCancel, danger }: {
       <Problem text={error} />
       <div className="actions end">
         {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
-        <button className={danger ? 'danger' : 'primary'} disabled={busy}>{busy ? 'Saving…' : label}</button>
+        <button className={danger ? 'danger' : 'primary'} disabled={busy || disabled}>{busy ? 'Saving…' : label}</button>
       </div>
     </form>
   );
