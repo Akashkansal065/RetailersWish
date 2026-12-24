@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "books"
-down_revision = "0014"
+down_revision = "sign_in"
 
 SCHEMA = r"""
 -- items.cost stays the latest cost, which is what the next order will cost. Stock is
