@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "0013"
-down_revision = "0011"
+down_revision = "0012"
 
 LEDGERS = ["pay_terms", "attendance", "payslips", "payslip_cancels", "staff_entries"]
 

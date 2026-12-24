@@ -389,7 +389,7 @@ export function Table<T>({ columns, rows, rowKey, onRow, name, empty = 'Nothing 
             {rows.slice(0, LIMIT).map((row, place) => (
               <tr key={rowKey(row, place)} className={onRow ? 'link' : ''} onClick={onRow && (() => onRow(row))}>
                 {columns.map((column, index) => (
-                  <td key={column.title} className={isNumber(column.kind) ? 'number' : ''}>
+                  <td key={column.title} className={isNumber(column.kind) ? 'number' : column.kind ? 'when' : ''}>
                     {onRow && index === 0
                       ? <button type="button" className="plain link" onClick={(e) => { e.stopPropagation(); onRow(row); }}>{cell(row, column)}</button>
                       : cell(row, column)}

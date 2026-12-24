@@ -12,6 +12,12 @@ export interface Me {
   store_id: string | null; // the only store this person works in, or null for every store
   stores: StoreName[];
   on_payroll: boolean; // Someone pays this person through the payroll, so they can see their own pay.
+  may_give: string[]; // what this person may put into a role, whatever the plan is
+  subscription: Standing; notices: { id: string; text: string }[]; new_password_due: boolean;
+}
+export interface Standing {
+  state: 'free' | 'active' | 'grace' | 'ended'; plan: string; trial: boolean; ends_on: string | null;
+  last_grace_day: string | null; days_left: number | null; support_phone: string; support_email: string;
 }
 export interface StoreName { id: string; name: string }
 
@@ -59,6 +65,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 
 export const get = <T>(path: string) => request<T>('GET', path);
 export const post = <T = void>(path: string, body?: unknown) => request<T>('POST', path, body);
+export const put = (path: string, body: unknown) => request<void>('PUT', path, body);
 export const patch = (path: string, body: unknown) => request<void>('PATCH', path, body);
 export const remove = (path: string) => request<void>('DELETE', path);
 

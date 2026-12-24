@@ -21,14 +21,18 @@ export async function run(name, port, test) {
   let step = 'start';
   const done = (text) => { step = text; console.log(`ok  ${name}: ${text}`); };
 
-  async function device(username) {
+  async function visit(url) {
     const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'en-IN', timezoneId: 'Asia/Kolkata' });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     page.on('pageerror', (error) => errors.push(`${step}: ${error}`));
     page.on('console', (message) => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(`${step}: ${message.text()}`); });
     await page.addInitScript(() => { window.prints = 0; window.print = () => { window.prints += 1; }; });
-    await page.goto(server.url);
+    await page.goto(url);
+    return page;
+  }
+  async function device(username) {
+    const page = await visit(server.url);
     await page.getByLabel('Shop code').fill('asha-stores');
     await page.getByLabel('Username').fill(username);
     await page.getByLabel('Password').fill(PASSWORD);
@@ -71,7 +75,7 @@ export async function run(name, port, test) {
   }, [method, path, body]);
 
   try {
-    await test({ server, device, go, scan, save, total, picture, table, paper, readBarcode, done, call });
+    await test({ server, device, visit, go, scan, save, total, picture, table, paper, readBarcode, done, call });
     assert.deepEqual(errors, []);
     console.log(`\n${name}: everything worked.`);
   } catch (error) {

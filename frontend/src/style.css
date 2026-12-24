@@ -71,7 +71,7 @@ table { border-collapse: collapse; width: 100%; } th, td { text-align: left; pad
 thead th { color: var(--quiet); font-weight: 550; font-size: .88rem; white-space: nowrap; border-bottom: 1px solid var(--line); }
 tbody tr + tr td { border-top: 1px solid #edf0ee; } tr.link { cursor: pointer; } tr.link:hover { background: #f7faf9; }
 tfoot td { border-top: 2px solid var(--line); font-weight: 650; }
-td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } td small { display: block; } td button.link { font: inherit; }
+td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } td.when { white-space: nowrap; } td small { display: block; } td button.link { font: inherit; }
 input.number { text-align: right; font-variant-numeric: tabular-nums; }
 .item-name { display: flex; gap: .5rem; align-items: center; }
 dl { margin: 0; } .facts, .totals, .pay dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1.2rem; } dd { margin: 0; } dt { color: var(--quiet); }
@@ -111,6 +111,18 @@ dialog > header { display: flex; justify-content: space-between; align-items: ce
   nav { display: none; position: static; height: auto; } nav.open { display: block; }
   .two { grid-template-columns: 1fr; } th, td { padding: .45rem .5rem; }
 }
+
+/* ---- Subscriptions, help and the service's own panel ---- */
+.join { margin-top: 1.2rem; } .plans { display: grid; grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr)); gap: 1rem; }
+.plans .card { margin: 0; display: flex; flex-direction: column; gap: .5rem; } .plans h3 { margin: 0; } .plans ul { margin: 0 0 auto; padding-left: 1.1rem; }
+.messages { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: .5rem; } .messages li { background: #f0f3f1; border-radius: 6px; padding: .5rem .7rem; white-space: pre-line; margin-right: 2rem; overflow-wrap: anywhere; }
+.messages li.mine { background: var(--main-soft); margin: 0 0 0 2rem; } .messages small { display: block; }
+.trace { white-space: pre-wrap; overflow-wrap: anywhere; font: .8rem/1.4 ui-monospace, monospace; background: #f0f3f1; border-radius: 6px; padding: .6rem .8rem; max-height: 20rem; overflow: auto; }
+.tabs { display: flex; flex-wrap: wrap; gap: .2rem; border-bottom: 1px solid var(--line); margin: 1.4rem 0 1rem; } .tabs button { border: 0; background: none; border-radius: 0; border-bottom: 2px solid transparent; }
+.tabs button[aria-selected=true] { border-color: var(--main); color: var(--main); font-weight: 600; }
+.key-row { display: grid; grid-template-columns: 10rem 1fr auto; gap: .8rem; align-items: center; padding: .6rem 0; border-top: 1px solid var(--line); } .key-row small { display: block; }
+.secret { font: 600 1.3rem ui-monospace, monospace; letter-spacing: .04em; user-select: all; }
+.service nav { background: #2a2746; } .service nav a:hover { background: #3c3863; } .service nav a[aria-current] { background: #fff; color: #2a2746; } .service nav h2, .service nav .who small { color: #b3aed6; } .service .menu-button { background: #2a2746; }
 
 /* ---- On paper ---- */
 #print { position: absolute; left: -10000px; top: 0; color: #000; background: #fff; }

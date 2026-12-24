@@ -99,8 +99,14 @@ CATALOGUE = {
             "advances": _tab("Advances to staff", "view", "edit"),
             "salaries": _tab("Salaries and payslips", "view", "edit"),
             "roles": _tab("Roles and permissions", "view", "edit"),
+            "signins": _tab("Sign-ins, and signing people out", "view", "edit"),
         },
     },
+    "subscription": {
+        "label": "Subscription",
+        "tabs": {"plan": _tab("Plan, payments and invoices", "view", "edit")},
+    },
+    "help": {"label": "Help", "tabs": {"requests": _tab("Everyone's questions to support", "view")}},
     "history": {"label": "Change history", "tabs": {"changes": _tab("Changes", "view")}},
 }
 
@@ -117,8 +123,19 @@ WHOLE_BUSINESS = frozenset({
     "business.details.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
     "money.accounts.view", "money.accounts.edit", "money.bank.view", "money.bank.edit",
     "reports.books.view", "reports.tally.view",
-    "history.changes.view",
+    "history.changes.view", "staff.signins.view", "staff.signins.edit",
+    "subscription.plan.view", "subscription.plan.edit", "help.requests.view",
 })
+
+# A plan can never leave these tabs out. Without them nobody could run the shop or pay.
+IN_EVERY_PLAN = frozenset({
+    "billing.counter", "billing.bills", "items.list", "business.details", "stores.list",
+    "staff.people", "staff.roles", "staff.signins", "subscription.plan", "help.requests",
+    "history.changes",
+})
+
+# After the subscription has ended people can still look at everything, and do only this.
+KEPT_AFTER_END = frozenset({"subscription.plan.edit", "staff.signins.edit"})
 
 # The change history shows old and new values, so each entry also needs the view
 # permission of every tab that its data belongs to. Ledger tables are not listed:
@@ -135,6 +152,8 @@ HISTORY_NEEDS = {
     "accounts": {"money.accounts.view"},
     "offers": {"billing.offers.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
+    "subscriptions": {"subscription.plan.view"},
+    "plan_payments": {"subscription.plan.view"},
 }
 
 _CASHIER = {
@@ -170,6 +189,7 @@ STARTER_ROLES = {
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {
         "staff.people.view", "staff.roles.view", "staff.salespeople.view",
+        "staff.signins.view", "help.requests.view",
     } | {"money.accounts.edit", "money.bank.edit"},
 }
 
@@ -178,3 +198,9 @@ def complete(permissions: list[str]) -> list[str]:
     """Editing a tab is useless without seeing it, so "edit" brings "view" where the tab has one."""
     views = {p.removesuffix("edit") + "view" for p in permissions if p.endswith(".edit")}
     return sorted((views & ALL).union(permissions))
+
+
+def without_tabs(permissions: frozenset[str], left_out: list[str]) -> frozenset[str]:
+    """Take away the tabs, given as "feature.tab", that a plan does not have."""
+    gone = set(left_out) - IN_EVERY_PLAN
+    return frozenset(one for one in permissions if one.rsplit(".", 1)[0] not in gone)

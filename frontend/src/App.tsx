@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, chooseStore, get, Offline, onSignedOut, post, type Me, type StoreName } from './api';
-import { forget, read, unsent, write } from './device';
+import { forget, read, sendBills, unsent, write } from './device';
+import { day } from './format';
+import { AdminPage, HelpPage, SignInsPage } from './pages/Admin';
 import { BatchesPage } from './pages/Batches';
 import { BillsPage, ReturnsPage } from './pages/Bills';
 import { CounterPage } from './pages/Counter';
@@ -15,6 +17,8 @@ import { OrdersPage } from './pages/Orders';
 import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
+import { NewPasswordPage, SignUp, type Terms } from './pages/SignUp';
+import { SubscriptionPage } from './pages/Subscription';
 import { VouchersPage } from './pages/Vouchers';
 import { AccountsPage, JournalsPage } from './pages/Accounts';
 import { BankPage } from './pages/Bank';
@@ -75,14 +79,18 @@ const TABS: Tab[] = [
   { path: 'gst', label: 'GST summary', group: 'Reports', page: GstPage, needs: ['reports.gst.view'] },
   { path: 'einvoices', label: 'E-invoices', group: 'Reports', page: EinvoicesPage, needs: ['billing.einvoices.view'] },
   { path: 'commission', label: 'Commission', group: 'Reports', page: CommissionPage, needs: ['reports.commission.view'] },
-  { path: 'business', label: 'Business details', group: 'Settings', page: BusinessPage, needs: ['business.details.view'] },
-  { path: 'store', label: 'Stores', group: 'Settings', page: StorePage, needs: ['stores.list.view'] },
-  { path: 'staff', label: 'Staff', group: 'Settings', page: StaffPage, needs: ['staff.people.view'] },
-  { path: 'salespeople', label: 'Salespeople', group: 'Settings', page: SalespeoplePage, needs: ['staff.salespeople.view'] },
-  { path: 'roles', label: 'Roles and permissions', group: 'Settings', page: RolesPage, needs: ['staff.roles.view'] },
-  { path: 'history', label: 'Change history', group: 'Settings', page: HistoryPage, needs: ['history.changes.view'] },
+  { path: 'admin', label: 'Overview', group: 'Admin', page: AdminPage, needs: ['subscription.plan.view', 'staff.people.edit'] },
+  { path: 'business', label: 'Business details', group: 'Admin', page: BusinessPage, needs: ['business.details.view'] },
+  { path: 'store', label: 'Stores', group: 'Admin', page: StorePage, needs: ['stores.list.view'] },
+  { path: 'staff', label: 'Staff', group: 'Admin', page: StaffPage, needs: ['staff.people.view'] },
+  { path: 'roles', label: 'Roles and permissions', group: 'Admin', page: () => <RolesPage />, needs: ['staff.roles.view'] },
+  { path: 'salespeople', label: 'Salespeople', group: 'Admin', page: SalespeoplePage, needs: ['staff.salespeople.view'] },
+  { path: 'sign-ins', label: 'Sign-ins and devices', group: 'Admin', page: SignInsPage, needs: ['staff.signins.view'] },
+  { path: 'history', label: 'Change history', group: 'Admin', page: HistoryPage, needs: ['history.changes.view'] },
+  { path: 'subscription', label: 'Subscription', group: 'Admin', page: ({ onStores }) => <SubscriptionPage onPaid={onStores} />, needs: ['subscription.plan.view'] },
   { path: 'printing', label: 'Printing', group: 'Settings', page: PrintingPage },
   { path: 'account', label: 'My account', group: 'Settings', page: PasswordPage },
+  { path: 'help', label: 'Help', group: 'Settings', page: HelpPage },
 ];
 
 const here = () => location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -94,7 +102,12 @@ export function App() {
 
   useEffect(() => {
     onSignedOut(() => { setMe(null); void forget('me'); });
+    // Back from paying at Razorpay. The page asks the server whether the money came.
+    if (new URLSearchParams(location.search).has('paid')) history.replaceState(null, '', '/#/subscription?paid');
     void start();
+    // A counter can stay open for weeks, and has to notice announcements and the plan's end.
+    const timer = setInterval(() => void get<Me>('me').then((fresh) => { setMe(fresh); return write('me', fresh); }, () => {}), 30 * 60_000);
+    return () => clearInterval(timer);
   }, []);
 
   async function open(signedIn: Me) {
@@ -124,6 +137,7 @@ export function App() {
 
   if (me === undefined) return null;
   if (!me) return <SignIn problem={error} onDone={() => { setError(''); void start(); }} />;
+  if (me.new_password_due) return <NewPasswordPage me={me} onDone={() => void start()} />;
   const only = me.store_id ?? (me.stores.length === 1 ? me.stores[0].id : chosen);
   const store = me.stores.find((one) => one.id === only) ?? null;
   const choose = (id: string | null) => {
@@ -142,7 +156,12 @@ function SignIn({ onDone, problem }: { onDone: () => void; problem: string }) {
   const [shop, setShop] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [joining, setJoining] = useState(() => here() === 'sign-up');
+  const [terms, setTerms] = useState<Terms>();
+  useEffect(() => { get<Terms>('sign-up').then(setTerms, () => {}); }, []);
   useEffect(() => { void read<string>('shop').then((saved) => saved && setShop((typed) => typed || saved)); }, []);
+  const open = terms && terms.sign_up !== 'closed';
+  if (joining && open) return <SignUp terms={terms} onBack={() => setJoining(false)} onDone={onDone} />;
   return (
     <main className="sign-in">
       <div className="card">
@@ -157,9 +176,28 @@ function SignIn({ onDone, problem }: { onDone: () => void; problem: string }) {
           <Text label="Password" type="password" value={password} onChange={setPassword} required autoComplete="current-password" />
           {problem && <p className="problem">{problem}</p>}
         </Form>
+        {open && <p className="join">New here? <button type="button" className="plain link" onClick={() => setJoining(true)}>Start a free trial of {terms.trial_days} days</button></p>}
       </div>
     </main>
   );
+}
+
+function Notices({ me }: { me: Me }) {
+  const { state, trial, ends_on, last_grace_day, days_left, support_phone, support_email } = me.subscription;
+  // Bills made here before the end still go to the server, though "Make bills" is gone.
+  useEffect(() => { if (state === 'ended') void sendBills(me).catch(() => {}); }, [me, state]);
+  const what = trial ? 'free trial' : 'subscription';
+  const contact = [support_phone, support_email].filter(Boolean).join(' or ');
+  const renew = me.permissions.includes('subscription.plan.edit')
+    ? <a href="#/subscription">{trial ? 'Choose a plan' : 'Renew it'}</a> : 'Ask the owner to renew it.';
+  return <>
+    {state === 'ended' && <div className="warning" role="status"><b>The {what} ended on {day(ends_on!)}.</b> You can see and save everything, but not change it.{' '}
+      {renew}{contact && <> Questions? {contact}</>}</div>}
+    {state === 'grace' && <div className="warning" role="status"><b>The {what} ended on {day(ends_on!)}.</b> Everything still works until {day(last_grace_day!)}. {renew}</div>}
+    {state === 'active' && days_left! <= 7 && me.permissions.includes('subscription.plan.view') && (
+      <div className="bar" role="status"><span>The {what} ends {days_left === 1 ? 'today' : `on ${day(ends_on!)}`}.</span> {renew}</div>)}
+    {me.notices.map((one) => <div key={one.id} className="bar" role="status">{one.text}</div>)}
+  </>;
 }
 
 function Shell({ me, store, onStore, onStores, onOut }: {
@@ -201,7 +239,7 @@ function Shell({ me, store, onStore, onStores, onOut }: {
         <div className="who"><b>{me.name}</b><small>{me.role}</small>
           <button onClick={() => void unsent(me.business_id).then((bills) => setLeaving(bills.length))}>Sign out</button></div>
       </nav>
-      <main><Current key={`${tab.path} ${store?.id}`} onStores={onStores} /></main>
+      <main><Notices me={me} /><Current key={`${tab.path} ${store?.id}`} onStores={onStores} /></main>
       {leaving !== undefined && (
         <Dialog title="Sign out?" onClose={() => setLeaving(undefined)}>
           <Form label="Sign out" onCancel={() => setLeaving(undefined)} save={async () => { await post('logout'); onOut(); }}>

@@ -32,3 +32,6 @@ Qty = Annotated[int, Field(gt=0, le=1_000_000_000)]
 # The largest amount for one document, 1,000 crore rupees. It keeps every sum exact
 # in the browser, where whole numbers are safe up to about 9,000 times this.
 MAX_AMOUNT = 1_000_000_000_000
+Email = Annotated[str, _tidy(str.lower), StringConstraints(
+    max_length=200, pattern=r"^([^@\s]+@[^@\s]+\.[^@\s]+)?$",
+)]

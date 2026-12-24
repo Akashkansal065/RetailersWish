@@ -6,6 +6,10 @@ x-app: &app
   restart: unless-stopped
   environment: &env
     DATABASE_URL: postgresql://rw_web:${WEB_PASSWORD:?}@db/retailerswish
+    PUBLIC_URL: https://${DOMAIN:?}
+    SECRETS_KEY: ${SECRETS_KEY:?}
+    # Only Caddy can reach these servers, so its word about a visitor's address is good.
+    FORWARDED_ALLOW_IPS: "*"
   logging: &logging
     options: { max-size: 10m, max-file: "5" }
 
@@ -32,12 +36,26 @@ services:
     environment: &owner
       <<: *env
       ADMIN_DATABASE_URL: postgresql://rw_owner:${OWNER_PASSWORD:?}@db/retailerswish
+      PANEL_DATABASE_URL: &panel postgresql://rw_panel:${PANEL_PASSWORD:?}@db/retailerswish
     command: sh -c "alembic upgrade head && python -m app.admin web-login"
     depends_on: { db: { condition: service_healthy } }
 
   # Has only the limited login, so it can never see past a shop's own data.
   web:
     <<: *app
+    depends_on: { setup: { condition: service_completed_successfully } }
+    healthcheck:
+      test: python -c "import urllib.request as r; r.urlopen('http://localhost:8000/api/health', timeout=3)"
+      interval: 10s
+      start_period: 20s
+
+  # The service's own panel. The shops' web server does not even know its database login.
+  panel:
+    <<: *app
+    environment:
+      <<: *env
+      PANEL_DATABASE_URL: *panel
+    command: uvicorn app.panel.main:app --host 0.0.0.0 --port 8000
     depends_on: { setup: { condition: service_completed_successfully } }
     healthcheck:
       test: python -c "import urllib.request as r; r.urlopen('http://localhost:8000/api/health', timeout=3)"
@@ -60,11 +78,11 @@ services:
     image: caddy:2
     restart: unless-stopped
     ports: ["80:80", "443:443"]
-    environment: { DOMAIN: "${DOMAIN:?}" }
+    environment: { DOMAIN: "${DOMAIN:?}", PANEL_DOMAIN: "${PANEL_DOMAIN:?}" }
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - certificates:/data
-    depends_on: [web]
+    depends_on: [web, panel]
     logging: *logging
 
 volumes:
