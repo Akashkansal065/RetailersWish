@@ -5,7 +5,7 @@ import {
 import { expect, test } from 'vitest';
 import type { Item } from '../src/api';
 import { bars, isEan13 } from '../src/barcode';
-import { addQty, billLines, discountOf, settleUp } from '../src/cart';
+import { addQty, belowCost, billLines, discountOf, settleUp } from '../src/cart';
 import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecimal, tablets } from '../src/format';
 import { bestOffers, freeFor, priceFor } from '../src/offers';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
@@ -118,4 +118,15 @@ test('bank statements of different banks', async () => {
   const signed = 'Date,Details,Amount\n05/12/2026,Fee,-100.00\n05/12/2026,Refund,"250.00 Cr"\n05/12/2026,Loan,(75)';
   expect(readStatement(signed).lines.map((one) => one.amount)).toEqual([-10000, 25000, -7500]);
   expect(() => readStatement('hello,world')).toThrow('headings');
+});
+
+test('a line below cost is noticed, and a rounded cost is not', () => {
+  const line = { item_id: '1', name: 'Rice', hsn: '', unit: 'PCS', gst_bp: 500, qty: 2000, price: 10500, discount: 0 };
+  expect(belowCost(line, 10000)).toBe(false); // Sold for exactly what it cost before GST.
+  expect(belowCost(line, 10001)).toBe(false);
+  expect(belowCost(line, 10002)).toBe(true);
+  expect(belowCost({ ...line, discount: 1000 }, 10000)).toBe(true);
+  expect(belowCost({ ...line, free: 1000 }, 10000)).toBe(true); // Three pieces left the shop.
+  expect(belowCost(line, null)).toBe(false);
+  expect(belowCost(line, undefined)).toBe(false); // Someone who may not see costs.
 });

@@ -136,7 +136,7 @@ def my_beats(caller: Go):
         "items": caller.db.execute(
             "SELECT i.id, i.name, i.barcode, i.unit, i.price, i.mrp, i.wholesale_price, i.wholesale_qty, "
             "  i.brand, i.category, i.salt, i.case_size, i.scheme_buy, i.scheme_free, i.pack "
-            + (", coalesce((SELECT sum(qty) FROM stock_moves m WHERE m.item_id = i.id), 0)::bigint AS stock "
+            + (", coalesce((SELECT sum(qty) FROM stock_totals m WHERE m.item_id = i.id), 0)::bigint AS stock "
                if stock else "")
             + "FROM items i WHERE i.active AND NOT i.is_service ORDER BY i.name"
         ).fetchall(),

@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { get } from '../api';
+import { get, post } from '../api';
 import { day, download, downloadCsv, isoDay, rupees } from '../format';
 import { printOn } from '../printing';
-import { lastMonth, Loading, Page, PeriodPick, Problem, query, useAction, useLoad, useMe, type Period } from '../ui';
+import { Dialog, Form, lastMonth, Loading, Page, PeriodPick, Pick, Problem, query, useAction, useLoad, useMe, type Period } from '../ui';
 import { EntriesDialog } from './Accounts';
 
 interface Amount { code: string | null; name: string; group: string; amount: number }
@@ -70,6 +70,7 @@ export function BooksPage() {
         <h2>Balance sheet at {day(period.end)}</h2><Statement list={list.balance} /></div>, 210, 297)}>Print</button></>}>
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} />
         <button onClick={() => setPeriod(thisYear())}>This financial year</button></div>
+      <BooksLock />
       <p className="quiet">Made from your bills, purchases, expenses and journal entries, for all stores. Have your accountant check it before you use it for tax.</p>
       {data && data.unknown_cost > 0 && <div className="warning">{data.unknown_cost === 1 ? '1 item has' : `${data.unknown_cost} items have`} no cost price, so that stock counts as nothing and the profit is too low.</div>}
       {!list ? <Loading error={error} /> : (
@@ -80,6 +81,37 @@ export function BooksPage() {
       )}
       {open && <EntriesDialog code={open.code!} name={open.name} first={period} onClose={() => setOpen(undefined)} />}
     </Page>
+  );
+}
+
+/** Closes the months whose returns are filed, so that nobody changes them by mistake. */
+function BooksLock() {
+  const { can } = useMe();
+  const { data, reload } = useLoad<{ until: string | null }>('books-lock');
+  const [open, setOpen] = useState(false);
+  const [until, setUntil] = useState('');
+  if (!data || !(data.until || can('money.lock.edit'))) return null;
+  const months = [...new Set([...(data.until ? [data.until] : []), ...Array.from({ length: 24 }, (_, back) => {
+    const [year, month] = isoDay().split('-').map(Number);
+    return new Date(Date.UTC(year, month - 1 - back, 0)).toISOString().slice(0, 10);
+  })])].sort().reverse();
+  return (
+    <div className="bar"><span>{data.until ? <>The books are locked up to <b>{day(data.until)}</b>.</> : 'No month is locked.'}</span>
+      {can('money.lock.edit') && <button onClick={() => { setUntil(data.until ?? months[0]); setOpen(true); }}>{data.until ? 'Change' : 'Lock finished months'}</button>}
+      {open && (
+        <Dialog title="Lock finished months" onClose={() => setOpen(false)}>
+          <Form onCancel={() => setOpen(false)} save={async () => { await post('books-lock', { until: until || null }); setOpen(false); reload(); }}>
+            <p>Lock a month once its GST return is filed.</p>
+            <ul>
+              <li>Journal entries and payslips in locked months are refused.</li>
+              <li>A supplier's bill with a locked date can still be added. Its GST counts on the day you enter it.</li>
+              <li>A bill that a counter sends late is kept, because the goods are sold. It is marked for you to check.</li>
+            </ul>
+            <Pick label="Locked up to" value={until} onChange={setUntil} options={[...months.map((one): [string, string] => [one, day(one)]), ['', 'Nothing. Open every month']]} />
+          </Form>
+        </Dialog>
+      )}
+    </div>
   );
 }
 

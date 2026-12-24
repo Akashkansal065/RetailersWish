@@ -48,6 +48,7 @@ CATALOGUE = {
         "tabs": {
             "orders": _tab("Purchase orders", "view", "edit"),
             "bills": _tab("Supplier bills, returns and corrections", "view", "edit"),
+            "gst": _tab("Matching with GSTR-2B from the GST portal", "view", "edit"),
         },
     },
     "customers": {
@@ -91,6 +92,7 @@ CATALOGUE = {
             "daybook": _tab("Day book", "view"),
             "accounts": _tab("Accounts and journal entries", "view", "edit"),
             "bank": _tab("Matching with the bank statement", "view", "edit"),
+            "lock": _tab("Lock and open finished months", "edit"),
         },
     },
     "reports": {
@@ -140,7 +142,7 @@ ALL = frozenset(
 WHOLE_BUSINESS = frozenset({
     "business.details.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
     "money.accounts.view", "money.accounts.edit", "money.bank.view", "money.bank.edit",
-    "reports.books.view", "reports.tally.view",
+    "money.lock.edit", "purchases.gst.view", "purchases.gst.edit", "reports.books.view", "reports.tally.view",
     "history.changes.view", "staff.signins.view", "staff.signins.edit",
     "subscription.plan.view", "subscription.plan.edit", "help.requests.view",
 })
@@ -164,6 +166,7 @@ HISTORY_NEEDS = {
     "users": {"staff.people.view"},
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
+    "store_levels": {"stock.levels.view"},
     "salespeople": {"staff.salespeople.view"},
     "employees": {"staff.employees.view", "staff.advances.view"},
     "batches": {"stock.batches.view"},
@@ -220,7 +223,7 @@ STARTER_ROLES = {
         "staff.signins.view", "help.requests.view",
         # What patients take is not an accountant's business.
         "medical.register.view", "medical.refills.view",
-    } | {"money.accounts.edit", "money.bank.edit"},
+    } | {"money.accounts.edit", "money.bank.edit", "money.lock.edit", "purchases.gst.edit"},
 }
 
 

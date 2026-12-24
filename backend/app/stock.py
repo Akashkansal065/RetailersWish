@@ -1,4 +1,7 @@
-"""Writing stock movements, and batches with their expiry dates.
+"""Writing stock movements, what stock costs, and batches with their expiry dates.
+
+Stock is worth its average cost. Goods that come in at another cost move the average.
+Goods that leave do not, except back to the supplier at the cost they came in at.
 
 An item with batches keeps its stock per batch. When nobody says which batch goods
 came from, the one that expires first goes first. Goods that come back go to the
@@ -10,6 +13,7 @@ of fifteen is 0.0667. So a batch of strips always settles on a whole number of t
 
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID, uuid4
 
@@ -17,11 +21,19 @@ from fastapi import APIRouter, HTTPException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, StringConstraints
 
-from app.core import Caller, every_store, needs, today, update
+from app.core import Caller, every_store, lock, needs, today, update
 from app.fields import Paise
 from app.taxes import divide
 
 router = APIRouter()
+
+# What an item costs on average, in whole paise. Items without stock movements may have none.
+AVERAGE = "round(coalesce(i.avg_cost, i.cost))::bigint"
+# Goods that left one store and have not reached the other. No store's total has them.
+UNDERWAY = (
+    "SELECT l.item_id, l.qty FROM transfer_lines l JOIN transfers t ON t.id = l.transfer_id "
+    "WHERE NOT EXISTS (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id)"
+)
 
 BatchNumber = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
@@ -35,19 +47,23 @@ class Move:
     batch: UUID | None = None
     id: UUID | None = None  # of the movement, to recognise a repeat
     line: int | None = None  # of the document that moved it
+    cost: int | None = None  # of one unit, when it differs from the average
 
 
 def enter(
     caller: Caller, store: UUID, kind: str, moves: list[Move], back_from: UUID | None = None, **more
 ) -> None:
     """Write movements. back_from is the bill or transfer that these goods return from."""
+    lock(caller, "stock", shared=True)  # Only waits for a counter that sends many bills at once.
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, tracks_batches, cost, pack FROM items WHERE NOT is_service AND id = ANY(%s)",
-            ([move.item_id for move in moves],),
+            "SELECT id, tracks_batches, cost, avg_cost, pack FROM items "
+            "WHERE NOT is_service AND id = ANY(%s)", ([move.item_id for move in moves],),
         )
     }
     moves = [move for move in moves if move.item_id in items]
+    if any(move.cost is not None for move in moves):
+        average(caller, moves, items)
     tracked = {one["id"] for one in items.values() if one["tracks_batches"]}
     rows, taken, settled = [], {}, {}
     for move in moves:
@@ -63,17 +79,54 @@ def enter(
                     "id": move.id if move.id and place == 0 else uuid4(),
                     "business_id": caller.business_id, "store_id": store, "item_id": move.item_id,
                     "qty": qty, "kind": kind, "batch_id": batch, "line": move.line, "cost": items[move.item_id]["cost"],
+                    "avg_cost": items[move.item_id]["avg_cost"],
                     "user_id": caller.user_id,
                     **more,
                 })
     if not rows:
         return
+    # Everyone changes the running totals in the same order, so nobody waits in a circle.
+    rows.sort(key=lambda row: (row["item_id"], str(row["batch_id"])))
     columns = list(rows[0])
     with caller.db.cursor() as cursor:
         cursor.executemany(
             f"INSERT INTO stock_moves ({', '.join(columns)}) "
             f"VALUES ({', '.join(['%s'] * len(columns))})",
             [[row[column] for column in columns] for row in rows],
+        )
+
+
+def average(caller: Caller, moves: list[Move], items: dict[UUID, dict]) -> None:
+    """Work out the new average cost of these items, and put it in items and the database."""
+    ids = sorted({move.item_id for move in moves if move.cost is not None})
+    for row in caller.db.execute(  # Two purchases of an item at once take turns here.
+        "SELECT id, avg_cost FROM items WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (ids,)
+    ).fetchall():
+        items[row["id"]]["avg_cost"] = row["avg_cost"]
+    with every_store(caller):
+        have = {
+            row["item_id"]: row["qty"] for row in caller.db.execute(
+                "SELECT item_id, sum(qty)::bigint AS qty FROM (SELECT item_id, qty FROM stock_totals "
+                f"UNION ALL {UNDERWAY}) x WHERE item_id = ANY(%s) GROUP BY item_id", (ids,),
+            )
+        }
+    for move in moves:
+        if move.cost is None:
+            continue
+        old, before = items[move.item_id]["avg_cost"], have.get(move.item_id, 0)
+        after = have[move.item_id] = before + move.qty
+        if before <= 0 or old is None:
+            new = Decimal(move.cost) if move.qty > 0 else old
+        elif after > 0:
+            new = (before * old + move.qty * move.cost) / after
+        else:
+            new = old
+        if new is not None and new >= 0:
+            items[move.item_id]["avg_cost"] = new
+    with caller.db.cursor() as cursor:
+        cursor.executemany(
+            "UPDATE items SET avg_cost = %(new)s WHERE id = %(id)s AND avg_cost IS DISTINCT FROM %(new)s",
+            [{"id": one, "new": items[one]["avg_cost"]} for one in ids],
         )
 
 
@@ -92,7 +145,7 @@ def whole_tablets(
         key = (item_id, batch)
         if key not in settled:
             settled[key] = caller.db.execute(
-                "SELECT coalesce(sum(qty), 0)::bigint AS n FROM stock_moves WHERE item_id = %s "
+                "SELECT coalesce(sum(qty), 0)::bigint AS n FROM stock_totals WHERE item_id = %s "
                 "AND store_id = %s AND batch_id IS NOT DISTINCT FROM %s", (item_id, store, batch),
             ).fetchone()["n"]
         after = settled[key] + qty
@@ -125,7 +178,7 @@ def split(caller: Caller, store: UUID, move: Move, back_from: UUID | None, taken
         return [(None, move.qty)]
     else:
         have = caller.db.execute(
-            "SELECT m.batch_id, sum(m.qty)::bigint AS qty FROM stock_moves m "
+            "SELECT m.batch_id, sum(m.qty)::bigint AS qty FROM stock_totals m "
             "LEFT JOIN batches b ON b.id = m.batch_id WHERE m.item_id = %s AND m.store_id = %s "
             "GROUP BY m.batch_id, b.expires "
             "ORDER BY b.expires < %s, b.expires IS NULL, b.expires, m.batch_id",
@@ -173,7 +226,7 @@ def batches_in_stock(caller: Caller) -> list[dict]:
     """The batches that a counter can sell from, first to expire first."""
     return caller.db.execute(
         "SELECT b.id, b.item_id, b.number, b.expires, b.price, b.mrp, sum(m.qty)::bigint AS qty "
-        "FROM batches b JOIN stock_moves m ON m.batch_id = b.id JOIN items i ON i.id = b.item_id "
+        "FROM batches b JOIN stock_totals m ON m.batch_id = b.id JOIN items i ON i.id = b.item_id "
         "WHERE i.active AND i.tracks_batches GROUP BY b.id HAVING sum(m.qty) > 0 "
         "ORDER BY b.item_id, b.expires NULLS LAST, b.created_at"
     ).fetchall()
@@ -184,9 +237,9 @@ def batches(caller: Annotated[Caller, needs("stock.batches.view")]):
     """Batches in stock, or below zero, with what they are worth."""
     rows = caller.db.execute(
         "SELECT b.id, b.item_id, i.name AS item, i.unit, i.barcode, b.number, b.expires, b.price, "
-        "       b.mrp, i.cost, i.pack, coalesce(sum(m.qty), 0)::bigint AS qty, "
+        f"      b.mrp, {AVERAGE} AS cost, i.pack, coalesce(sum(m.qty), 0)::bigint AS qty, "
         "       d.id AS purchase_id, d.number AS purchase, coalesce(d.party_name, '') AS supplier "
-        "FROM batches b JOIN items i ON i.id = b.item_id LEFT JOIN stock_moves m ON m.batch_id = b.id "
+        "FROM batches b JOIN items i ON i.id = b.item_id LEFT JOIN stock_totals m ON m.batch_id = b.id "
         # Who sold it to the shop, for giving expired goods back.
         "LEFT JOIN LATERAL (SELECT d.id, d.number, d.party_name FROM stock_moves p "
         "  JOIN documents d ON d.id = p.document_id WHERE p.batch_id = b.id AND p.kind = 'purchase' "

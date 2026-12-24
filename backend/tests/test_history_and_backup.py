@@ -71,8 +71,9 @@ def test_even_the_database_owner_is_stopped(shop, admin, statement):
 
 def test_every_business_table_is_logged_or_never_edited(admin):
     """Fails when a later migration adds a table and forgets to protect its history."""
-    # The last three only say what happened. They are never part of the shop's own data.
-    unlogged = {"sessions", "change_log", "number_series", "sign_ins", "error_log", "tickets"}
+    # Sign-ins, errors and questions only say what happened. They are never part of the shop's own data.
+    # Stock totals are the sum of movements that are never edited.
+    unlogged = {"sessions", "change_log", "number_series", "stock_totals", "sign_ins", "error_log", "tickets"}
     missing = admin.execute(
         "SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid "
         "WHERE c.relkind IN ('r', 'p') AND a.attname = 'business_id' AND NOT EXISTS ("

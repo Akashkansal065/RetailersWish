@@ -43,7 +43,7 @@ def shop_page(code: ShopCode, request: Request):
             "SELECT i.id, i.name, i.unit, i.price, i.mrp, i.category, i.brand, i.style, i.size, i.colour, "
             "  (i.is_service OR coalesce(m.qty, 0) > 0) AS available "
             "FROM items i CROSS JOIN businesses b LEFT JOIN (SELECT item_id, sum(qty) AS qty "
-            f"  FROM stock_moves GROUP BY item_id) m ON m.item_id = i.id WHERE {SOLD} "
+            f"  FROM stock_totals GROUP BY item_id) m ON m.item_id = i.id WHERE {SOLD} "
             "ORDER BY i.category = '', i.category, i.name"
         ).fetchall()
     return shop

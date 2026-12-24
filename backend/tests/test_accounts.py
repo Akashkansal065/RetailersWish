@@ -87,9 +87,10 @@ def test_everything_adds_up(shop, admin):
     found = books(shop)
     sheet = found["balance_sheet"]
     assert sum(one["amount"] for one in sheet["assets"]) == sum(one["amount"] for one in sheet["liabilities"])
-    # Soap: 20 + 10 - 1 bought back - 5 + 2 - 2 left at the new cost. Rice: 10 - 2.
+    # Soap: 15 left at 80, 10 came at 90, 1 of those went back, 2 came back at 80, and 2 were sold
+    # at the average. Rice: 10 - 2.
     stock = next(one["amount"] for one in sheet["assets"] if one["name"] == "Stock")
-    assert stock == 24 * 9000 + 8 * 4000
+    assert stock == round((15 * 8000 + 9 * 9000 + 2 * 8000) * 24 / 26) + 8 * 4000
     result = found["profit_and_loss"]
     sales = 5 * 10000 + 5000 - 2 * 10000 + 2 * 10000 + 5000
     assert sum(one["amount"] for one in result["sales"]) == sales

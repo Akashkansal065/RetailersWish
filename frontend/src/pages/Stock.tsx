@@ -6,10 +6,10 @@ import {
   Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
-interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; tracks_batches: boolean; pack: number; rack: string; value?: number | null }
+interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; tracks_batches: boolean; pack: number; rack: string; own_level: boolean; low_stores: string[]; value?: number | null }
 interface Move { id: string; at: string; item: string; unit: string; pack: number; qty: number; kind: string; note: string; number: string | null; by: string; store: string; batch: string }
 
-const isLow = (row: Level) => row.stock < 0 || (row.low_stock > 0 && row.stock <= row.low_stock);
+const isLow = (row: Level) => row.stock < 0 || row.low_stores.length > 0 || (row.low_stock > 0 && row.stock <= row.low_stock);
 
 export function StockPage() {
   const { me, can, several } = useMe();
@@ -17,6 +17,8 @@ export function StockPage() {
   const [search, setSearch] = useState('');
   const [low, setLow] = useState(location.hash.includes('low'));
   const [correct, setCorrect] = useState(false);
+  const [level, setLevel] = useState<Level>();
+  const levels = me.stores.length > 1 && !several && can('items.list.edit');
   let rows = data ?? [];
   if (search) rows = matches(rows, search);
   if (low) rows = rows.filter(isLow);
@@ -30,18 +32,34 @@ export function StockPage() {
       {several && <p className="quiet">All stores together. Choose one store at the top of the menu to count or correct its stock.</p>}
       {!data ? <Loading error={error} /> : (
         <Table rows={rows} rowKey={(row) => row.id} name="Stock" total={can('items.cost.view')} empty={low ? 'Nothing is running low.' : 'No items found.'} columns={[
-          { title: 'Item', get: (row) => row.name, show: (row) => <>{row.name} {row.stock < 0 ? <Tag tone="warn">Below zero</Tag> : isLow(row) && <Tag tone="warn">Low</Tag>}</> },
+          { title: 'Item', get: (row) => row.name, show: (row) => <>{row.name} {row.stock < 0 ? <Tag tone="warn">Below zero</Tag> : isLow(row) && <Tag tone="warn">Low{several && row.low_stores.length > 0 && ` in ${row.low_stores.join(', ')}`}</Tag>}</> },
           { title: 'Barcode', get: (row) => row.barcode },
           { title: 'Stock', get: (row) => row.stock, kind: 'qty', show: (row) => packs(row.stock, row.pack) },
           { title: 'Unit', get: (row) => row.unit },
           ...(rows.some((row) => row.rack) ? [{ title: 'Rack', get: (row: Level) => row.rack }] : []),
           ...(me.stores.length > 1 ? [{ title: 'On the way', get: (row: Level) => row.on_the_way || null, kind: 'qty' as const }] : []),
-          { title: 'Warn at', get: (row) => row.low_stock || null, kind: 'qty' },
+          { title: 'Warn at', get: (row) => row.low_stock || null, kind: 'qty', ...(levels ? { show: (row: Level) => (
+            <button className="plain link" aria-label={`Change when ${row.name} counts as low`} onClick={() => setLevel(row)}>{row.low_stock ? packs(row.low_stock, row.pack) : 'Set'}{row.own_level && <small>This store</small>}</button>) } : {}) },
           ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: Level) => row.value, kind: 'money' as const }] : []),
         ]} />
       )}
+      {level && <LevelDialog item={level} onClose={() => setLevel(undefined)} onSaved={() => { setLevel(undefined); reload(); }} />}
       {correct && <Correct levels={data ?? []} onClose={() => { setCorrect(false); reload(); }} />}
     </Page>
+  );
+}
+
+/** A busy store runs out sooner than a small one, so each can have its own level. */
+function LevelDialog({ item, onClose, onSaved }: { item: Level; onClose: () => void; onSaved: () => void }) {
+  const { store } = useMe();
+  const [low, setLow] = useState<number | null>(item.own_level ? item.low_stock : null);
+  return (
+    <Dialog title={item.name} onClose={onClose}>
+      <Form onCancel={onClose} save={async () => { await post('stock/levels', { item_id: item.id, low_stock: low }); onSaved(); }}>
+        <Amount label={`Warn ${store!.name} when no more than this is left (${item.unit})`} places={3} value={low} onChange={setLow} autoFocus
+          hint="Empty uses the level of the item, which is the same for every store. 0 never warns." />
+      </Form>
+    </Dialog>
   );
 }
 

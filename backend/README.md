@@ -62,6 +62,19 @@ trigger.
 - `/api/shop/...` works without signing in, and answers only for a shop that opened its
   page. The only other such routes are the sign-in, the sign-up and Razorpay's calls.
 
+## Cost, stock totals and locked months
+
+- `items.cost` is the latest purchase cost. `items.avg_cost` is the moving average over all
+  stores, and is what stock, profit and the "Sold below cost" mark use. `app/stock.py` keeps
+  it right: only goods that come in with a cost change it.
+- `stock_totals` is the sum of `stock_moves`. A trigger writes it, so read stock from there
+  and never add up the movements.
+- Up to `businesses.locked_until`, journals and payslips are refused. A supplier bill with
+  an earlier date is accepted, and its GST counts on `documents.tax_day`. A late bill from a
+  counter is kept and marked.
+- `app/gstr2b.py` compares purchases with the GSTR-2B file from the GST portal. It was
+  written from the published format and has not met a real file yet.
+
 ## Subscriptions and the panel
 
 The panel (`app/panel`) is a second web server for the people who run the service. It has
@@ -108,7 +121,8 @@ uv run python -m app.backup check backups/20261224-103000.dump
 ```
 
 `check` restores the backup into a temporary database and compares row counts.
-`daily` runs both every night, which the live setup in `../deploy` uses. Restoring on a new PostgreSQL server needs the
+`daily` runs both every night, which the live setup in `../deploy` uses, and copies each
+backup to S3 storage when the `BACKUP_S3_` settings are there (`app/offsite.py`). Restoring on a new PostgreSQL server needs the
 two roles first: `CREATE ROLE retailerswish_app NOLOGIN` and `CREATE ROLE retailerswish_panel NOLOGIN`.
 
 ## Tests

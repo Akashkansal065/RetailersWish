@@ -74,9 +74,10 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
     """
     store = one_store(caller)
     rows = caller.db.execute(
-        "WITH stock AS (SELECT item_id, sum(qty) AS qty, "
-        "    -sum(qty) FILTER (WHERE kind IN ('sale', 'sale_return') AND at >= %(since)s) AS sold "
-        "  FROM stock_moves WHERE store_id = %(store)s GROUP BY item_id), "
+        "WITH stock AS (SELECT item_id, sum(qty) AS qty FROM stock_totals "
+        "  WHERE store_id = %(store)s GROUP BY item_id), "
+        "sales AS (SELECT item_id, -sum(qty) AS sold FROM stock_moves WHERE store_id = %(store)s "
+        "  AND kind IN ('sale', 'sale_return') AND at >= %(since)s GROUP BY item_id), "
         f"ordered AS (SELECT item_id, sum(greatest(x.qty - x.received, 0)) AS qty FROM ({LINES}) x "
         "  JOIN purchase_orders o ON o.id = x.order_id WHERE o.store_id = %(store)s "
         "  AND NOT EXISTS (SELECT FROM purchase_order_ends e WHERE e.order_id = o.id) "
@@ -84,10 +85,12 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
         "sent AS (SELECT l.item_id, sum(l.qty) AS qty FROM transfer_lines l "
         "  JOIN transfers t ON t.id = l.transfer_id WHERE t.to_store = %(store)s AND NOT EXISTS "
         "    (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id) GROUP BY l.item_id) "
-        "SELECT i.id AS item_id, i.name, i.unit, i.barcode, i.gst_bp, i.cost, i.low_stock, "
-        "  coalesce(s.qty, 0)::bigint AS stock, greatest(coalesce(s.sold, 0), 0)::bigint AS sold, "
+        "SELECT i.id AS item_id, i.name, i.unit, i.barcode, i.gst_bp, i.cost, "
+        "  coalesce(v.low_stock, i.low_stock) AS low_stock, "
+        "  coalesce(s.qty, 0)::bigint AS stock, greatest(coalesce(b.sold, 0), 0)::bigint AS sold, "
         "  (coalesce(o.qty, 0) + coalesce(t.qty, 0))::bigint AS coming "
-        "FROM items i LEFT JOIN stock s ON s.item_id = i.id "
+        "FROM items i LEFT JOIN stock s ON s.item_id = i.id LEFT JOIN sales b ON b.item_id = i.id "
+        "LEFT JOIN store_levels v ON v.item_id = i.id AND v.store_id = %(store)s "
         "LEFT JOIN ordered o ON o.item_id = i.id LEFT JOIN sent t ON t.item_id = i.id "
         "WHERE i.active AND NOT i.is_service ORDER BY i.name",
         {"store": store, "since": datetime.now(UTC) - timedelta(days=30)},

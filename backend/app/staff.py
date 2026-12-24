@@ -476,4 +476,5 @@ def changes(
             for values in (row["before"], row["after"]):
                 if row["table_name"] == "items" and values:
                     values.pop("cost", None)
+                    values.pop("avg_cost", None)
     return rows

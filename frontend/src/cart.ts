@@ -2,7 +2,7 @@
 import type { Batch, Credit, Item, Line, OfferUsed, Payment, PriceList } from './api';
 import { ofTablets, parseDecimal, tablets } from './format';
 import { bestOffers, freeFor, priceFor, type Offer } from './offers';
-import { share, sum, times } from './taxes';
+import { inside, share, sum, times } from './taxes';
 
 export interface CartLine {
   item: Item; qty: number | null; discount: string;
@@ -81,6 +81,10 @@ export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean
     };
   });
 }
+
+/** Whether a line brings in less, before GST, than its goods cost. A paisa per unit is only rounding. */
+export const belowCost = (line: Line, cost?: number | null) => cost != null
+  && inside(times(line.price, line.qty) - line.discount, line.gst_bp, false).taxable < times(Math.max(cost - 1, 0), line.qty + (line.free ?? 0));
 
 /** Takes store credit off a bill, oldest first, never more than the bill. */
 export function takeCredits(total: number, credits: Credit[]): Credit[] {

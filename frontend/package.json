@@ -8,6 +8,7 @@
     "test": "vitest run",
     "test:day": "node tests/shop_day.mjs",
     "test:more": "node tests/more.mjs",
+    "test:books": "node tests/books.mjs",
     "test:payroll": "node tests/payroll.mjs",
     "test:panel": "node tests/panel.mjs",
     "test:medical": "node tests/medical.mjs",

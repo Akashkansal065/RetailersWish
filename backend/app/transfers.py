@@ -100,7 +100,7 @@ def send(body: Transfer, caller: Edit):
         raise HTTPException(404, "No such store")
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, name, hsn, unit, cost FROM items WHERE id = ANY(%s)",
+            f"SELECT i.id, i.name, i.hsn, i.unit, {stock.AVERAGE} AS cost FROM items i WHERE id = ANY(%s)",
             ([line.item_id for line in body.lines],),
         )
     }

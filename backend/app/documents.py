@@ -22,6 +22,7 @@ TAKEN_OFF = (
     f"coalesce((SELECT sum(CASE WHEN r.kind IN {ADDS} THEN -r.total ELSE r.total END) "
     "FROM documents r WHERE r.original_id = d.id), 0)::bigint"
 )
+BELOW_COST = "Sold below cost"
 LATE = "After the GST cut-off, so it does not lower GST"
 
 
@@ -105,7 +106,10 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
     stock.enter(
         caller, document["store_id"], document["kind"],
         [
-            stock.Move(one.item_id, STOCK[document["kind"]] * (one.qty + one.free), one.batch, line=one.line)
+            stock.Move(
+                one.item_id, STOCK[document["kind"]] * (one.qty + one.free), one.batch, line=one.line,
+                cost=None if document["kind"] == "sale" else one.cost,
+            )
             for one in lines
         ],
         document.get("original_id"),
@@ -132,6 +136,8 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
     if not document:
         raise HTTPException(404, "Not found")
     del document["request_hash"], document["business_id"]
+    if not caller.can("items.cost.view"):
+        document["flags"] = [flag for flag in document["flags"] if flag != BELOW_COST]
     document["lines"] = caller.db.execute(
         "SELECT l.line, l.item_id, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.price, l.discount, "
         "  l.taxable, l.cgst, l.sgst, l.igst, l.total, l.cost, l.free, l.schedule, i.pack, i.case_size, "

@@ -190,7 +190,7 @@ export function GstPage() {
         { title: 'From', get: (row) => row.first }, { title: 'To', get: (row) => row.last },
         { title: 'Count', get: (row) => row.count, kind: 'count' }, { title: 'Missing', get: (row) => row.missing, kind: 'count' },
       ], false)}
-      {part('Purchases', 'GST paid to suppliers, less returns and price corrections. Match it with GSTR-2B before claiming.', data.purchases, [RATE, ...TAX])}
+      {part('Purchases', 'GST paid to suppliers, less returns and price corrections. Match it with the GST portal before claiming. A bill dated in a locked month counts on the day it was entered.', data.purchases, [RATE, ...TAX])}
     </Page>
   );
 }

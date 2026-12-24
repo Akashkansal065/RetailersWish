@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
-import { patch, post, request, type Item } from '../api';
-import { downloadCsv, packs, percent, plain } from '../format';
+import { patch, post, type Item } from '../api';
+import { packs, percent, plain } from '../format';
+import { ImportDialog } from '../importing';
 import {
   Amount, Dialog, Form, Loading, matches, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
 } from '../ui';
@@ -210,7 +211,7 @@ export function ItemsPage() {
           { title: 'Barcode', get: (row) => row.barcode, show: (row) => row.barcode ?? <small>None</small> },
           { title: 'Selling price', get: (row) => row.price, kind: 'money' },
           { title: 'MRP', get: (row) => row.mrp, kind: 'money' },
-          ...(can('items.cost.view') ? [{ title: 'Cost price', get: (row: Item) => row.cost, kind: 'money' as const }] : []),
+          ...(can('items.cost.view') ? [{ title: 'Last cost', get: (row: Item) => row.cost, kind: 'money' as const }, { title: 'Average cost', get: (row: Item) => row.avg_cost, kind: 'money' as const }] : []),
           { title: 'GST %', get: (row) => row.gst_bp, kind: 'rate', show: (row) => percent(row.gst_bp) },
           { title: 'HSN', get: (row) => row.hsn },
           { title: 'Unit', get: (row) => row.unit },
@@ -243,40 +244,11 @@ const ItemCard = ({ item }: { item: Item }) => (
   </dl>
 );
 
-interface Checked { new: number; changed: number; errors: { row: number; problem: string }[]; saved: boolean }
-
 function ImportItems({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
   const { me, can } = useMe();
-  const [file, setFile] = useState<File>();
-  const [result, setResult] = useState<Checked>();
-  const { busy, error, run } = useAction();
-  const upload = (save: boolean) => run(async () => {
-    const answer = await request<Checked>('POST', `items/import?save=${save}`, file);
-    if (answer.saved) onSaved();
-    else setResult(answer);
-  });
-  const columns = ['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour', 'Wholesale price', 'Wholesale from', 'Rack',
-    ...(me.medical ? ['Salt', 'Schedule', 'Tablets in a strip'] : []), ...(me.distributor ? ['Units in a case', 'Scheme buy', 'Scheme free'] : []),
-    ...(can('items.cost.view') ? ['Cost price'] : [])];
-  return (
-    <Dialog title="Import items" onClose={onClose}>
-      <p>Use an Excel (.xlsx) or CSV file whose first row has these columns. Only Name and Selling price are required.</p>
-      <p className="quiet">{columns.join(', ')}</p>
-      <button className="plain link" onClick={() => downloadCsv('Items to import.csv', [columns])}>Save an empty file to fill in</button>
-      <input type="file" accept=".xlsx,.csv" aria-label="File" onChange={(event) => { setFile(event.target.files?.[0]); setResult(undefined); }} />
-      <Problem text={error} />
-      {result && (result.errors.length ? (
-        <>
-          <Problem text="Nothing was saved. Fix these rows and choose the file again." />
-          <ul className="errors">{result.errors.map((one, place) => <li key={place}>Row {one.row}: {one.problem}</li>)}</ul>
-        </>
-      ) : <p>{result.new} new items, and {result.changed} existing items to update. Opening stock is used only for new items.</p>)}
-      <div className="actions end">
-        <button onClick={onClose}>Cancel</button>
-        {result && !result.errors.length
-          ? <button className="primary" disabled={busy} onClick={() => void upload(true)}>Import {result.new + result.changed} items</button>
-          : <button className="primary" disabled={busy || !file} onClick={() => void upload(false)}>Check the file</button>}
-      </div>
-    </Dialog>
-  );
+  return <ImportDialog what="items" path="items/import" required="Only Name and Selling price are required." onClose={onClose} onSaved={onSaved}
+    found={() => 'Opening stock is used only for new items.'}
+    columns={['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour', 'Wholesale price', 'Wholesale from', 'Rack',
+      ...(me.medical ? ['Salt', 'Schedule', 'Tablets in a strip'] : []), ...(me.distributor ? ['Units in a case', 'Scheme buy', 'Scheme free'] : []),
+      ...(can('items.cost.view') ? ['Cost price'] : [])]} />;
 }

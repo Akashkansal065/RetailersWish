@@ -7,6 +7,7 @@ npm run build      # the server then serves dist/
 npm test           # tax sums, discounts, payments, barcodes
 npm run test:day   # a full shop day in a real browser, against a real server
 npm run test:more  # the other features, the same way
+npm run test:books        # average cost, locked months, imports and matching with the GST portal
 npm run test:payroll      # attendance, advances and salaries, the same way
 npm run test:panel        # sign-up, paying, the admin areas and the service's panel
 npm run test:medical      # a medical store

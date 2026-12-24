@@ -41,7 +41,7 @@ from app.offers import for_counter, free_for, offers_problem, price_for
 from app.parties import add_entry
 from app.price_lists import price_lists
 from app.serials import Serials
-from app.stock import batches_in_stock
+from app.stock import AVERAGE, batches_in_stock
 from app.taxes import inside, round_off, times
 from app.vouchers import Credit, problem_with, spend
 
@@ -234,8 +234,15 @@ def check_sums(bill: Bill, lines: list[Line]) -> None:
         raise Refused("the advance is more than what is left to pay")
 
 
+def below_cost(line: Line) -> bool:
+    """A paisa per unit is only the rounding of the average cost."""
+    return line.cost is not None and (
+        line.tax.taxable < times(max(line.cost - 1, 0), line.qty + line.free)
+    )
+
+
 def things_to_check(
-    caller: Caller, bill: Bill, items: dict[UUID, dict], customer: dict | None
+    caller: Caller, bill: Bill, lines: list[Line], items: dict[UUID, dict], customer: dict | None
 ) -> list[str]:
     """Reasons for the owner to look at a bill. None of them stops it."""
     flags = []
@@ -277,7 +284,7 @@ def things_to_check(
     ):
         flags.append("Price differs from the item list")
     business = caller.db.execute(
-        "SELECT gst_scheme, state_code, discount_limit FROM businesses"
+        "SELECT gst_scheme, state_code, discount_limit, locked_until FROM businesses"
     ).fetchone()
     if bill.gst_scheme != business["gst_scheme"] or (
         bill.gst_scheme == "regular"
@@ -295,6 +302,8 @@ def things_to_check(
         line.free > free_for(items[line.item_id], line.qty) for line in bill.lines
     ):
         flags.append("More free goods than the scheme gives")
+    if any(below_cost(line) for line in lines):
+        flags.append(documents.BELOW_COST)
     flags += medical.problems(caller, bill, items, customer)
     flags.append(offers_problem(caller, claimed, rows, bill.at))
     flags.append(points_problem(caller, bill))
@@ -309,6 +318,9 @@ def things_to_check(
         and "customers.limits.edit" not in allowed
     ):
         flags.append("The customer had overdue bills")
+    # The goods are already sold, so the bill is kept. The return for that month may need a change.
+    if business["locked_until"] and bill.at.astimezone(IST).date() <= business["locked_until"]:
+        flags.append("Dated in a locked month")
     now = datetime.now(UTC)
     if bill.at > now + timedelta(minutes=10):
         flags.append("The counter's clock was ahead")
@@ -340,9 +352,9 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         raise Refused("the cashier is not on this shop's staff")
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, price, gst_bp, cost, category, brand, wholesale_price, wholesale_qty, "
-            "       schedule, scheme_buy, scheme_free "
-            "FROM items WHERE id = ANY(%s)",
+            f"SELECT i.id, i.price, i.gst_bp, {AVERAGE} AS cost, i.category, i.brand, "
+            "       i.wholesale_price, i.wholesale_qty, i.schedule, i.scheme_buy, i.scheme_free "
+            "FROM items i WHERE i.id = ANY(%s)",
             ([line.item_id for line in bill.lines],),
         )
     }
@@ -393,7 +405,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "sale_order_id": bill.order_id, "advance": bill.advance,
         "salesperson_id": bill.salesperson_id,
         "due": due_day(bill, customer),
-        "flags": [*things_to_check(caller, bill, items, customer), *filter(None, problems),
+        "flags": [*things_to_check(caller, bill, lines, items, customer), *filter(None, problems),
                   *serials.problems(caller, bill)],
         "request_hash": request_hash,
     }, lines)
@@ -431,6 +443,9 @@ def receive_bills(
     """Save bills from a counter. Each is judged alone, so one bad bill cannot hold up
     the rest, and sending a bill again changes nothing. Each goes to its counter's store,
     even if the person sending it works elsewhere by now."""
+    # Many bills touch the same items in any order. Alone, they cannot block another request
+    # that waits for them.
+    lock(caller, "stock", shared=len(bills) < 2)
     with every_store(caller):
         return save_bills(caller, bills)
 
@@ -473,17 +488,18 @@ def bills(
     if search:
         period = (datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))
     return caller.db.execute(
-        "SELECT d.id, d.number, d.at, d.party_name, d.total, d.flags, u.name AS made_by, "
-        "       s.name AS store, " + documents.TAKEN_OFF + " AS returned "
+        "SELECT d.id, d.number, d.at, d.party_name, d.total, array_remove(d.flags, %(hidden)s) AS flags, "
+        "       u.name AS made_by, s.name AS store, " + documents.TAKEN_OFF + " AS returned "
         "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "WHERE d.kind = 'sale' AND d.at >= %(start)s AND d.at < %(end)s "
-        "  AND (%(all)s OR d.user_id = %(me)s) AND (NOT %(check)s OR d.flags <> '{}') "
+        "  AND (%(all)s OR d.user_id = %(me)s) AND (NOT %(check)s OR array_remove(d.flags, %(hidden)s) <> '{}') "
         "  AND (%(search)s = '' OR strpos(lower(d.number), lower(%(search)s)) > 0 "
         "       OR strpos(lower(d.party_name), lower(%(search)s)) > 0) "
         "ORDER BY d.at DESC LIMIT 300",
         {
             "start": period[0], "end": period[1], "all": caller.can("billing.bills.view"),
-            "me": caller.user_id, "check": to_check, "search": search.strip(),
+            "me": caller.user_id, "check": to_check,
+            "hidden": None if caller.can("items.cost.view") else documents.BELOW_COST, "search": search.strip(),
         },
     ).fetchall()
 

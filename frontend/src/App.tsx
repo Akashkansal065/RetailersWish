@@ -28,6 +28,7 @@ import { AccountsPage, JournalsPage } from './pages/Accounts';
 import { BankPage } from './pages/Bank';
 import { BooksPage, TallyPage } from './pages/Books';
 import { EinvoicesPage } from './pages/Government';
+import { GstMatchPage } from './pages/GstMatch';
 import { OnlineOrdersPage } from './pages/Online';
 import { DeliveriesPage } from './pages/Deliveries';
 import { SaleOrdersPage } from './pages/SaleOrders';
@@ -92,6 +93,7 @@ const TABS: Tab[] = [
   { path: 'books', label: 'Profit and balance', group: 'Reports', page: BooksPage, needs: ['reports.books.view'] },
   { path: 'tally', label: 'Tally export', group: 'Reports', page: TallyPage, needs: ['reports.tally.view'] },
   { path: 'gst', label: 'GST summary', group: 'Reports', page: GstPage, needs: ['reports.gst.view'] },
+  { path: 'gst-match', label: 'Match with GST portal', group: 'Reports', page: GstMatchPage, needs: ['purchases.gst.view'] },
   { path: 'einvoices', label: 'E-invoices', group: 'Reports', page: EinvoicesPage, needs: ['billing.einvoices.view'] },
   { path: 'commission', label: 'Commission', group: 'Reports', page: CommissionPage, needs: ['reports.commission.view'] },
   { path: 'admin', label: 'Overview', group: 'Admin', page: AdminPage, needs: ['subscription.plan.view', 'staff.people.edit'] },
