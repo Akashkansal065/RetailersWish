@@ -16,7 +16,7 @@ export function deviceName(agent: string): string {
 
 interface Person { id: string; name: string; active: boolean }
 interface Device { id: string; name: string; created_at: string; last_seen: string; ip: string; device: string; mine: boolean }
-export interface SignIn { id: number; at: string; ok: boolean; ip: string; device: string; name: string }
+export interface SignIn { id: number; at: string; ok: boolean; ip: string; device: string; name: string; how: string }
 interface Question { id: string; number: number; subject: string; state: State; created_at: string; changed_at: string; by: string }
 type State = 'open' | 'answered' | 'closed';
 
@@ -83,12 +83,15 @@ export function SignInsPage() {
   );
 }
 
+const HOW: Record<string, string> = { password: 'Password', email: 'Code by email', phone: 'Code by SMS', google: 'Google' };
+
 export function SignInTable<T extends SignIn>({ rows, shop }: { rows: T[]; shop?: (row: T) => string }) {
   return <Table rows={rows} rowKey={(row) => String(row.id)} name="Sign-ins" columns={[
     { title: 'Time', get: (row) => row.at, kind: 'time' },
     ...(shop ? [{ title: 'Shop', get: shop }] : []),
     { title: 'Person', get: (row) => row.name },
     { title: 'Result', get: (row) => (row.ok ? 'Signed in' : 'Refused'), show: (row) => (row.ok ? 'Signed in' : <Tag tone="warn">Refused</Tag>) },
+    { title: 'With', get: (row) => HOW[row.how] },
     { title: 'Device', get: (row) => deviceName(row.device) },
     { title: 'Internet address', get: (row) => row.ip },
   ]} />;

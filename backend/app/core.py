@@ -112,9 +112,11 @@ def needs(*permissions: str, after_end: bool = False):
     return Depends(check, scope="function")
 
 
-def update(caller: Caller, table: str, row_id: UUID, body: BaseModel) -> None:
+def update(
+    caller: Caller, table: str, row_id: UUID, body: BaseModel, but: tuple[str, ...] = (),
+) -> None:
     """Save the fields that were sent. Column names come from the model, not the request."""
-    values = body.model_dump(exclude_unset=True)
+    values = body.model_dump(exclude_unset=True, exclude=set(but))
     if not values:
         return
     columns = ", ".join(f"{name} = %s" for name in values)

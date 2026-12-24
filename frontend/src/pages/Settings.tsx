@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { get, patch, post, remove, type Business } from '../api';
+import type { Ways } from '../codes';
 import { STATES } from '../format';
 import { usePrinters } from '../printing';
 import {
@@ -141,7 +142,7 @@ export function PrintingPage() {
 
 // ---- Staff ----
 
-interface Person { id: string; username: string; name: string; role_id: string; role: string; active: boolean; store_id: string | null; store: string | null; blocked_reason: string | null; last_seen: string | null }
+interface Person { id: string; username: string; name: string; role_id: string; role: string; active: boolean; store_id: string | null; store: string | null; blocked_reason: string | null; last_seen: string | null; email: string | null; phone: string | null; google_email: string | null; has_password: boolean }
 interface Role { id: string; name: string; is_owner: boolean; permissions: string[]; people: number }
 
 export function StaffPage() {
@@ -160,6 +161,7 @@ export function StaffPage() {
         <Table rows={data} rowKey={(row) => row.id} onRow={edit ? setOpen : undefined} columns={[
           { title: 'Name', get: (row) => row.name },
           { title: 'Username', get: (row) => row.username },
+          { title: 'Email or phone', get: (row) => [row.email, row.phone].filter(Boolean).join(', ') },
           { title: 'Role', get: (row) => row.role },
           ...(me.stores.length > 1 ? [{ title: 'Store', get: (row: Person) => row.store ?? 'All stores' }] : []),
           { title: 'Can sign in', get: (row) => (row.active ? 'Yes' : 'No'), 
@@ -184,18 +186,25 @@ function PersonDialog({ person, roles, onClose, onSaved, onRemove }: { person?: 
   const [role, setRole] = useState(person?.role_id ?? '');
   const [password, setPassword] = useState('');
   const [active, setActive] = useState(person?.active ?? true);
+  const [email, setEmail] = useState(person?.email ?? '');
+  const [phone, setPhone] = useState(person?.phone ?? '');
+  const ways = useLoad<{ ways: Ways }>('sign-up').data?.ways;
+  const own = person?.id === me.id;
+  // With an address that a code or Google can reach, a person needs no password.
+  const reachable = Boolean(ways && ((email && (ways.email || ways.google)) || (phone && ways.phone)));
   const options: [string, string][] = roles.map((one) => [one.id, one.name]);
   if (person && !roles.some((one) => one.id === person.role_id)) options.unshift([person.role_id, person.role]);
   return (
     <Dialog title={person ? person.name : 'Add person'} onClose={onClose}>
       <Form onCancel={onClose} save={async () => {
         if (person) {
+          if (email !== (person.email ?? '') || phone !== (person.phone ?? '')) await patch(`users/${person.id}`, { email: email || null, phone: phone || null });
           if (name !== person.name || role !== person.role_id || active !== person.active || store !== (person.store_id ?? '')) {
             await patch(`users/${person.id}`, { name, role_id: role, active, store_id: store || null });
           }
           if (password) await post(`users/${person.id}/password`, { password });
         } else {
-          await post('users', { name, username, role_id: role, password, store_id: store || null });
+          await post('users', { name, username, role_id: role, password: password || null, email: email || null, phone: phone || null, store_id: store || null });
         }
         onSaved();
       }}>
@@ -204,8 +213,12 @@ function PersonDialog({ person, roles, onClose, onSaved, onRemove }: { person?: 
         <Pick label="Role" value={role} onChange={setRole} required options={[...(person ? [] : [['', 'Choose'] as [string, string]]), ...options]} />
         {me.stores.length > 1 && !me.store_id && <Pick label="Works in" value={store} onChange={setStore}
           options={[['', 'All stores'], ...me.stores.map((one) => [one.id, one.name] as [string, string])]} />}
-        <Text label={person ? 'New password' : 'Password'} type="password" value={password} onChange={setPassword} required={!person} minLength={8} autoComplete="new-password"
-          hint={person ? 'Leave empty to keep the old one. A new one signs them out everywhere.' : 'At least 8 characters'} />
+        <Text label="Email" type="email" value={email} onChange={setEmail} disabled={own} maxLength={200} autoComplete="off"
+          hint={own ? 'Change your own under “My account”' : person?.google_email ? `Google is connected as ${person.google_email}` : ways?.google ? 'They can sign in with a code or Google' : 'They can sign in with it'} />
+        <Text label="Mobile number" type="tel" value={phone} onChange={setPhone} disabled={own} maxLength={20} autoComplete="off"
+          hint={own ? undefined : 'They can sign in with it. Please check it twice.'} />
+        <Text label={person ? 'New password' : 'Password'} type="password" value={password} onChange={setPassword} required={!person && !reachable} minLength={8} autoComplete="new-password"
+          hint={person ? 'Leave empty to keep the old one. A new one signs them out everywhere.' : reachable ? 'At least 8 characters. Leave it empty if they only use codes or Google.' : 'At least 8 characters'} />
         {person && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Can sign in</label>}
         {person && person.blocked_reason != null && <p className="warning">Blocked by RetailersWish support: {person.blocked_reason}</p>}
         {person && person.id !== me.id && <button type="button" className="plain link" onClick={onRemove}>Remove this person</button>}
@@ -308,7 +321,7 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 export interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
 const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
-const HIDDEN = new Set(['invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name']);
+const HIDDEN = new Set(['google_sub', 'email_verified_at', 'phone_verified_at', 'invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name']);
 const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut']);
 
 export function details({ before, after }: Change): string {
@@ -322,7 +335,7 @@ export function details({ before, after }: Change): string {
   };
   const label = (key: string) => (key === 'gst_bp' ? 'GST' : key.replaceAll('_', ' '));
   if (before && after) {
-    return Object.keys(after).filter((key) => key !== 'invoice' && JSON.stringify(before[key]) !== JSON.stringify(after[key])).map((key) => {
+    return Object.keys(after).filter((key) => key !== 'invoice' && key !== 'google_sub' && JSON.stringify(before[key]) !== JSON.stringify(after[key])).map((key) => {
       const old = before[key], next = after[key];
       if (Array.isArray(old) && Array.isArray(next)) {
         const added = next.filter((one) => !old.includes(one)), gone = old.filter((one) => !next.includes(one));
@@ -367,28 +380,3 @@ export function HistoryPage() {
   );
 }
 
-// ---- Own password ----
-
-export function PasswordPage() {
-  const { me } = useMe();
-  const [current, setCurrent] = useState('');
-  const [next, setNext] = useState('');
-  const [saved, setSaved] = useState(false);
-  return (
-    <Page title="My account">
-      <div className="card narrow">
-        <p>{me.name}, {me.role}. Username <b>{me.username}</b>, shop code <b>{me.shop_code}</b>.</p>
-        <Form label="Change password" save={async () => {
-          await post('me/password', { current, new: next });
-          setCurrent('');
-          setNext('');
-          setSaved(true);
-        }}>
-          <Text label="Current password" type="password" value={current} onChange={setCurrent} required autoComplete="current-password" />
-          <Text label="New password" type="password" value={next} onChange={setNext} required minLength={8} autoComplete="new-password" hint="At least 8 characters. Your other devices are signed out." />
-          {saved && <p className="good" role="status">Password changed.</p>}
-        </Form>
-      </div>
-    </Page>
-  );
-}

@@ -34,7 +34,7 @@ function problem(status: number, body: unknown): string {
   if (typeof detail === 'string') return detail;
   if (Array.isArray(detail) && detail[0]) {
     const field = String(detail[0].loc?.at(-1) ?? '').replaceAll('_', ' ');
-    return `Check ${field}: ${detail[0].msg}`;
+    return `Check ${field}: ${String(detail[0].msg).replace(/^Value error, /, '')}`;
   }
   return `The server could not do this (error ${status})`;
 }

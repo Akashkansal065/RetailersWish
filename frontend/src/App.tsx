@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, chooseStore, get, Offline, onSignedOut, post, type Me, type StoreName } from './api';
 import { forget, queued, read, sendBills, unsent, write } from './device';
 import { day } from './format';
+import { AccountPage } from './pages/Account';
 import { AdminPage, HelpPage, SignInsPage } from './pages/Admin';
 import { BatchesPage } from './pages/Batches';
 import { BillsPage, ReturnsPage } from './pages/Bills';
@@ -20,8 +21,9 @@ import { OffersPage } from './pages/Offers';
 import { OrdersPage } from './pages/Orders';
 import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { DuesPage, GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
-import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
-import { NewPasswordPage, SignUp, type Terms } from './pages/SignUp';
+import { BusinessPage, HistoryPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
+import { SignIn } from './pages/SignIn';
+import { NewPasswordPage } from './pages/SignUp';
 import { SubscriptionPage } from './pages/Subscription';
 import { VouchersPage } from './pages/Vouchers';
 import { AccountsPage, JournalsPage } from './pages/Accounts';
@@ -36,7 +38,7 @@ import { StylesPage } from './pages/Styles';
 import { SerialsPage } from './pages/Serials';
 import { MovesPage, StockPage } from './pages/Stock';
 import { TransfersPage } from './pages/Transfers';
-import { Dialog, Form, MeContext, Text } from './ui';
+import { Dialog, Form, MeContext } from './ui';
 
 interface Tab {
   path: string; label: string; group: string; page: (props: { onStores: () => void }) => ReactNode; needs?: string[];
@@ -104,7 +106,7 @@ const TABS: Tab[] = [
   { path: 'history', label: 'Change history', group: 'Admin', page: HistoryPage, needs: ['history.changes.view'] },
   { path: 'subscription', label: 'Subscription', group: 'Admin', page: ({ onStores }) => <SubscriptionPage onPaid={onStores} />, needs: ['subscription.plan.view'] },
   { path: 'printing', label: 'Printing', group: 'Settings', page: PrintingPage },
-  { path: 'account', label: 'My account', group: 'Settings', page: PasswordPage },
+  { path: 'account', label: 'My account', group: 'Settings', page: AccountPage },
   { path: 'help', label: 'Help', group: 'Settings', page: HelpPage },
 ];
 
@@ -164,36 +166,6 @@ export function App() {
     <MeContext.Provider key={me.id} value={{ me, store }}>
       <Shell me={me} store={store} onStore={choose} onStores={() => void start()} onOut={() => { void forget('me'); setMe(null); }} />
     </MeContext.Provider>
-  );
-}
-
-function SignIn({ onDone, problem }: { onDone: () => void; problem: string }) {
-  const [shop, setShop] = useState('');
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [joining, setJoining] = useState(() => here() === 'sign-up');
-  const [terms, setTerms] = useState<Terms>();
-  useEffect(() => { get<Terms>('sign-up').then(setTerms, () => {}); }, []);
-  useEffect(() => { void read<string>('shop').then((saved) => saved && setShop((typed) => typed || saved)); }, []);
-  const open = terms && terms.sign_up !== 'closed';
-  if (joining && open) return <SignUp terms={terms} onBack={() => setJoining(false)} onDone={onDone} />;
-  return (
-    <main className="sign-in">
-      <div className="card">
-        <h1><img src="/icon.svg" alt="" /> RetailersWish</h1>
-        <Form label="Sign in" save={async () => {
-          await post('login', { shop_code: shop, username, password });
-          await write('shop', shop.trim().toLowerCase());
-          onDone();
-        }}>
-          <Text label="Shop code" value={shop} onChange={setShop} required autoComplete="organization" autoCapitalize="none" />
-          <Text label="Username" value={username} onChange={setUsername} required autoComplete="username" autoCapitalize="none" />
-          <Text label="Password" type="password" value={password} onChange={setPassword} required autoComplete="current-password" />
-          {problem && <p className="problem">{problem}</p>}
-        </Form>
-        {open && <p className="join">New here? <button type="button" className="plain link" onClick={() => setJoining(true)}>Start a free trial of {terms.trial_days} days</button></p>}
-      </div>
-    </main>
   );
 }
 
@@ -263,7 +235,7 @@ function Shell({ me, store, onStore, onStores, onOut }: {
               this device, and are sent when someone from this shop opens “Make bills” here again. Do not clear this browser's data.</div>}
             {field > 0 && <div className="warning"><b>{field} of your orders, visits or collections {field === 1 ? 'has' : 'have'} not reached the server.</b> They stay on
               this device, and are sent when you open “Take orders” here again.</div>}
-            <p>You need the internet and your password to sign in again.</p>
+            <p>You need the internet to sign in again.</p>
           </Form>
         </Dialog>
       )}
