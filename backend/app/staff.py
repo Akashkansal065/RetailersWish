@@ -75,7 +75,8 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
     return caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
         "       credit_days, point_spend, point_value, upi_id, online, online_note, "
-        "       medical, distributor, rx_ask "
+        "       medical, distributor, rx_ask, "
+        "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
         "FROM businesses"
     ).fetchone()
 
@@ -422,7 +423,7 @@ def set_password(caller: Caller, user_id: UUID, password: str) -> None:
 
 @router.get("/api/sign-ins")
 def sign_ins(caller: Annotated[Caller, needs("staff.signins.view")]):
-    """The latest, with wrong passwords. They are kept for 180 days."""
+    """The latest, with wrong passwords. They are kept for a year."""
     return caller.db.execute(
         "SELECT i.id, i.at, i.ok, i.ip, i.device, u.name FROM sign_ins i "
         "JOIN users u ON u.id = i.user_id ORDER BY i.id DESC LIMIT 1000"

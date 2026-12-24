@@ -124,6 +124,15 @@ CATALOGUE = {
         "label": "Subscription",
         "tabs": {"plan": _tab("Plan, payments and invoices", "view", "edit")},
     },
+    "privacy": {
+        "label": "Privacy",
+        "tabs": {
+            "notice": _tab("Privacy notice, contact and how long data is kept", "view", "edit"),
+            "requests": _tab("People's requests, and everything held about one person", "view", "edit"),
+            "breaches": _tab("Data breaches", "view", "edit"),
+            "access": _tab("Who opened personal data", "view"),
+        },
+    },
     "help": {"label": "Help", "tabs": {"requests": _tab("Everyone's questions to support", "view")}},
     "history": {"label": "Change history", "tabs": {"changes": _tab("Changes", "view")}},
 }
@@ -143,6 +152,8 @@ WHOLE_BUSINESS = frozenset({
     "reports.books.view", "reports.tally.view",
     "history.changes.view", "staff.signins.view", "staff.signins.edit",
     "subscription.plan.view", "subscription.plan.edit", "help.requests.view",
+    "privacy.notice.view", "privacy.notice.edit", "privacy.requests.view", "privacy.requests.edit",
+    "privacy.breaches.view", "privacy.breaches.edit", "privacy.access.view",
 })
 
 # A plan can never leave these tabs out. Without them nobody could run the shop or pay.
@@ -150,10 +161,15 @@ IN_EVERY_PLAN = frozenset({
     "billing.counter", "billing.bills", "items.list", "business.details", "stores.list",
     "staff.people", "staff.roles", "staff.signins", "subscription.plan", "help.requests",
     "history.changes",
+    # The law asks for these whatever a shop pays.
+    "privacy.notice", "privacy.requests", "privacy.breaches", "privacy.access",
 })
 
 # After the subscription has ended people can still look at everything, and do only this.
-KEPT_AFTER_END = frozenset({"subscription.plan.edit", "staff.signins.edit"})
+KEPT_AFTER_END = frozenset({
+    "subscription.plan.edit", "staff.signins.edit", "privacy.notice.edit", "privacy.requests.edit",
+    "privacy.breaches.edit",
+})
 
 # The change history shows old and new values, so each entry also needs the view
 # permission of every tab that its data belongs to. Ledger tables are not listed:
@@ -175,6 +191,7 @@ HISTORY_NEEDS = {
     "price_lists": {"customers.prices.view"},
     "price_list_items": {"customers.prices.view"},
     "beats": {"field.beats.view"},
+    "breaches": {"privacy.breaches.view"},
 }
 
 _CASHIER = {
@@ -213,11 +230,13 @@ STARTER_ROLES = {
         "customers.prices.view", "customers.prices.edit", "reports.dues.view",
         "field.orders.edit", "field.beats.view", "field.beats.edit", "field.collections.view",
         "field.collections.edit", "field.trips.view", "field.trips.edit",
+        "privacy.notice.view", "privacy.requests.view", "privacy.requests.edit",
     },
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {
         "staff.people.view", "staff.roles.view", "staff.salespeople.view",
         "staff.signins.view", "help.requests.view",
+        "privacy.notice.view", "privacy.requests.view", "privacy.breaches.view", "privacy.access.view",
         # What patients take is not an accountant's business.
         "medical.register.view", "medical.refills.view",
     } | {"money.accounts.edit", "money.bank.edit"},

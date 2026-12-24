@@ -29,6 +29,10 @@ class Prescription(BaseModel):
     doctor_address: Address = ""
     day: date | None = None  # on the prescription
     refill_on: date | None = None
+    refill_ok: bool = False  # Without the patient's word nobody reminds them.
+    # Section 9 asks for a parent's consent before a child's data is used.
+    guardian: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    guardian_proof: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
 
 
 def save(caller: Caller, document_id: UUID, rx: Prescription) -> None:
@@ -112,8 +116,10 @@ def refills(caller: Annotated[Caller, needs("medical.refills.view")]):
         "   WHERE l.document_id = d.id) AS medicines "
         "FROM prescriptions r JOIN documents d ON d.id = r.document_id "
         "LEFT JOIN parties p ON p.id = d.party_id "
-        "WHERE r.refill_on BETWEEN %(day)s - 30 AND %(day)s + 7 "
+        "WHERE r.refill_ok AND r.refill_on BETWEEN %(day)s - 30 AND %(day)s + 7 "
         "  AND NOT EXISTS (SELECT FROM refill_calls c WHERE c.document_id = r.document_id) "
+        "  AND NOT EXISTS (SELECT FROM refill_stops t WHERE t.at > d.at AND t.phone IN "
+        "    (phone_key(r.phone), phone_key(coalesce(p.phone, '')))) "
         "ORDER BY r.refill_on, r.patient", {"day": today()},
     ).fetchall()
 

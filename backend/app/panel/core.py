@@ -40,6 +40,14 @@ class Member:
         )
         self.logged = True
 
+    def looked(self, what: str, shop: UUID | None) -> None:
+        """Opening the shops' data is written down as well, once an hour for the same thing."""
+        self.db.execute(
+            "INSERT INTO panel_log (user_id, action, shop, ip) SELECT %(user)s, %(action)s, %(shop)s, %(ip)s "
+            "WHERE NOT EXISTS (SELECT FROM panel_log WHERE user_id = %(user)s AND action = %(action)s "
+            "  AND shop IS NOT DISTINCT FROM %(shop)s::uuid AND at > now() - interval '1 hour')",
+            {"user": self.user_id, "action": f"Looked at {what}", "shop": shop, "ip": self.ip})
+
 
 def held_by(role: dict) -> frozenset[str]:
     return ALL if role["is_owner"] else ALL.intersection(role["permissions"])

@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app import (
     accounts,
     bank,
+    breaches,
     counts,
     deliveries,
     dues,
@@ -32,6 +33,7 @@ from app import (
     parties,
     payroll,
     price_lists,
+    privacy,
     purchases,
     reports,
     sale_orders,
@@ -72,7 +74,7 @@ ROUTERS = [m.router for m in (
     reports, offers, loyalty, stock, serials, counts,
     sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1,
     online, einvoice, employees, payroll, subscriptions, help,
-    medical, price_lists, dues, field, trips,
+    medical, price_lists, dues, field, trips, privacy, breaches,
 )]
 for router in ROUTERS:
     app.include_router(router)
@@ -123,7 +125,7 @@ def login(body: Login, request: Request, response: Response):
             db.execute("INSERT INTO login_failures (code, username) VALUES (%s, %s)", who)
         if found:
             act_as(db, found["business_id"], found["user_id"])
-            db.execute("DELETE FROM sign_ins WHERE at < now() - interval '180 days'")
+            db.execute("DELETE FROM sign_ins WHERE at < now() - interval '1 year'")
             db.execute(
                 "INSERT INTO sign_ins (business_id, user_id, ok, ip, device) VALUES (%s, %s, %s, %s, %s)",
                 (found["business_id"], found["user_id"], matches and found["state"] == "active", ip, device),
@@ -192,7 +194,7 @@ def me(caller: SignedIn):
         **user, "permissions": sorted(caller.permissions), "store_id": caller.home, "stores": stores,
         # What this person may put into a role, which does not shrink with the plan.
         "may_give": sorted(caller.role_permissions),
-        "subscription": standing(caller), "notices": notices,
+        "subscription": standing(caller), "notices": notices, "privacy": privacy.to_do(caller),
     }
 
 

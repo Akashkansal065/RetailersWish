@@ -181,7 +181,7 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
         "FROM point_entries WHERE document_id = %s", (document_id,),
     ).fetchone()["n"]
     document["rx"] = caller.db.execute(
-        "SELECT patient, patient_address, phone, doctor, doctor_reg, doctor_address, day, refill_on "
+        "SELECT patient, patient_address, phone, doctor, doctor_reg, doctor_address, day, refill_on, refill_ok, guardian "
         "FROM prescriptions WHERE document_id = %s", (document_id,),
     ).fetchone()
     document["changes"] = caller.db.execute(

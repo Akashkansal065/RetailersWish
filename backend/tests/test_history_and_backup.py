@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import time
@@ -103,6 +104,47 @@ def test_a_backup_with_missing_rows_is_caught(shop, tmp_path):
     manifest.write_text(json.dumps(counts))
     with pytest.raises(RuntimeError, match="differ"):
         backup.check(dump)
+
+
+def test_an_encrypted_backup(shop, tmp_path, monkeypatch):
+    shop.item("Rare Secret Soap")
+    old, new = "ab" * 32, "cd" * 32
+    monkeypatch.setenv("BACKUP_KEY", old)
+    dump = backup.create(tmp_path)
+    assert backup.is_encrypted(dump) and b"PGDMP" not in dump.read_bytes()
+    assert backup.check(dump)["items"] >= 1
+    monkeypatch.setenv("BACKUP_KEY", f"{new},{old}")
+    assert backup.check(dump)["items"] >= 1
+    monkeypatch.setenv("BACKUP_KEY", new)
+    with pytest.raises(RuntimeError, match="not the one"):
+        backup.check(dump)
+    monkeypatch.delenv("BACKUP_KEY")
+    with pytest.raises(RuntimeError, match="BACKUP_KEY is needed"):
+        backup.check(dump)
+
+
+@pytest.mark.parametrize("size", [0, 1, 50, 64, 128, 200])
+def test_encryption_notices_every_change(size, monkeypatch):
+    monkeypatch.setenv("BACKUP_KEY", "ab" * 32)
+    monkeypatch.setattr(backup, "CHUNK", 64)
+
+    def read(data):
+        plain = io.BytesIO()
+        backup.decrypt(io.BytesIO(data), plain)
+        return plain.getvalue()
+
+    text, sealed = os.urandom(size), io.BytesIO()
+    backup.encrypt(io.BytesIO(text), sealed)
+    sealed = sealed.getvalue()
+    assert read(sealed) == text
+    head, chunk = len(backup.MAGIC) + 4, 4 + 64 + 16
+    broken = [sealed[:-1], sealed + b"x", sealed[:-1] + bytes([sealed[-1] ^ 1])]
+    if size > 64:  # The last chunk is missing, or two chunks changed places.
+        broken.append(sealed[:head + chunk])
+        broken.append(sealed[:head] + sealed[head + chunk:] + sealed[head:head + chunk])
+    for data in broken:
+        with pytest.raises(RuntimeError, match="damaged"):
+            read(data)
 
 
 def test_nightly_backup_is_due_once_a_day(tmp_path):

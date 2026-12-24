@@ -3,11 +3,17 @@
 python -m app.backup create backups/
 python -m app.backup check backups/20261224-103000.dump
 python -m app.backup daily backups/
+python -m app.backup decrypt backups/20261224-103000.dump > plain.dump
 
 "daily" keeps running: it makes and checks a backup every night at 2:00 in India,
 and keeps each one for 30 days. All need ADMIN_DATABASE_URL, pg_dump and pg_restore. "check" restores into a
 temporary database, compares every table's row count with the count taken at
 backup time, and then drops the temporary database.
+
+A backup holds every shop's customers, so it is encrypted when BACKUP_KEY is set (64 letters
+and digits from "openssl rand -hex 32"). Several keys may stand there with a comma: the first
+one encrypts, all of them can read. "daily" also forgets personal data that is no longer
+needed (app/forget.py), after each good backup.
 """
 
 import json
@@ -20,13 +26,88 @@ from pathlib import Path
 from uuid import uuid4
 
 import psycopg
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from app import forget
 from app.core import IST
 
 KEEP = timedelta(days=30)
 HOUR = 2
+MAGIC = b"RWBACKUP1"
+CHUNK = 1 << 20
+
+
+def keys() -> list[AESGCM]:
+    return [AESGCM(bytes.fromhex(key.strip())) for key in os.environ.get("BACKUP_KEY", "").split(",") if key.strip()]
+
+
+def is_encrypted(dump: Path) -> bool:
+    with dump.open("rb") as file:
+        return file.read(len(MAGIC)) == MAGIC
+
+
+def encrypt(source, target) -> None:
+    """In chunks, so that a big backup needs little memory. Each chunk's place and whether it is
+    the last one are sealed in too, so nobody can swap, repeat or cut chunks unnoticed."""
+    cipher, start = keys()[0], os.urandom(4)
+    target.write(MAGIC + start)
+    number, chunk = 0, source.read(CHUNK)
+    while True:
+        after = source.read(CHUNK) if len(chunk) == CHUNK else b""
+        last = not after
+        sealed = cipher.encrypt(start + number.to_bytes(8), chunk, b"last" if last else b"more")
+        target.write(len(sealed).to_bytes(4) + sealed)
+        if last:
+            return
+        number, chunk = number + 1, after
+
+
+def decrypt(source, target) -> None:
+    ciphers = keys()
+    if not ciphers:
+        raise RuntimeError("This backup is encrypted. BACKUP_KEY is needed to read it.")
+    assert source.read(len(MAGIC)) == MAGIC
+    start, number, last = source.read(4), 0, False
+    while not last:
+        sealed = source.read(int.from_bytes(source.read(4)))
+        for cipher in ciphers:
+            for last in (False, True):
+                try:
+                    chunk = cipher.decrypt(start + number.to_bytes(8), sealed, b"last" if last else b"more")
+                    break
+                except InvalidTag:
+                    continue
+            else:
+                continue
+            ciphers = [cipher]
+            break
+        else:
+            raise RuntimeError("This backup is damaged, or BACKUP_KEY is not the one that encrypted it")
+        target.write(chunk)
+        number += 1
+    if source.read(1):
+        raise RuntimeError("This backup is damaged: there is something after its end")
+
+
+def feed(dump: Path, command: list[str]) -> None:
+    """Run a command with the plain backup as its input. The plain text never touches the disk."""
+    with dump.open("rb") as file:
+        if not is_encrypted(dump):
+            subprocess.run(command, stdin=file, check=True)
+            return
+        running = subprocess.Popen(command, stdin=subprocess.PIPE)
+        try:
+            decrypt(file, running.stdin)
+            running.stdin.close()
+        except BaseException:
+            running.kill()
+            running.wait()
+            raise
+        if running.wait():
+            raise subprocess.CalledProcessError(running.returncode, command)
 
 
 def row_counts(db) -> dict[str, int]:
@@ -52,10 +133,16 @@ def create(folder: Path) -> Path:
         db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         snapshot = db.execute("SELECT pg_export_snapshot()").fetchone()[0]
         partial.touch(mode=0o600)
-        subprocess.run(
-            ["pg_dump", "--format=custom", f"--snapshot={snapshot}", f"--file={partial}", url],
-            check=True,
-        )
+        command = ["pg_dump", "--format=custom", f"--snapshot={snapshot}", url]
+        with partial.open("wb") as file:
+            if keys():
+                with subprocess.Popen(command, stdout=subprocess.PIPE) as running:
+                    encrypt(running.stdout, file)
+                if running.returncode:
+                    raise subprocess.CalledProcessError(running.returncode, "pg_dump")
+            else:
+                print("BACKUP_KEY is not set, so this backup is not encrypted", file=sys.stderr)
+                subprocess.run(command, stdout=file, check=True)
         counts = row_counts(db)
     target.with_suffix(".json").write_text(json.dumps(counts, indent=2))
     partial.rename(target)  # A .dump file is therefore always complete.
@@ -70,9 +157,7 @@ def check(dump: Path) -> dict[str, int]:
     with psycopg.connect(url, autocommit=True) as db:
         db.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(name)))
         try:
-            subprocess.run(
-                ["pg_restore", "--exit-on-error", f"--dbname={scratch}", str(dump)], check=True
-            )
+            feed(dump, ["pg_restore", "--exit-on-error", f"--dbname={scratch}"])
             with psycopg.connect(scratch) as restored:
                 found = row_counts(restored)
         finally:
@@ -114,6 +199,7 @@ def nightly(folder: Path) -> None:
         raise
     print(f"Saved {dump}, restored it and matched {rows} rows")
     remove_old(folder, datetime.now(UTC))
+    print("Forgot", forget.run(os.environ["ADMIN_DATABASE_URL"]) or "nothing: all of it is still needed")
 
 
 def daily(folder: Path) -> None:
@@ -127,11 +213,17 @@ def daily(folder: Path) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("create", "check", "daily"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("create", "check", "daily", "decrypt"):
         sys.exit(__doc__)
     path = Path(sys.argv[2])
     if sys.argv[1] == "daily":
         daily(path)
+    elif sys.argv[1] == "decrypt":
+        if is_encrypted(path):
+            with path.open("rb") as file:
+                decrypt(file, sys.stdout.buffer)
+        else:
+            sys.stdout.buffer.write(path.read_bytes())
     elif sys.argv[1] == "create":
         print(f"Saved {create(path)}")
     else:

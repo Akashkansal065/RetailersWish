@@ -76,7 +76,7 @@ def add_entry(caller: Caller, party_id: UUID, amount: int, kind: str, **more) ->
 def find_party(caller: Caller, party_id: UUID, kind: str) -> dict:
     party = caller.db.execute(
         "SELECT id, name, phone, gstin, address, city, pincode, active, wholesale, "
-        "  credit_limit, drug_licence, credit_days, price_list_id, beat_id FROM parties WHERE id = %s AND kind = %s",
+        "  credit_limit, drug_licence, credit_days, price_list_id, beat_id, erase_on, erased_at FROM parties WHERE id = %s AND kind = %s",
         (party_id, kind),
     ).fetchone()
     if not party:
@@ -147,10 +147,11 @@ def add_routes(kind: str) -> None:
     @router.get(path, name=f"{feature}")
     def listing(caller: view):
         return caller.db.execute(
-            "SELECT p.id, p.name, p.phone, p.gstin, p.address, p.city, p.pincode, p.active, p.wholesale, "
+            "SELECT p.id, p.erase_on, p.name, p.phone, p.gstin, p.address, p.city, p.pincode, p.active, p.wholesale, "
             "       p.credit_limit, p.drug_licence, p.credit_days, p.price_list_id, p.beat_id, "
             "       coalesce(e.balance, 0)::bigint AS balance, "
-            "       coalesce(q.points, 0)::bigint AS points "
+            "       coalesce(q.points, 0)::bigint AS points, "
+            "       (SELECT c.given FROM consents c WHERE c.party_id = p.id ORDER BY c.seq DESC LIMIT 1) AS offers "
             "FROM parties p LEFT JOIN ("
             "  SELECT party_id, sum(amount) AS balance FROM party_entries GROUP BY party_id"
             ") e ON e.party_id = p.id LEFT JOIN ("
@@ -178,7 +179,12 @@ def add_routes(kind: str) -> None:
 
     @router.patch(path + "/{party_id}", status_code=204, name=f"edit {kind}")
     def change(party_id: UUID, body: change_of, caller: edit):
-        check_terms(caller, body, find_party(caller, party_id, kind))
+        party = find_party(caller, party_id, kind)
+        if party["erased_at"]:
+            raise HTTPException(404, "This record was erased")
+        if body.active and party["erase_on"]:
+            raise HTTPException(409, "This record waits to be erased. Choose \"Keep\" under Privacy, People's requests.")
+        check_terms(caller, body, party)
         try:
             update(caller, "parties", party_id, body)
         except ForeignKeyViolation:

@@ -80,7 +80,7 @@ def webhook(server, link, secret=SECRET, event="payment_link.paid"):
 
 def sign_up(server, **more):
     body = {"shop": "New Shop", "code": f"new-{uuid4().hex[:10]}", "name": "Neha", "phone": "98110 22222",
-            "username": "neha", "password": PASSWORD, **more}
+            "username": "neha", "password": PASSWORD, "agreed": True, **more}
     return body, TestClient(server).post("/api/sign-up", json=body)
 
 
@@ -180,7 +180,9 @@ def test_after_the_days_of_grace_a_shop_can_look_but_not_change(shop, panel, pla
     put_on(panel, shop, plans[1], day(-8))
     me = shop.owner.get("/api/me").json()
     assert me["subscription"]["state"] == "ended"
-    assert [p for p in me["permissions"] if p.endswith(".edit")] == ["staff.signins.edit", "subscription.plan.edit"]
+    assert [p for p in me["permissions"] if p.endswith(".edit")] == [
+        "privacy.breaches.edit", "privacy.notice.edit", "privacy.requests.edit", "staff.signins.edit",
+        "subscription.plan.edit"]
     assert shop.owner.patch("/api/business", json={"name": "X"}).status_code == 402
     assert shop.owner.get("/api/items").json()[0]["id"] == soap["id"]
     assert shop.owner.post("/api/help", json={

@@ -19,7 +19,7 @@ SeeProblems = Annotated[Member, needs("support.problems.view")]
 @router.get("/api/questions")
 def questions(member: SeeQuestions, state: Literal["open", "all"] = "open", shop: UUID | None = None):
     return member.db.execute(
-        "SELECT t.id, t.number, t.subject, t.state, t.created_at, t.changed_at, u.name AS by, b.name AS shop, "
+        "SELECT t.id, t.number, t.subject, t.state, t.privacy, t.created_at + interval '90 days' AS answer_by, t.created_at, t.changed_at, u.name AS by, b.name AS shop, "
         "  b.id AS shop_id FROM tickets t JOIN users u ON u.id = t.user_id JOIN businesses b ON b.id = t.business_id "
         "WHERE (%(state)s = 'all' OR t.state = 'open') AND (%(shop)s::uuid IS NULL OR b.id = %(shop)s) "
         "ORDER BY t.state = 'open' DESC, CASE WHEN t.state = 'open' THEN t.changed_at END, t.changed_at DESC LIMIT 300",
@@ -28,7 +28,7 @@ def questions(member: SeeQuestions, state: Literal["open", "all"] = "open", shop
 
 def find(member: Member, ticket: UUID) -> dict:
     row = member.db.execute(
-        "SELECT t.id, t.number, t.subject, t.state, t.business_id AS shop_id, b.name AS shop, u.name AS by, "
+        "SELECT t.id, t.number, t.subject, t.state, t.privacy, t.created_at + interval '90 days' AS answer_by, t.business_id AS shop_id, b.name AS shop, u.name AS by, "
         "  s.contact_phone FROM tickets t JOIN businesses b ON b.id = t.business_id JOIN users u ON u.id = t.user_id "
         "JOIN subscriptions s ON s.business_id = b.id WHERE t.id = %s", (ticket,)).fetchone()
     if not row:
