@@ -81,8 +81,8 @@ def take_back_points(caller: Caller, original: dict, document_id: UUID) -> None:
             {"id": original["id"]},
         ).fetchone()
         gone = caller.db.execute(
-            "SELECT coalesce(sum(total), 0)::bigint AS n FROM documents "
-            "WHERE original_id = %s AND kind IN ('sale_return', 'sale_credit')", (original["id"],),
+            "SELECT greatest(sum(CASE kind WHEN 'sale_debit' THEN -total ELSE total END), 0)::bigint AS n FROM documents "
+            "WHERE original_id = %s", (original["id"],),
         ).fetchone()["n"]
     keep = max(0, original["total"] - gone) * row["earned"] // original["total"]
     if row["left"] > keep:

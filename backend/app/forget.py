@@ -27,6 +27,7 @@ LAST_SEEN = """greatest(p.created_at,
     (SELECT max(at) FROM documents x WHERE x.party_id = p.id),
     (SELECT max(at) FROM sale_orders x WHERE x.party_id = p.id),
     (SELECT max(at) FROM point_entries x WHERE x.party_id = p.id),
+    (SELECT max(at) FROM crate_moves x WHERE x.party_id = p.id),
     (SELECT max(at) FROM field_visits x WHERE x.party_id = p.id),
     (SELECT max(at) FROM field_collections x WHERE x.party_id = p.id))"""
 
@@ -38,7 +39,8 @@ STEPS: list[tuple[str, list[str]]] = [
         WHERE p.erased_at IS NULL
           AND (p.erase_on <= current_date OR (p.kind = 'customer' AND p.gstin IS NULL AND p.erase_on IS NULL
                AND {LAST_SEEN} < now() - make_interval(years => b.keep_customers)))
-          AND coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0) = 0""",
+          AND coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0) = 0
+          AND coalesce((SELECT sum(deposit) FROM crate_moves m WHERE m.party_id = p.id), 0) = 0""",
         """UPDATE change_log c SET
              before = c.before - '{name,phone,gstin,address,city,pincode,drug_licence,birthday}'::text[],
              after = c.after - '{name,phone,gstin,address,city,pincode,drug_licence,birthday}'::text[]

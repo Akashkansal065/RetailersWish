@@ -9,8 +9,10 @@ from fastapi import APIRouter, HTTPException
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import BaseModel, Field
 
-from app.core import Caller, lock, needs
+from app.core import Caller, lock, needs, one_store, update
 from app.fields import MAX_AMOUNT, Name, Note
+from app.money import Method, record
+from app.parties import add_entry, find_party
 from app.salespeople import commissions
 
 router = APIRouter()
@@ -89,7 +91,11 @@ def set_target(body: Target, caller: Annotated[Caller, needs("staff.salespeople.
 # ---- Crates ----
 
 
-class CrateKind(BaseModel):
+class KindEdit(BaseModel):
+    deposit: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0  # usual, for one
+
+
+class CrateKind(KindEdit):
     id: UUID
     name: Name
 
@@ -99,6 +105,9 @@ class CrateMove(BaseModel):
     party_id: UUID
     kind_id: UUID
     count: Annotated[int, Field(ge=-100_000, le=100_000)]  # positive went to the customer
+    deposit: Annotated[int, Field(ge=-MAX_AMOUNT, le=MAX_AMOUNT)] = 0  # positive was taken
+    # "dues" adds it to what the customer owes, or takes it off. "kept" is for crates that never come back.
+    method: Method | Literal["", "dues", "kept"] = ""
     note: Note = ""
 
 
@@ -108,18 +117,19 @@ EditCrates = Annotated[Caller, needs("field.crates.edit")]
 
 @router.get("/api/crates")
 def crates(caller: SeeCrates):
-    """Who still has how many, and the last movements."""
+    """Who still has how many and what deposit the shop holds, and the last movements."""
     return {
-        "kinds": caller.db.execute("SELECT id, name FROM crate_kinds WHERE active ORDER BY name").fetchall(),
+        "kinds": caller.db.execute("SELECT id, name, deposit FROM crate_kinds WHERE active ORDER BY name").fetchall(),
         "held": caller.db.execute(
             "SELECT p.id AS party_id, p.name AS customer, p.phone, k.id AS kind_id, k.name AS kind, sum(m.count)::int AS count, "
-            "  max(m.at) FILTER (WHERE m.count < 0) AS last_back FROM crate_moves m JOIN parties p ON p.id = m.party_id "
-            "JOIN crate_kinds k ON k.id = m.kind_id GROUP BY p.id, k.id HAVING sum(m.count) <> 0 ORDER BY 6 DESC"
+            "  sum(m.deposit)::bigint AS deposit, max(m.at) FILTER (WHERE m.count < 0) AS last_back "
+            "FROM crate_moves m JOIN parties p ON p.id = m.party_id JOIN crate_kinds k ON k.id = m.kind_id "
+            "GROUP BY p.id, k.id HAVING sum(m.count) <> 0 OR sum(m.deposit) <> 0 ORDER BY 6 DESC, 2"
         ).fetchall(),
         "moves": caller.db.execute(
-            "SELECT m.id, m.at, p.name AS customer, k.name AS kind, m.count, m.note, u.name AS by FROM crate_moves m "
-            "JOIN parties p ON p.id = m.party_id JOIN crate_kinds k ON k.id = m.kind_id JOIN users u ON u.id = m.user_id "
-            "ORDER BY m.at DESC LIMIT 200"
+            "SELECT m.id, m.at, p.name AS customer, k.name AS kind, m.count, m.deposit, m.method, m.note, u.name AS by "
+            "FROM crate_moves m JOIN parties p ON p.id = m.party_id JOIN crate_kinds k ON k.id = m.kind_id "
+            "JOIN users u ON u.id = m.user_id ORDER BY m.at DESC LIMIT 200"
         ).fetchall(),
     }
 
@@ -128,21 +138,48 @@ def crates(caller: SeeCrates):
 def add_kind(body: CrateKind, caller: EditCrates):
     try:
         caller.db.execute(
-            "INSERT INTO crate_kinds (id, business_id, name) VALUES (%s, %s, %s) ON CONFLICT (id) DO NOTHING",
-            (body.id, caller.business_id, body.name))
+            "INSERT INTO crate_kinds (id, business_id, name, deposit) VALUES (%s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+            (body.id, caller.business_id, body.name, body.deposit))
     except UniqueViolation:
         raise HTTPException(409, "There is already a kind with this name") from None
 
 
+@router.patch("/api/crates/kinds/{kind_id}", status_code=204)
+def edit_kind(kind_id: UUID, body: KindEdit, caller: EditCrates):
+    update(caller, "crate_kinds", kind_id, body)
+
+
 @router.post("/api/crates", status_code=204)
 def move(body: CrateMove, caller: EditCrates):
-    if not body.count:
+    """Crates that went out or came back, and the deposit that was taken or given back for them."""
+    if not body.count and not body.deposit:
         raise HTTPException(422, "Enter how many")
-    lock(caller, body.id)
+    if bool(body.deposit) != bool(body.method):
+        raise HTTPException(422, "Choose how the deposit was paid")
+    if body.method == "kept" and body.deposit > 0:
+        raise HTTPException(422, "Only a deposit that was taken before can be kept")
+    lock(caller, f"crates:{body.party_id}")
+    values = body.model_dump()
+    old = caller.db.execute(
+        f"SELECT {', '.join(values)} FROM crate_moves WHERE id = %s", (body.id,)).fetchone()
+    if old:
+        if old != values:
+            raise HTTPException(409, "Something different was already saved with this ID")
+        return
+    find_party(caller, body.party_id, "customer")
+    held = caller.db.execute(
+        "SELECT coalesce(sum(deposit), 0)::bigint AS n FROM crate_moves WHERE party_id = %s AND kind_id = %s",
+        (body.party_id, body.kind_id)).fetchone()["n"]
+    if body.deposit < 0 and held + body.deposit < 0:
+        raise HTTPException(409, f"The shop holds only ₹{max(held, 0) / 100:,.2f} of this customer for these")
+    values |= {"business_id": caller.business_id, "user_id": caller.user_id}
     try:
         caller.db.execute(
-            "INSERT INTO crate_moves (id, business_id, party_id, kind_id, count, note, user_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
-            (body.id, caller.business_id, body.party_id, body.kind_id, body.count, body.note, caller.user_id))
-    except ForeignKeyViolation:
-        raise HTTPException(404, "No such customer or kind") from None
+            f"INSERT INTO crate_moves ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
+            list(values.values()))
+    except (ForeignKeyViolation, UniqueViolation):
+        raise HTTPException(404, "No such kind") from None
+    if body.method == "dues":
+        add_entry(caller, body.party_id, body.deposit, "deposit", id=body.id, note=body.note)
+    elif body.deposit and body.method != "kept":
+        record(caller, one_store(caller), body.method, body.deposit, "crate_deposit", id=body.id, note="Crate deposit")

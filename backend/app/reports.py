@@ -39,7 +39,7 @@ def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
     ).fetchone()
     one["received"] = caller.db.execute(
         "SELECT method, sum(amount)::bigint AS amount FROM money_entries "
-        "WHERE at >= %s AND kind IN ('sale', 'refund', 'customer_payment', 'voucher') "
+        "WHERE at >= %s AND kind IN ('sale', 'refund', 'customer_payment', 'voucher', 'crate_deposit') "
         "GROUP BY method ORDER BY method", (start,),
     ).fetchall()
     if caller.can("stock.levels.view"):

@@ -1,8 +1,8 @@
 // Claims to suppliers, sales targets, and crates that customers still have.
 import { useState } from 'react';
-import { post, type Customer } from '../api';
-import { day, isoDay, percent, rupees, whatsapp } from '../format';
-import { Amount, Dialog, Field, Finder, Form, Loading, Page, Pick, Table, Tag, Text, Tile, useLoad, useMe } from '../ui';
+import { patch, post, type Customer } from '../api';
+import { day, isoDay, METHODS, percent, rupees, whatsapp } from '../format';
+import { Amount, Dialog, Field, Finder, Form, Loading, MONEY, Page, Pick, Table, Tag, Text, Tile, useLoad, useMe } from '../ui';
 import { DocumentDialog } from './Bills';
 
 interface Claim { id: string; number: string; at: string; supplier: string; total: number; note: string; purchase: string; purchase_id: string; supplier_ref: string; state: 'waiting' | 'accepted' | 'refused'; answer: string | null; expiry: boolean }
@@ -72,56 +72,90 @@ export function TargetsPage() {
 // ---- Crates ----
 
 interface Crates {
-  kinds: { id: string; name: string }[]; held: { party_id: string; customer: string; phone: string; kind_id: string; kind: string; count: number; last_back: string | null }[];
-  moves: { id: string; at: string; customer: string; kind: string; count: number; note: string; by: string }[];
+  kinds: { id: string; name: string; deposit: number }[]; held: { party_id: string; customer: string; phone: string; kind_id: string; kind: string; count: number; deposit: number; last_back: string | null }[];
+  moves: { id: string; at: string; customer: string; kind: string; count: number; deposit: number; method: string; note: string; by: string }[];
 }
+type CrateKind = Crates['kinds'][number];
+const PAID: Record<string, string> = { ...METHODS, dues: 'Customer dues', kept: 'Kept by the shop' };
 
 export function CratesPage() {
   const { me, can } = useMe();
   const { data, error, reload } = useLoad<Crates>('crates');
-  const [open, setOpen] = useState<'move' | 'kind'>();
-  const [name, setName] = useState('');
+  const [open, setOpen] = useState<'move' | 'new' | CrateKind>();
   const edit = can('field.crates.edit');
-  const done = () => { setOpen(undefined); setName(''); reload(); };
+  const done = () => { setOpen(undefined); reload(); };
   return (
-    <Page title="Crates and bottles" actions={edit && <><button onClick={() => setOpen('kind')}>Add a kind</button>
+    <Page title="Crates and bottles" actions={edit && <><button onClick={() => setOpen('new')}>Add a kind</button>
       {can('customers.list.view') && <button className="primary" disabled={!data?.kinds.length} onClick={() => setOpen('move')}>Given or taken back</button>}</>}>
-      <p className="quiet">Things that go out with the goods and have to come back. They are only counted: a deposit in money is not kept here.</p>
+      <p className="quiet">Things that go out with the goods and have to come back. A deposit that you take for them is money you owe the customer until they come back.</p>
       {!data ? <Loading error={error} /> : <>
+        {data.held.some((row) => row.deposit) && <div className="tiles"><Tile label="Deposits you hold">{rupees(data.held.reduce((all, row) => all + row.deposit, 0))}</Tile></div>}
         <h2>With customers</h2>
         <Table rows={data.held} rowKey={(row) => row.party_id + row.kind_id} name="Crates with customers" empty={data.kinds.length ? 'Everything came back.' : 'First add a kind, such as “Blue crate”.'} columns={[
-          { title: 'Customer', get: (row) => row.customer, show: (row) => <>{row.customer}<small>{row.phone}</small></> }, { title: 'Kind', get: (row) => row.kind }, { title: 'Has', get: (row) => row.count, kind: 'count' },
+          { title: 'Customer', get: (row) => row.customer, show: (row) => <>{row.customer}<small>{row.phone}</small></> }, { title: 'Kind', get: (row) => row.kind }, { title: 'Has', get: (row) => row.count, kind: 'count' }, { title: 'Deposit', get: (row) => row.deposit || null, kind: 'money' },
           { title: 'Last brought back', get: (row) => row.last_back, kind: 'day' },
           { title: ' ', get: () => '', show: (row) => row.phone && row.count > 0 && <button className="plain link" onClick={() => whatsapp(row.phone, `Dear ${row.customer}, you still have ${row.count} × ${row.kind} of ${me.business}. Please give them back with the next delivery. Thank you.`)}>Remind</button> },
         ]} />
+        {data.kinds.length > 0 && <><h2>Kinds</h2>
+          <Table rows={data.kinds} rowKey={(row) => row.id} onRow={edit ? setOpen : undefined} columns={[
+            { title: 'Name', get: (row) => row.name }, { title: 'Usual deposit for one', get: (row) => row.deposit || null, kind: 'money' }]} /></>}
         <h2>Last movements</h2>
         <Table rows={data.moves} rowKey={(row) => row.id} columns={[
           { title: 'Date', get: (row) => row.at, kind: 'time' }, { title: 'Customer', get: (row) => row.customer }, { title: 'Kind', get: (row) => row.kind },
-          { title: 'Given', get: (row) => (row.count > 0 ? row.count : null), kind: 'count' }, { title: 'Taken back', get: (row) => (row.count < 0 ? -row.count : null), kind: 'count' }, { title: 'Note', get: (row) => row.note }, { title: 'By', get: (row) => row.by }]} />
+          { title: 'Given', get: (row) => (row.count > 0 ? row.count : null), kind: 'count' }, { title: 'Taken back', get: (row) => (row.count < 0 ? -row.count : null), kind: 'count' },
+          { title: 'Deposit', get: (row) => row.deposit || null, kind: 'money' }, { title: 'Deposit paid by', get: (row) => PAID[row.method] ?? '' }, { title: 'Note', get: (row) => row.note }, { title: 'By', get: (row) => row.by }]} />
       </>}
-      {open === 'kind' && <Dialog title="Add a kind" onClose={() => setOpen(undefined)}><Form onCancel={() => setOpen(undefined)} save={async () => { await post('crates/kinds', { id: crypto.randomUUID(), name }); done(); }}>
-        <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus placeholder="Blue crate, 20 litre can" /></Form></Dialog>}
-      {open === 'move' && data && <Dialog title="Given or taken back" onClose={() => setOpen(undefined)}><MoveForm kinds={data.kinds} onClose={() => setOpen(undefined)} onSaved={done} /></Dialog>}
+      {open && open !== 'move' && <KindDialog kind={open === 'new' ? undefined : open} onClose={() => setOpen(undefined)} onSaved={done} />}
+      {open === 'move' && data && <Dialog title="Given or taken back" onClose={() => setOpen(undefined)}><MoveForm kinds={data.kinds} held={data.held} onClose={() => setOpen(undefined)} onSaved={done} /></Dialog>}
     </Page>
   );
 }
 
-function MoveForm({ kinds, onClose, onSaved }: { kinds: Crates['kinds']; onClose: () => void; onSaved: () => void }) {
+function KindDialog({ kind, onClose, onSaved }: { kind?: CrateKind; onClose: () => void; onSaved: () => void }) {
+  const [id] = useState(() => crypto.randomUUID());
+  const [name, setName] = useState(kind?.name ?? '');
+  const [deposit, setDeposit] = useState<number | null>(kind?.deposit || null);
+  return (
+    <Dialog title={kind ? kind.name : 'Add a kind'} onClose={onClose}>
+      <Form onCancel={onClose} save={async () => {
+        await (kind ? patch(`crates/kinds/${kind.id}`, { deposit: deposit ?? 0 }) : post('crates/kinds', { id, name, deposit: deposit ?? 0 }));
+        onSaved();
+      }}>
+        {!kind && <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus placeholder="Blue crate, 20 litre can" />}
+        <Amount label="Usual deposit for one (optional)" value={deposit} onChange={setDeposit} />
+      </Form>
+    </Dialog>
+  );
+}
+
+function MoveForm({ kinds, held, onClose, onSaved }: { kinds: CrateKind[]; held: Crates['held']; onClose: () => void; onSaved: () => void }) {
   const customers = useLoad<Customer[]>('customers');
   const [id] = useState(() => crypto.randomUUID());
   const [who, setWho] = useState<Customer>();
   const [kind, setKind] = useState(kinds[0].id);
   const [way, setWay] = useState('back');
   const [count, setCount] = useState<number | null>(null);
+  const [typed, setTyped] = useState<number | null>();  // undefined until someone types
+  const [method, setMethod] = useState('cash');
   const [note, setNote] = useState('');
+  const given = way === 'given';
+  const holds = held.find((row) => row.party_id === who?.id && row.kind_id === kind)?.deposit ?? 0;
+  const usual = (count ?? 0) * kinds.find((one) => one.id === kind)!.deposit;
+  const deposit = typed === undefined ? (given ? usual : Math.min(usual, holds)) || null : typed;
   if (!customers.data) return <Loading error={customers.error} />;
   return (
-    <Form disabled={!who} onCancel={onClose} save={async () => { await post('crates', { id, party_id: who!.id, kind_id: kind, count: way === 'back' ? -count! : count, note }); onSaved(); }}>
+    <Form disabled={!who} onCancel={onClose} save={async () => { await post('crates', { id, party_id: who!.id, kind_id: kind, count: given ? count ?? 0 : -(count ?? 0), note,
+      deposit: (given ? 1 : -1) * (deposit ?? 0), method: !deposit ? '' : way === 'lost' ? 'kept' : method }); onSaved(); }}>
       <Field label="Customer">{who ? <span className="chosen">{who.name} <button type="button" className="plain" onClick={() => setWho(undefined)}>Change</button></span>
         : <Finder list={customers.data} autoFocus label="Customer" placeholder="Name or phone" onPick={setWho} />}</Field>
-      <div className="two"><Pick label="What happened" value={way} onChange={setWay} options={[['back', 'Taken back'], ['given', 'Given to the customer']]} />
+      <div className="two"><Pick label="What happened" value={way} onChange={setWay} options={[['back', 'Taken back'], ['given', 'Given to the customer'], ['lost', 'Lost or broken']]} />
         <Pick label="Kind" value={kind} onChange={setKind} options={kinds.map((one): [string, string] => [one.id, one.name])} /></div>
-      <Amount label="How many" places={0} value={count} onChange={setCount} required /><Text label="Note" value={note} onChange={setNote} maxLength={300} />
+      <Amount label="How many" places={0} value={count} onChange={setCount} required={!deposit} />
+      <div className="two"><Amount label={given ? 'Deposit taken' : way === 'lost' ? 'Deposit that the shop keeps' : 'Deposit given back'} value={deposit} onChange={setTyped}
+        hint={who && !given ? `You hold ${rupees(holds)}` : undefined} />
+        {way !== 'lost' && <Pick label="Deposit paid by" value={method} onChange={setMethod} options={[...MONEY, ['dues', given ? 'Add to what the customer owes' : 'Take off what the customer owes']]} />}</div>
+      {way === 'lost' && deposit ? <p className="quiet">The deposit becomes other income. Ask your accountant whether GST is due on it.</p> : null}
+      <Text label="Note" value={note} onChange={setNote} maxLength={300} />
     </Form>
   );
 }

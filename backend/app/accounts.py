@@ -74,6 +74,7 @@ BUILT_IN = {
     "ptax_due": ("Professional tax to deposit", "payable", True),
     "tds_due": ("Income tax (TDS) to deposit", "payable", True),
     "vouchers": ("Store credit and gift vouchers", "payable", False),
+    "crate_deposits": ("Deposits for crates and bottles", "payable", False),
     "clearing": ("Bills that do not add up", "payable", False),
     "out_cgst": ("CGST on sales", "tax", True),
     "out_sgst": ("SGST on sales", "tax", True),

@@ -332,7 +332,7 @@ export interface Change { id: number; at: string; by: string; action: string; ta
 const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
 const HIDDEN = new Set(['google_sub', 'email_verified_at', 'phone_verified_at', 'invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name', 'addons']);
-const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut']);
+const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut', 'deposit', 'interest']);
 
 export function details({ before, after }: Change): string {
   const show = (key: string, value: unknown) => {

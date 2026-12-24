@@ -132,7 +132,7 @@ function MonthlyForm({ onSaved }: { onSaved: () => void }) {
 
 const KINDS: Record<string, string> = {
   sale: 'Bills', refund: 'Refunds to customers', customer_payment: 'Received from customers', supplier_payment: 'Paid to suppliers',
-  purchase: 'Paid with purchases', expense: 'Expenses', voucher: 'Gift vouchers sold', journal: 'Moved, or a journal entry', reversal: 'Cancelled entries', salary: 'Salaries', staff_advance: 'Advances to staff',
+  purchase: 'Paid with purchases', expense: 'Expenses', voucher: 'Gift vouchers sold', journal: 'Moved, or a journal entry', reversal: 'Cancelled entries', salary: 'Salaries', staff_advance: 'Advances to staff', crate_deposit: 'Deposits for crates',
 };
 
 interface ClosingData {
@@ -212,7 +212,7 @@ interface Book {
   entries: { id: string; at: string; kind: string; method: string; amount: number; category: string; note: string; by: string; number: string | null; party: string; store: string }[];
 }
 const ONE: Record<string, string> = {
-  sale: 'Bill', refund: 'Refund', customer_payment: 'Customer payment', supplier_payment: 'Supplier payment', purchase: 'Purchase', expense: 'Expense', voucher: 'Gift voucher', journal: 'Journal entry', reversal: 'Cancelled', salary: 'Salary', staff_advance: 'Staff advance',
+  sale: 'Bill', refund: 'Refund', customer_payment: 'Customer payment', supplier_payment: 'Supplier payment', purchase: 'Purchase', expense: 'Expense', voucher: 'Gift voucher', journal: 'Journal entry', reversal: 'Cancelled', salary: 'Salary', staff_advance: 'Staff advance', crate_deposit: 'Crate deposit',
 };
 
 export function DaybookPage() {

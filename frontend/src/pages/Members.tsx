@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { patch, post, type Customer, type Item } from '../api';
-import { day, isoDay, METHODS, rupees, whatsapp } from '../format';
+import { day, isoDay, METHODS, percent, rupees, whatsapp } from '../format';
 import {
   Amount, Confirm, Dialog, Field, Finder, Form, Loading, MethodPick, Page, Pick, Table, Tag, Text, Tile, useLoad, useMe,
 } from '../ui';
@@ -93,7 +93,7 @@ export function TouchPage() {
 // ---- Dues in instalments ----
 
 interface Plan {
-  id: string; number: string; at: string; note: string; party_id: string; name: string; phone: string; total: number; paid: number; overdue: number;
+  id: string; number: string; at: string; note: string; party_id: string; name: string; phone: string; total: number; paid: number; overdue: number; rate_bp: number; interest: number; not_begun: number;
   next_due: string | null; instalments: { due: string; amount: number }[];
 }
 
@@ -105,12 +105,12 @@ export function InstalmentsPage() {
   const total = (get: (row: Plan) => number) => (data ?? []).reduce((all, row) => all + get(row), 0);
   return (
     <Page title="Instalments" actions={can('customers.instalments.edit') && can('customers.list.view') && <button className="primary" onClick={() => setOpen('new')}>Make a plan</button>}>
-      <p className="quiet">For dues that a customer pays month by month. Make the bill on credit first, then the plan. No interest is added.</p>
+      <p className="quiet">For dues that a customer pays month by month. Make the bill on credit first, then the plan. You can add interest.</p>
       {!data ? <Loading error={error} /> : <>
         {data.length > 0 && <div className="tiles"><Tile label="Still to come">{rupees(total((row) => row.total - row.paid))}</Tile><Tile label="Overdue">{rupees(total((row) => row.overdue))}</Tile></div>}
         <Table rows={data} rowKey={(row) => row.id} onRow={setOpen} name="Instalments" empty="No plans are running." columns={[
           { title: 'Customer', get: (row) => row.name, show: (row) => <>{row.name}<small>{row.phone}</small></> }, { title: 'Plan', get: (row) => row.number },
-          { title: 'Total', get: (row) => row.total, kind: 'money' }, { title: 'Paid', get: (row) => row.paid, kind: 'money' },
+          { title: 'Total', get: (row) => row.total, kind: 'money' }, { title: 'Interest in it', get: (row) => row.interest || null, kind: 'money' }, { title: 'Paid', get: (row) => row.paid, kind: 'money' },
           { title: 'Next due', get: (row) => row.next_due, kind: 'day' },
           { title: 'Overdue', get: (row) => row.overdue || null, kind: 'money', show: (row) => row.overdue > 0 && <Tag tone="warn">{rupees(row.overdue)}</Tag> },
         ]} /></>}
@@ -127,17 +127,27 @@ function PlanForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => vo
   const [total, setTotal] = useState<number | null>(null);
   const [count, setCount] = useState<number | null>(3);
   const [first, setFirst] = useState(isoDay(30));
+  const [rate, setRate] = useState<number | null>(null);
+  const [chosen, setBill] = useState('');
+  const bills = useLoad<{ id: string; number: string; at: string; total: number }[]>(who && rate ? `instalments/bills/${who.id}` : null);
+  const bill = chosen || bills.data?.[0]?.id || '';
+  const interest = Math.round((total ?? 0) * (rate ?? 0) * (count ?? 0) / 12_000_000) * 100;
+  const all = (total ?? 0) + interest;
   const [note, setNote] = useState('');
   if (!data) return <Loading error={error} />;
   return (
-    <Form label="Make the plan" disabled={!who} onCancel={onClose} save={async () => { await post('instalments', { id, party_id: who!.id, total, count, first_due: first, note }); onSaved(); }}>
-      <Field label="Customer">{who ? <span className="chosen">{who.name}, owes {rupees(who.balance)} <button type="button" className="plain" onClick={() => setWho(undefined)}>Change</button></span>
+    <Form label="Make the plan" disabled={!who} onCancel={onClose} save={async () => { await post('instalments', { id, party_id: who!.id, total, count, first_due: first, note, rate_bp: rate ?? 0, bill_id: rate ? bill || null : null }); onSaved(); }}>
+      <Field label="Customer">{who ? <span className="chosen">{who.name}, owes {rupees(who.balance)} <button type="button" className="plain" onClick={() => { setWho(undefined); setBill(''); }}>Change</button></span>
         : <Finder list={data.filter((one) => one.balance > 0)} autoFocus label="Customer" placeholder="Name or phone of a customer with dues" onPick={(one) => { setWho(one); setTotal(one.balance); }} />}</Field>
       <div className="two"><Amount label="Amount to pay in instalments" value={total} onChange={setTotal} required />
         <Amount label="How many months" places={0} value={count} onChange={setCount} required /></div>
-      <Field label="First instalment"><input type="date" required min={isoDay()} value={first} onChange={(event) => setFirst(event.target.value)} /></Field>
+      <div className="two"><Field label="First instalment"><input type="date" required min={isoDay()} value={first} onChange={(event) => setFirst(event.target.value)} /></Field>
+        <Amount label="Interest for a year, in % (optional)" value={rate} onChange={setRate} /></div>
+      {who && rate ? !bills.data ? <Loading error={bills.error} /> : !bills.data.length ? <p className="warning">Interest goes onto a bill, and this customer has no bill with dues.</p>
+        : <Pick label="Bill that gets the interest" value={bill} onChange={setBill} options={bills.data.map((one): [string, string] => [one.id, `${one.number}, ${day(one.at)}, ${rupees(one.total)}`])} /> : null}
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
-      {total && count ? <p className="quiet">About {rupees(Math.floor(total / count / 100) * 100)} a month. The first one takes what is left over.</p> : null}
+      {total && count ? <p className="quiet">About {rupees(Math.floor(all / count / 100) * 100)} a month. The first one takes what is left over.</p> : null}
+      {interest > 0 && <p className="quiet">Interest: {rupees(interest)}. The customer pays {rupees(all)} in all. The interest is worked out on the whole amount for all the months. It goes onto the bill as a debit note, with the GST of the goods inside it.</p>}
     </Form>
   );
 }
@@ -154,6 +164,7 @@ function PlanDialog({ plan, onClose, onSaved }: { plan: Plan; onClose: () => voi
   return (
     <Dialog title={`${plan.name}, plan ${plan.number}`} onClose={onClose}>
       {plan.note && <p>{plan.note}</p>}
+      {plan.interest > 0 && <p className="quiet">Interest in it: {rupees(plan.interest)}, at {percent(plan.rate_bp)} a year.</p>}
       <Table rows={rows} rowKey={(row) => row.due} columns={[
         { title: 'Due', get: (row) => row.due, kind: 'day' }, { title: 'Amount', get: (row) => row.amount, kind: 'money' },
         { title: 'State', get: (row) => (row.paid === row.amount ? 'Paid' : row.due < isoDay() ? 'Overdue' : row.paid ? `${rupees(row.paid)} paid` : ''),
@@ -167,7 +178,9 @@ function PlanDialog({ plan, onClose, onSaved }: { plan: Plan; onClose: () => voi
         {plan.phone && next && <button onClick={() => whatsapp(plan.phone, `Dear ${plan.name}, ${rupees(plan.overdue || next.amount - next.paid)} ${plan.overdue ? 'is overdue' : `is due on ${day(next.due)}`} at ${me.business}. Thank you.`)}>Remind on WhatsApp</button>}
         {can('customers.instalments.edit') && <button onClick={() => setEnding(true)}>End the plan</button>}
       </div>
-      {ending && <Confirm title="End this plan?" label="End the plan" onClose={() => setEnding(false)} text="The customer still owes the rest, but without the agreed dates. What was paid stays paid."
+      {ending && <Confirm title="End this plan?" label="End the plan" onClose={() => setEnding(false)}
+        text={plan.not_begun ? `The customer still owes the rest, but without the agreed dates. What was paid stays paid. Interest of ${rupees(plan.not_begun)} for the months that have not begun comes off with a credit note.`
+          : 'The customer still owes the rest, but without the agreed dates. What was paid stays paid.'}
         action={async () => { await post(`instalments/${plan.id}/end`); onSaved(); }} />}
     </Dialog>
   );

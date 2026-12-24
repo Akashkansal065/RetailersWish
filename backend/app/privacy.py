@@ -291,6 +291,11 @@ SECTIONS = [
      ("SELECT i.number AS \"Number\", s.due AS \"Due\", round(s.amount / 100.0, 2)::text AS \"Amount (₹)\" "
      "FROM instalment_plans i JOIN instalments s ON s.plan_id = i.id "
      f"WHERE i.party_id IN ({FOUND}) ORDER BY i.at DESC, s.due"), "To know when dues have to be paid"),
+    ("Crates and deposits", "field.crates.view",
+     ("SELECT (m.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", k.name AS \"Kind\", m.count AS \"Given (less than 0: brought back)\", "
+     "  round(m.deposit / 100.0, 2)::text AS \"Deposit (₹)\", m.note AS \"Note\" FROM crate_moves m "
+     f"JOIN crate_kinds k ON k.id = m.kind_id WHERE m.party_id IN ({FOUND}) ORDER BY m.at DESC LIMIT 1000"),
+     "To get the crates back and to give back the deposit"),
     ("Repairs and alterations", "services.workshop.view",
      ("SELECT w.number AS \"Number\", (w.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", w.party_name AS \"Name\", "
      "  w.phone AS \"Phone\", w.thing AS \"What\", w.wanted AS \"Work\", w.measures::text AS \"Measurements\" FROM work_orders w "
@@ -370,13 +375,14 @@ def erase(party_id: UUID, caller: EditRequests):
         party = caller.db.execute(
             "SELECT p.kind, p.phone, p.erased_at, "
             "  coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0)::bigint AS balance, "
+            "  coalesce((SELECT sum(deposit) FROM crate_moves m WHERE m.party_id = p.id), 0)::bigint AS deposit, "
             "  greatest(p.created_at, (SELECT max(at) FROM party_entries e WHERE e.party_id = p.id), "
             "    (SELECT max(at) FROM documents d WHERE d.party_id = p.id), "
             "    (SELECT max(at) FROM sale_orders o WHERE o.party_id = p.id)) AS last "
             "FROM parties p WHERE p.id = %s", (party_id,)).fetchone()
         if not party or party["erased_at"]:
             raise HTTPException(404, "Not found")
-        if party["balance"]:
+        if party["balance"] or party["deposit"]:
             raise HTTPException(409, "There is still money to settle with this person. Settle it first.")
         day = max(today(), party["last"].astimezone(IST).date() + timedelta(days=366))
         caller.db.execute("UPDATE parties SET active = false, erase_on = %s WHERE id = %s", (day, party_id))

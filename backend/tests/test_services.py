@@ -103,3 +103,41 @@ def test_crates(shop):
         shop.ok("POST", "/api/crates", json=body)
     found = shop.ok("GET", "/api/crates")
     assert [(h["customer"], h["count"]) for h in found["held"]] == [("Meena", 6)] and len(found["moves"]) == 2
+
+
+def test_crate_deposits(shop):
+    crate, meena = str(uuid4()), shop.party("customer", "Meena")
+    shop.ok("POST", "/api/crates/kinds", json={"id": crate, "name": "Blue crate"})
+    shop.ok("PATCH", f"/api/crates/kinds/{crate}", json={"deposit": 10000})
+
+    def move(count, deposit, method, wanted=204, **more):
+        body = {"id": str(uuid4()), "party_id": meena, "kind_id": crate, "count": count, "deposit": deposit, "method": method}
+        for _ in range(2):  # Sending the same again changes nothing.
+            reply = shop.owner.post("/api/crates", json=body | more)
+            assert reply.status_code == wanted, reply.text
+
+    def books():
+        found = {one["code"]: one["balance"] for one in shop.ok("GET", "/api/accounts")["accounts"] if one["balance"]}
+        assert sum(found.values()) == 0
+        return found
+
+    move(10, 100000, "cash")
+    move(5, 50000, "dues")
+    assert books() == {"cash": 100000, "customers": 50000, "crate_deposits": -150000}
+    assert shop.balance("customer", meena) == 50000
+    move(-4, -40000, "upi")
+    move(-5, -50000, "dues")
+    move(-1, -10000, "kept")
+    assert books() == {"cash": 100000, "upi": -40000, "crate_deposits": -50000, "other_income": -10000}
+    found = shop.ok("GET", "/api/crates")
+    assert [(h["count"], h["deposit"]) for h in found["held"]] == [(5, 50000)] and found["kinds"][0]["deposit"] == 10000
+    move(-5, -50100, "cash", 409)
+    move(0, 0, "", 422)
+    move(1, 100, "", 422)
+    move(1, 100, "kept", 422)
+    move(1, 0, "", 404, kind_id=str(uuid4()))
+    day = shop.ok("GET", f"/api/daybook?start={today()}&end={today()}")["entries"]
+    assert {(e["kind"], e["party"]) for e in day} == {("crate_deposit", "Meena")}
+    assert shop.owner.post(f"/api/privacy-erase/{meena}").status_code == 409  # The shop still has her money.
+    move(-5, -50000, "cash")
+    assert shop.ok("GET", "/api/crates")["held"] == [] and shop.owner.post(f"/api/privacy-erase/{meena}").is_success

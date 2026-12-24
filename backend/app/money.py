@@ -307,7 +307,8 @@ def daybook(start: date, end: date, caller: Annotated[Caller, needs("money.daybo
             "JOIN stores s ON s.id = m.store_id "
             "LEFT JOIN documents d ON d.id = m.document_id "
             "LEFT JOIN party_entries e ON e.id = m.party_entry_id "
-            "LEFT JOIN parties p ON p.id = e.party_id "
+            "LEFT JOIN crate_moves c ON c.id = m.id "
+            "LEFT JOIN parties p ON p.id = coalesce(e.party_id, c.party_id) "
             "LEFT JOIN staff_entries f ON f.id = coalesce(m.reverses, m.id) AND f.account = ANY (%s) "
             "LEFT JOIN employees w ON w.id = f.employee_id "
             "WHERE m.at >= %s AND m.at < %s ORDER BY m.at DESC, m.seq DESC LIMIT 2000", (staff, *period),

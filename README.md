@@ -8,8 +8,8 @@ an online page where customers order. It makes files for GSTR-1, e-invoices, e-w
 bills and Tally, and compares supplier bills with GSTR-2B from the GST portal. It also keeps staff attendance and advances, and makes
 salaries and payslips. Every tab has its own permissions, set for each role.
 
-Expenses can carry GST and reverse charge, and can repeat every month. There are member levels, instalments,
-repairs and alterations, daily deliveries such as milk, labels from a weighing scale, scanning with
+Expenses can carry GST and reverse charge, and can repeat every month. There are member levels, instalments with
+interest, repairs and alterations, daily deliveries such as milk, labels from a weighing scale, scanning with
 a phone's camera, and repacking of bulk goods. The owner sees sales charts, slow stock and what each supplier charges.
 
 With accounts of its own a shop can let customers pay through Razorpay, send bills and reminders on
@@ -18,7 +18,7 @@ bills and answer questions about the shop. It is off until the owner turns it on
 
 Medical stores get prescriptions, loose tablets, the Schedule H1 register and refill
 reminders. Distributors get beats, field orders on a phone, free goods, price lists,
-collections, loading sheets, visit places, sales targets and crates that come back.
+collections, loading sheets, visit places, sales targets, and crates that come back with their deposits.
 
 People sign in with a shop code and username, or with their email address or phone, by
 password, by a code sent by email or SMS, or with Google.
@@ -34,14 +34,12 @@ questions, errors and encrypted keys, with roles for a support team.
 
 It is ready to try in one pilot shop. It has not yet been used in a real shop,
 so check printed bills, the accounts and the government files with an accountant
-first. The menu and the everyday screens are also in Hindi. The look follows `DESIGN.md`.
+first. The screens are also in Hindi, which someone who speaks it should read first. The look follows `DESIGN.md`.
 
 - `deploy`: how to put it on a live server, with HTTPS and nightly backups.
 - `backend`: the server (Python, FastAPI, PostgreSQL).
 - `frontend`: the screens (TypeScript, React).
 - `shared`: tax, offer and price examples that the server and the screens must both get right.
-- `trials/offline-billing`: the first rough trial, kept for reference. It has no
-  logins, and the live server does not include it.
 
 ## Try it on your own computer
 

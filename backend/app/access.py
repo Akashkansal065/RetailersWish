@@ -13,6 +13,7 @@ PERSONAL = {
     "/api/customers/{party_id}/points": "A customer's points",
     "/api/customers/{party_id}/consent": "A customer's consent",
     "/api/instalments": "Dues in instalments",
+    "/api/instalments/bills/{party_id}": "A customer's bills with dues",
     "/api/workshop": "Repairs and alterations",
     "/api/workshop/{order_id}": "A repair or alteration",
     "/api/rounds": "Daily deliveries",

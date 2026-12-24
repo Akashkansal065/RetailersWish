@@ -140,7 +140,7 @@ def test_everything_about_one_person(shop, other_shop):
     assert [(r["id"], r["balance"]) for r in found["records"]] == [(meena, 0)]
     helper = staff_with(shop, "privacy.requests.edit")
     seen = helper.post("/api/privacy-person", json={"name": "meena"}).json()
-    assert seen["hidden"] == ["Instalments", "Repairs and alterations", "Daily deliveries", "Prescriptions", "Employee record", "Salaries",
+    assert seen["hidden"] == ["Instalments", "Crates and deposits", "Repairs and alterations", "Daily deliveries", "Prescriptions", "Employee record", "Salaries",
                               "Salespeople"]
     assert "Dr Mehta" not in str(seen)
     assert shop.owner.post("/api/privacy-person", json={"phone": "123"}).status_code == 422

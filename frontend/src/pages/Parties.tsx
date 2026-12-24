@@ -137,7 +137,7 @@ function ImportParties({ kind, onClose, onSaved }: { kind: Kind; onClose: () => 
 }
 
 const ENTRY: Record<string, string> = {
-  opening: 'Opening balance', payment: 'Payment', reversal: 'Payment cancelled',
+  opening: 'Opening balance', payment: 'Payment', reversal: 'Payment cancelled', deposit: 'Crate deposit',
   sale: 'Bill', sale_return: 'Return', purchase: 'Purchase', purchase_return: 'Return to supplier',
   sale_credit: 'Credit note', sale_debit: 'Debit note', purchase_credit: 'Supplier reduced', purchase_debit: 'Supplier added',
 };

@@ -39,7 +39,8 @@ def open_entries(caller: Caller, account: str) -> list[dict]:
         "  trim(max(coalesce(p.name, d.party_name, '')) || ' ' || max(x.note)) AS note, "
         "  max(coalesce(nullif(x.number, ''), d.number, '')) AS number "
         "FROM postings x LEFT JOIN documents d ON d.id::text = x.voucher "
-        "LEFT JOIN party_entries e ON e.id::text = x.voucher LEFT JOIN parties p ON p.id = e.party_id "
+        "LEFT JOIN party_entries e ON e.id::text = x.voucher LEFT JOIN crate_moves c ON c.id::text = x.voucher "
+        "LEFT JOIN parties p ON p.id = coalesce(e.party_id, c.party_id) "
         "WHERE x.account = %(account)s AND NOT x.ref = ANY (ARRAY("
         f"  SELECT unnest(entries) FROM ({LINES.replace('%s', '%(account)s')}) l WHERE state = 'matched')) "
         "GROUP BY x.ref HAVING sum(x.amount) <> 0 ORDER BY 2, 1", {"account": account},

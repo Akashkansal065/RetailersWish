@@ -88,3 +88,41 @@ def test_a_plan_is_not_overdue_before_its_dates(shop, days):
     shop.ok("POST", "/api/instalments", json={
         "id": str(uuid4()), "party_id": meena, "total": 90000, "count": 3, "first_due": str(today())})
     assert shop.ok("GET", "/api/reports/dues")[0]["overdue"] == 0
+
+
+def test_interest_on_instalments(shop):
+    shop.regular_gst()
+    fan, wire = shop.item("Fan", 590000, 1800), shop.item("Wire", 210000, 500)
+    meena = shop.party("customer", "Meena", opening=5000)
+    bill = shop.sell((fan, 1000), (wire, 1000), party=meena, paid=[])
+    assert [(b["id"], b["total"]) for b in shop.ok("GET", f"/api/instalments/bills/{meena}")] == [(bill["id"], 800000)]
+    plan = {"id": str(uuid4()), "party_id": meena, "total": 800000, "count": 6, "first_due": str(months_after(today(), 1)),
+            "rate_bp": 1200}
+    assert shop.owner.post("/api/instalments", json=plan).status_code == 422  # Which bill?
+    plan["bill_id"] = bill["id"]
+    assert shop.owner.post("/api/instalments", json=plan | {"total": 800100}).status_code == 422
+    for _ in range(2):
+        shop.ok("POST", "/api/instalments", json=plan)
+    row, = shop.ok("GET", "/api/instalments")
+    assert (row["total"], row["interest"], row["not_begun"], shop.balance("customer", meena)) == (848000, 48000, 40000, 853000)
+    assert sum(one["amount"] for one in row["instalments"]) == 848000
+    note = shop.ok("GET", f"/api/bills/{bill['id']}")["changes"][0]
+    assert (note["kind"], note["total"]) == ("sale_debit", 48000)
+    lines = shop.ok("GET", f"/api/returns/{note['id']}")["lines"]
+    assert [(one["gst_bp"], one["total"]) for one in lines] == [(1800, 35400), (500, 12600)]
+    shop.ok("POST", f"/api/instalments/{plan['id']}/payments", json={"id": str(uuid4()), "method": "upi", "amount": 100000})
+    shop.ok("POST", f"/api/instalments/{plan['id']}/end")  # Only the first month has begun.
+    assert shop.balance("customer", meena) == 853000 - 100000 - 40000
+    assert shop.owner.post(f"/api/instalments/{plan['id']}/end").status_code == 404
+    assert sum(one["balance"] for one in shop.ok("GET", "/api/accounts")["accounts"]) == 0
+
+
+def test_a_paid_plan_keeps_its_interest(shop):
+    meena = shop.party("customer", "Meena")
+    bill = shop.sell((shop.item("Fan", 100000), 1000), party=meena, paid=[])
+    plan = {"id": str(uuid4()), "party_id": meena, "total": 100000, "count": 2, "first_due": str(today()),
+            "rate_bp": 1200, "bill_id": bill["id"]}
+    shop.ok("POST", "/api/instalments", json=plan)
+    shop.ok("POST", f"/api/instalments/{plan['id']}/payments", json={"id": str(uuid4()), "method": "upi", "amount": 102000})
+    assert shop.owner.post(f"/api/instalments/{plan['id']}/end").status_code == 404
+    assert shop.balance("customer", meena) == 0

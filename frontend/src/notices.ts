@@ -80,7 +80,7 @@ export function shopNotice(shop: ShopNotice, language: Language): Text {
           ['Patient’s name, address and phone, the doctor and the medicines', 'The Drugs Rules ask for a record of prescription medicines', kept(shop.keep_rx)] as Row,
           ['The day a medicine runs out', 'To remind you, only if you agreed', 'Until you tell us to stop'] as Row] : []),
         ['What you leave for repair or alteration, with measurements', 'To do the work and give it back', kept(3)],
-        ['What is brought to you every day, and dues that you pay in instalments', 'To deliver and to make your bill', 'As long as your account'],
+        ['What is brought to you every day, dues that you pay in instalments, and crates that you have with their deposit', 'To deliver and to make your bill', 'As long as your account'],
         ['Your phone number and birthday, for offers', 'To send you offers, only if you agreed', 'Until you tell us to stop'],
       ] },
       { title: 'Who else sees it', text: ['People in the shop who need it for their work, and government officers when the law asks for it. We do not sell your data.',

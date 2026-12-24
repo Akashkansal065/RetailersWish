@@ -8,6 +8,8 @@ import { bars, isEan13 } from '../src/barcode';
 import { readScale } from '../src/scale';
 import { addQty, belowCost, billLines, discountOf, settleUp } from '../src/cart';
 import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecimal, tablets } from '../src/format';
+import { CELLS, WORDS } from '../src/hi';
+import { translated } from '../src/language';
 import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type Breach, type ShopNotice } from '../src/notices';
 import { bestOffers, freeFor, priceFor } from '../src/offers';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
@@ -178,4 +180,23 @@ test('labels of a weighing scale', () => {
   expect(readScale('2100012012509', shop, [rice])).toBeNull(); // A wrong check digit.
   expect(readScale('2200012012507', shop, [rice])).toBeNull(); // Another prefix.
   expect(readScale('2100013012507', shop, [rice])).toMatch('00013');
+});
+
+test('sentences with values in another language', () => {
+  const words = { Paid: 'चुकाया', '{} of {} bills': '{2} में से {1} बिल', '{} is {}': '{}: {}' };
+  expect(translated(' Paid ', words)).toBe(' चुकाया ');
+  expect(translated('3 of 10 bills', words)).toBe('10 में से 3 बिल');
+  expect(translated('INV-1 is Paid', words)).toBe('INV-1: चुकाया');
+  expect(translated('Paid by Ravi', words)).toBeNull();
+  expect(translated('Added item Soap', { 'Added {}': '{} जोड़ा', 'item {}': 'आइटम {}' })).toBe('आइटम Soap जोड़ा');
+});
+
+test('the Hindi words fit the English ones', () => {
+  const values = (text: string) => text.match(/\{\d*\}/g) ?? [];
+  for (const [english, hindi] of Object.entries(WORDS)) {
+    expect(hindi.trim(), english).not.toBe('');
+    const places = values(hindi).map((one, at) => (one === '{}' ? at + 1 : Number(one.slice(1, -1)))).sort((a, b) => a - b);
+    expect(places, english).toEqual(values(english).map((_, at) => at + 1));
+  }
+  for (const one of CELLS) expect(WORDS, one).toHaveProperty([one]);
 });
