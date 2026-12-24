@@ -1,4 +1,4 @@
-"""Businesses, stores, users, sessions and the change log.
+"""Businesses, stores, roles, users, sessions and the change log.
 
 How one business is kept apart from another:
 
@@ -50,17 +50,32 @@ CREATE TABLE stores (
     UNIQUE (business_id, name)
 );
 
+-- What the permissions mean is defined in app/permissions.py. An owner role always
+-- has all of them, including ones added later.
+CREATE TABLE roles (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    business_id uuid NOT NULL REFERENCES businesses (id),
+    name        text NOT NULL,
+    is_owner    boolean NOT NULL DEFAULT false,
+    permissions text[] NOT NULL DEFAULT '{}',
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (business_id, id)
+);
+CREATE UNIQUE INDEX ON roles (business_id, lower(name));
+CREATE UNIQUE INDEX ON roles (business_id) WHERE is_owner;
+
 CREATE TABLE users (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     business_id   uuid NOT NULL REFERENCES businesses (id),
     username      text NOT NULL CHECK (username ~ '^[a-z0-9._-]{2,40}$'),
     name          text NOT NULL,
-    role          text NOT NULL CHECK (role IN ('owner', 'cashier')),
+    role_id       uuid NOT NULL,
     active        boolean NOT NULL DEFAULT true,
     password_hash text NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
     UNIQUE (business_id, id),
-    UNIQUE (business_id, username)
+    UNIQUE (business_id, username),
+    FOREIGN KEY (business_id, role_id) REFERENCES roles (business_id, id)
 );
 
 -- Only a hash of the token is stored, so a leaked backup cannot be used to sign in.
@@ -133,6 +148,8 @@ CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON businesses
     FOR EACH ROW EXECUTE FUNCTION log_change();
 CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON stores
     FOR EACH ROW EXECUTE FUNCTION log_change();
+CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON roles
+    FOR EACH ROW EXECUTE FUNCTION log_change();
 CREATE TRIGGER log_change AFTER INSERT OR UPDATE OR DELETE ON users
     FOR EACH ROW EXECUTE FUNCTION log_change();
 
@@ -143,18 +160,22 @@ CREATE TRIGGER keep_log BEFORE UPDATE OR DELETE OR TRUNCATE ON change_log
 
 ALTER TABLE businesses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE stores     ENABLE ROW LEVEL SECURITY;
+ALTER TABLE roles      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE users      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE change_log ENABLE ROW LEVEL SECURITY;
 CREATE POLICY own_business ON businesses USING (id = current_business());
 CREATE POLICY own_business ON stores     USING (business_id = current_business());
+CREATE POLICY own_business ON roles      USING (business_id = current_business());
 CREATE POLICY own_business ON users      USING (business_id = current_business());
 CREATE POLICY own_business ON sessions   USING (business_id = current_business());
 CREATE POLICY own_business ON change_log USING (business_id = current_business());
 
 GRANT SELECT, UPDATE (name, gstin)   ON businesses TO retailerswish_app;
 GRANT SELECT, UPDATE (name, address) ON stores     TO retailerswish_app;
-GRANT SELECT, INSERT, UPDATE (name, role, active, password_hash) ON users TO retailerswish_app;
+GRANT SELECT, INSERT (business_id, name, permissions), UPDATE (name, permissions), DELETE
+    ON roles TO retailerswish_app;
+GRANT SELECT, INSERT, UPDATE (name, role_id, active, password_hash) ON users TO retailerswish_app;
 GRANT SELECT, INSERT, DELETE ON sessions, login_failures TO retailerswish_app;
 GRANT SELECT ON change_log TO retailerswish_app;
 

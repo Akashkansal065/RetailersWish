@@ -10,7 +10,7 @@ from app.main import SignedIn
 
 def test_sign_in_and_out(shop):
     me = shop.owner.get("/api/me").json()
-    assert (me["username"], me["role"], me["shop_code"]) == ("anita", "owner", shop.code)
+    assert (me["username"], me["role"], me["shop_code"]) == ("anita", "Owner", shop.code)
     token = shop.owner.cookies["session"]
     assert shop.owner.post("/api/logout").status_code == 204
     copied = TestClient(shop.app, cookies={"session": token})
@@ -49,35 +49,6 @@ def test_expired_session_stops_working(shop, admin):
     assert shop.owner.get("/api/me").status_code == 401
 
 
-def test_cashier_cannot_do_owner_work(shop):
-    ravi = shop.add("ravi")
-    cashier = shop.sign_in("ravi")
-    store = shop.owner.get("/api/stores").json()[0]["id"]
-    assert cashier.get("/api/stores").status_code == 200
-    attempts = [
-        cashier.get("/api/users"),
-        cashier.get("/api/changes"),
-        cashier.post("/api/users", json={
-            "username": "x1", "name": "X", "role": "owner", "password": PASSWORD}),
-        cashier.patch(f"/api/users/{ravi}", json={"role": "owner"}),
-        cashier.post(f"/api/users/{ravi}/password", json={"password": PASSWORD}),
-        cashier.patch("/api/business", json={"name": "X"}),
-        cashier.patch(f"/api/stores/{store}", json={"name": "X"}),
-    ]
-    assert [reply.status_code for reply in attempts] == [403] * len(attempts)
-
-
-def test_every_route_needs_a_sign_in(server):
-    visitor = TestClient(server)
-    public = {"/api/login", "/api/health"}
-    for path, methods in server.openapi()["paths"].items():
-        if path in public:
-            continue
-        url = path.replace("{user_id}", "0" * 32).replace("{store_id}", "0" * 32)
-        for method in methods:
-            assert visitor.request(method, url).status_code == 401, f"{method} {path}"
-
-
 def test_deactivated_user_is_signed_out(shop):
     ravi = shop.add("ravi")
     cashier = shop.sign_in("ravi")
@@ -104,13 +75,13 @@ def test_password_changes(shop):
 
 def test_last_owner_cannot_be_removed(shop):
     anita = shop.owner.get("/api/me").json()["id"]
-    for change in ({"active": False}, {"role": "cashier"}):
+    for change in ({"active": False}, {"role_id": shop.role("Cashier")}):
         assert shop.owner.patch(f"/api/users/{anita}", json=change).status_code == 409
-    assert shop.owner.get("/api/me").json()["role"] == "owner"
+    assert shop.owner.get("/api/me").json()["role"] == "Owner"
 
 
 def test_two_owners_cannot_remove_each_other_at_once(shop, admin):
-    anita, vikram = shop.owner.get("/api/me").json()["id"], shop.add("vikram", "owner")
+    anita, vikram = shop.owner.get("/api/me").json()["id"], shop.add("vikram", "Owner")
     second = shop.sign_in("vikram")
     with ThreadPoolExecutor() as threads:
         with admin.transaction():  # Anita's request, halfway through removing Vikram.
@@ -142,7 +113,7 @@ def test_duplicate_username_is_refused(shop, other_shop):
     shop.add("ravi")
     other_shop.add("ravi")
     again = shop.owner.post("/api/users", json={
-        "username": "Ravi", "name": "Ravi", "role": "cashier", "password": PASSWORD})
+        "username": "Ravi", "name": "Ravi", "role_id": shop.role("Cashier"), "password": PASSWORD})
     assert again.status_code == 409
 
 

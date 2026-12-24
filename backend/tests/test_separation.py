@@ -5,7 +5,7 @@ import os
 import psycopg
 import pytest
 
-TABLES = ["businesses", "stores", "users", "sessions", "change_log"]
+TABLES = ["businesses", "stores", "roles", "users", "sessions", "change_log"]
 
 
 def as_app(business_id=None):
@@ -36,6 +36,10 @@ def test_other_business_rows_cannot_be_changed(shop, other_shop):
     assert reset.status_code == 404
     assert shop.owner.patch(f"/api/stores/{store}", json={"name": "X"}).status_code == 404
     other_shop.sign_in("ravi")
+    theirs = other_shop.role("Cashier")
+    assert shop.owner.delete(f"/api/roles/{theirs}").status_code == 404
+    borrowed = {"username": "x1", "name": "X", "role_id": theirs, "password": "long enough"}
+    assert shop.owner.post("/api/users", json=borrowed).status_code == 404
 
 
 @pytest.mark.parametrize("table", TABLES)
@@ -56,8 +60,7 @@ def test_database_shows_one_business_even_without_a_filter(shop, other_shop, tab
 def test_database_refuses_a_row_for_another_business(shop, other_shop):
     with as_app(business_id(shop)) as db, pytest.raises(psycopg.errors.InsufficientPrivilege):
         db.execute(
-            "INSERT INTO users (business_id, username, name, role, password_hash) "
-            "VALUES (%s, 'spy', 'Spy', 'owner', 'x')", (business_id(other_shop),),
+            "INSERT INTO roles (business_id, name) VALUES (%s, 'Spy')", (business_id(other_shop),),
         )
 
 

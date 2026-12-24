@@ -9,7 +9,7 @@ from app import backup
 
 def test_changes_say_who_what_and_when(shop):
     ravi = shop.add("ravi")
-    shop.owner.patch(f"/api/users/{ravi}", json={"name": "Ravi K", "role": "cashier"})
+    shop.owner.patch(f"/api/users/{ravi}", json={"name": "Ravi K", "role_id": shop.role("Cashier")})
     newest, created = shop.owner.get("/api/changes?limit=2").json()
     assert newest["by"] == "Anita" and newest["row_id"] == ravi and newest["at"]
     assert (newest["action"], newest["before"], newest["after"]) == (

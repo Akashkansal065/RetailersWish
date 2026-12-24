@@ -87,9 +87,18 @@ class Shop:
         assert reply.status_code == 204, reply.text
         return browser
 
-    def add(self, username, role="cashier"):
+    def role(self, name):
+        return next(r["id"] for r in self.owner.get("/api/roles").json() if r["name"] == name)
+
+    def new_role(self, name, *permissions):
+        reply = self.owner.post("/api/roles", json={"name": name, "permissions": permissions})
+        assert reply.status_code == 201, reply.text
+        return reply.json()["id"]
+
+    def add(self, username, role="Cashier"):
         reply = self.owner.post("/api/users", json={
-            "username": username, "name": username.title(), "role": role, "password": PASSWORD,
+            "username": username, "name": username.title(), "role_id": self.role(role),
+            "password": PASSWORD,
         })
         assert reply.status_code == 201, reply.text
         return reply.json()["id"]

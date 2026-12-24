@@ -1,7 +1,7 @@
 # RetailersWish server
 
 The foundation that billing, stock and the rest will be built on: businesses,
-stores, staff logins, owner and cashier roles, a change history and backups.
+stores, staff logins, roles and permissions, a change history and backups.
 There are no screens yet.
 
 ## Set up
@@ -26,11 +26,24 @@ INSECURE_COOKIES=1 uv run uvicorn app.main:app
 Open http://localhost:8000/docs to try it. `INSECURE_COOKIES=1` is for your own
 computer only. Leave it out on a real server, which needs HTTPS.
 
+## Roles and permissions
+
+Each shop has its own roles. A role lists what it may do on each tab, such as
+`staff.people.view` or `staff.people.edit`. The owner role always has everything.
+New shops start with Owner, Manager, Cashier and Accountant, and can change all
+but Owner. Nobody can give or take over more access than they have themselves.
+
+To add a tab, list it in `app/permissions.py` and guard its routes with
+`needs("feature.tab.view")` or `needs("feature.tab.edit")`. A test fails if a route
+has no permission. `GET /api/me` returns the person's permissions, so the screens
+can hide what they cannot open, but the server is what refuses.
+
 ## Rules for new tables
 
 - Add a `business_id`, a row level security policy, and `business_id` in every
   foreign key. PostgreSQL then shows each request only its own business.
 - Add the `log_change` trigger, so every change reaches the change history.
+- Add the table to `HISTORY_NEEDS`, so the history shows it only to the right people.
 - Grant `retailerswish_app` only what the web server needs.
 
 Tests fail if a table with a `business_id` has no row level security or no

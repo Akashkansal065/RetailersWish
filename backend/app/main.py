@@ -3,16 +3,17 @@
 import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Query, Request, Response
 from psycopg import Connection
-from psycopg.errors import UniqueViolation
-from pydantic import BaseModel
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
+from pydantic import AfterValidator, BaseModel
 
 from app.db import act_as, open_pool, transaction
 from app.fields import Address, Gstin, Name, Password, ShopCode, Username
+from app.permissions import ALL, CATALOGUE, HISTORY_NEEDS, complete
 from app.security import hash_password, new_token, password_matches, token_hash
 
 SESSION_DAYS = 30
@@ -37,7 +38,11 @@ class Caller:
     db: Connection
     user_id: UUID
     business_id: UUID
-    role: str
+    is_owner: bool
+    permissions: frozenset[str]
+
+    def can(self, permission: str) -> bool:
+        return permission in self.permissions
 
 
 def signed_in(request: Request, session: Annotated[str | None, Cookie()] = None):
@@ -48,8 +53,18 @@ def signed_in(request: Request, session: Annotated[str | None, Cookie()] = None)
         if not found:
             raise HTTPException(401, "Please sign in")
         act_as(db, found["business_id"], found["user_id"])
-        user = db.execute("SELECT role FROM users WHERE id = %s", (found["user_id"],)).fetchone()
-        yield Caller(db, found["user_id"], found["business_id"], user["role"])
+        # Read on every request, so a changed role takes effect at once.
+        role = db.execute(
+            "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
+            "WHERE u.id = %s", (found["user_id"],)
+        ).fetchone()
+        yield Caller(
+            db, found["user_id"], found["business_id"], role["is_owner"], held_by(role)
+        )
+
+
+def held_by(role: dict) -> frozenset[str]:
+    return ALL if role["is_owner"] else ALL.intersection(role["permissions"])
 
 
 # scope="function" commits before the reply is sent, so a failed save is never
@@ -57,13 +72,18 @@ def signed_in(request: Request, session: Annotated[str | None, Cookie()] = None)
 SignedIn = Annotated[Caller, Depends(signed_in, scope="function")]
 
 
-def owner_only(caller: SignedIn) -> Caller:
-    if caller.role != "owner":
-        raise HTTPException(403, "Only an owner can do this")
-    return caller
+def needs(permission: str):
+    """Allow a route only to people whose role has this permission."""
+    if permission not in ALL:
+        raise ValueError(f"{permission} is not in app/permissions.py")
 
+    def check(caller: SignedIn) -> Caller:
+        if not caller.can(permission):
+            raise HTTPException(403, "Your role does not allow this")
+        return caller
 
-Owner = Annotated[Caller, Depends(owner_only, scope="function")]
+    check.permission = permission
+    return Depends(check, scope="function")
 
 
 # ---- Signing in and out ----
@@ -127,11 +147,15 @@ def end_sessions(caller: Caller, user_id: UUID, keep: str | None = None) -> None
 
 @app.get("/api/me")
 def me(caller: SignedIn):
-    return caller.db.execute(
-        "SELECT u.id, u.username, u.name, u.role, b.name AS business, b.code AS shop_code "
-        "FROM users u JOIN businesses b ON b.id = u.business_id WHERE u.id = %s",
+    """The permissions tell the screens which features and tabs to show."""
+    user = caller.db.execute(
+        "SELECT u.id, u.username, u.name, r.name AS role, b.name AS business, "
+        "       b.code AS shop_code "
+        "FROM users u JOIN businesses b ON b.id = u.business_id JOIN roles r ON r.id = u.role_id "
+        "WHERE u.id = %s",
         (caller.user_id,),
     ).fetchone()
+    return {**user, "permissions": sorted(caller.permissions)}
 
 
 class OwnPassword(BaseModel):
@@ -173,12 +197,12 @@ class BusinessEdit(BaseModel):
 
 
 @app.get("/api/business")
-def business(caller: SignedIn):
+def business(caller: Annotated[Caller, needs("business.details.view")]):
     return caller.db.execute("SELECT id, code, name, gstin FROM businesses").fetchone()
 
 
 @app.patch("/api/business", status_code=204)
-def edit_business(body: BusinessEdit, caller: Owner):
+def edit_business(body: BusinessEdit, caller: Annotated[Caller, needs("business.details.edit")]):
     update(caller, "businesses", caller.business_id, body)
 
 
@@ -188,33 +212,135 @@ class StoreEdit(BaseModel):
 
 
 @app.get("/api/stores")
-def stores(caller: SignedIn):
+def stores(caller: Annotated[Caller, needs("stores.list.view")]):
     return caller.db.execute("SELECT id, name, address FROM stores ORDER BY name").fetchall()
 
 
 @app.patch("/api/stores/{store_id}", status_code=204)
-def edit_store(store_id: UUID, body: StoreEdit, caller: Owner):
+def edit_store(
+    store_id: UUID, body: StoreEdit, caller: Annotated[Caller, needs("stores.list.edit")]
+):
     try:
         update(caller, "stores", store_id, body)
     except UniqueViolation:
         raise HTTPException(409, "Another store has this name") from None
 
 
-# ---- Staff ----
+# ---- Roles ----
 
-Role = Literal["owner", "cashier"]
+
+def known(permissions: list[str]) -> list[str]:
+    unknown = set(permissions) - ALL
+    if unknown:
+        raise ValueError(f"unknown permissions: {', '.join(sorted(unknown))}")
+    return permissions
+
+
+Permissions = Annotated[list[str], AfterValidator(known), AfterValidator(complete)]
+
+
+class NewRole(BaseModel):
+    name: Name
+    permissions: Permissions
+
+
+class RoleEdit(BaseModel):
+    name: Name = None
+    permissions: Permissions = None
+
+
+def lock_staff(caller: Caller) -> None:
+    """One staff or role change at a time, so each check below sees the latest state."""
+    caller.db.execute("SELECT FROM businesses FOR UPDATE")
+
+
+def refuse_more_access(caller: Caller, role: dict) -> None:
+    """Nobody may give, change or take over access that they do not have themselves."""
+    if (role["is_owner"] and not caller.is_owner) or not held_by(role) <= caller.permissions:
+        raise HTTPException(403, "This role has more access than yours")
+
+
+def find_role(caller: Caller, role_id: UUID) -> dict:
+    role = caller.db.execute(
+        "SELECT is_owner, permissions FROM roles WHERE id = %s", (role_id,)
+    ).fetchone()
+    if not role:
+        raise HTTPException(404, "No such role")
+    return role
+
+
+@app.get("/api/permissions")
+def permission_list(caller: Annotated[Caller, needs("staff.roles.view")]):
+    """Every feature, tab and action, for the screen that edits a role."""
+    return CATALOGUE
+
+
+@app.get("/api/roles")
+def roles(caller: Annotated[Caller, needs("staff.roles.view")]):
+    rows = caller.db.execute(
+        "SELECT r.id, r.name, r.is_owner, r.permissions, "
+        "       (SELECT count(*) FROM users u WHERE u.role_id = r.id AND u.active) AS people "
+        "FROM roles r ORDER BY r.is_owner DESC, r.name"
+    ).fetchall()
+    return [{**row, "permissions": sorted(held_by(row))} for row in rows]
+
+
+@app.post("/api/roles", status_code=201)
+def add_role(body: NewRole, caller: Annotated[Caller, needs("staff.roles.edit")]):
+    lock_staff(caller)
+    refuse_more_access(caller, {"is_owner": False, "permissions": body.permissions})
+    try:
+        return caller.db.execute(
+            "INSERT INTO roles (business_id, name, permissions) VALUES (%s, %s, %s) RETURNING id",
+            (caller.business_id, body.name, body.permissions),
+        ).fetchone()
+    except UniqueViolation:
+        raise HTTPException(409, "Another role has this name") from None
+
+
+@app.patch("/api/roles/{role_id}", status_code=204)
+def edit_role(
+    role_id: UUID, body: RoleEdit, caller: Annotated[Caller, needs("staff.roles.edit")]
+):
+    lock_staff(caller)
+    role = find_role(caller, role_id)
+    if role["is_owner"]:
+        raise HTTPException(409, "The owner role always has full access and cannot be changed")
+    refuse_more_access(caller, role)
+    if body.permissions is not None:
+        refuse_more_access(caller, {"is_owner": False, "permissions": body.permissions})
+    try:
+        update(caller, "roles", role_id, body)
+    except UniqueViolation:
+        raise HTTPException(409, "Another role has this name") from None
+
+
+@app.delete("/api/roles/{role_id}", status_code=204)
+def delete_role(role_id: UUID, caller: Annotated[Caller, needs("staff.roles.edit")]):
+    lock_staff(caller)
+    role = find_role(caller, role_id)
+    if role["is_owner"]:
+        raise HTTPException(409, "The owner role cannot be deleted")
+    refuse_more_access(caller, role)
+    try:
+        caller.db.execute("DELETE FROM roles WHERE id = %s", (role_id,))
+    except ForeignKeyViolation:
+        raise HTTPException(409, "Move everyone to another role first") from None
+
+
+# ---- Staff ----
 
 
 class NewUser(BaseModel):
     username: Username
     name: Name
-    role: Role
+    role_id: UUID
     password: Password
 
 
 class UserEdit(BaseModel):
     name: Name = None
-    role: Role = None
+    role_id: UUID = None
     active: bool = None
 
 
@@ -222,32 +348,52 @@ class NewPassword(BaseModel):
     password: Password
 
 
+EditPeople = Annotated[Caller, needs("staff.people.edit")]
+
+
+def refuse_senior_user(caller: Caller, user_id: UUID) -> None:
+    role = caller.db.execute(
+        "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
+        "WHERE u.id = %s", (user_id,)
+    ).fetchone()
+    if not role:
+        raise HTTPException(404, "Not found")
+    refuse_more_access(caller, role)
+
+
 @app.get("/api/users")
-def users(caller: Owner):
+def users(caller: Annotated[Caller, needs("staff.people.view")]):
     return caller.db.execute(
-        "SELECT id, username, name, role, active FROM users ORDER BY active DESC, name"
+        "SELECT u.id, u.username, u.name, u.role_id, r.name AS role, u.active "
+        "FROM users u JOIN roles r ON r.id = u.role_id ORDER BY u.active DESC, u.name"
     ).fetchall()
 
 
 @app.post("/api/users", status_code=201)
-def add_user(body: NewUser, caller: Owner):
+def add_user(body: NewUser, caller: EditPeople):
+    lock_staff(caller)
+    refuse_more_access(caller, find_role(caller, body.role_id))
     try:
         return caller.db.execute(
-            "INSERT INTO users (business_id, username, name, role, password_hash) "
+            "INSERT INTO users (business_id, username, name, role_id, password_hash) "
             "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (caller.business_id, body.username, body.name, body.role, hash_password(body.password)),
+            (caller.business_id, body.username, body.name, body.role_id,
+             hash_password(body.password)),
         ).fetchone()
     except UniqueViolation:
         raise HTTPException(409, "This username is already taken") from None
 
 
 @app.patch("/api/users/{user_id}", status_code=204)
-def edit_user(user_id: UUID, body: UserEdit, caller: Owner):
-    # Lock the business so two owners cannot remove each other at the same moment.
-    caller.db.execute("SELECT FROM businesses FOR UPDATE")
+def edit_user(user_id: UUID, body: UserEdit, caller: EditPeople):
+    lock_staff(caller)
+    refuse_senior_user(caller, user_id)
+    if body.role_id:
+        refuse_more_access(caller, find_role(caller, body.role_id))
     update(caller, "users", user_id, body)
     owners = caller.db.execute(
-        "SELECT count(*) AS n FROM users WHERE role = 'owner' AND active"
+        "SELECT count(*) AS n FROM users u JOIN roles r ON r.id = u.role_id "
+        "WHERE r.is_owner AND u.active"
     ).fetchone()["n"]
     if not owners:
         raise HTTPException(409, "The business needs at least one active owner")
@@ -256,7 +402,9 @@ def edit_user(user_id: UUID, body: UserEdit, caller: Owner):
 
 
 @app.post("/api/users/{user_id}/password", status_code=204)
-def reset_password(user_id: UUID, body: NewPassword, caller: Owner):
+def reset_password(user_id: UUID, body: NewPassword, caller: EditPeople):
+    lock_staff(caller)
+    refuse_senior_user(caller, user_id)
     set_password(caller, user_id, body.password)
     end_sessions(caller, user_id)
 
@@ -274,7 +422,7 @@ def set_password(caller: Caller, user_id: UUID, password: str) -> None:
 
 @app.get("/api/changes")
 def changes(
-    caller: Owner,
+    caller: Annotated[Caller, needs("history.changes.view")],
     before_id: int | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ):
@@ -283,9 +431,13 @@ def changes(
         "SELECT c.id, c.at, coalesce(u.name, 'RetailersWish support') AS by, c.action, "
         "       c.table_name, c.row_id, c.before, c.after "
         "FROM change_log c LEFT JOIN users u ON u.id = c.user_id "
-        "WHERE %(before)s::bigint IS NULL OR c.id < %(before)s "
+        "WHERE (%(before)s::bigint IS NULL OR c.id < %(before)s) AND c.table_name = ANY(%(tables)s) "
         "ORDER BY c.id DESC LIMIT %(limit)s",
-        {"before": before_id, "limit": limit},
+        {
+            "before": before_id,
+            "limit": limit,
+            "tables": [table for table, view in HISTORY_NEEDS.items() if caller.can(view)],
+        },
     ).fetchall()
 
 

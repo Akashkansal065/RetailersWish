@@ -14,6 +14,7 @@ import psycopg
 from pydantic import TypeAdapter, ValidationError
 
 from app.fields import Name, Password, ShopCode, Username
+from app.permissions import STARTER_ROLES
 from app.security import hash_password
 
 
@@ -46,10 +47,15 @@ def create_business(db, args) -> None:
     except psycopg.errors.UniqueViolation:
         sys.exit(f"The shop code {code} is already taken")
     db.execute("INSERT INTO stores (business_id, name) VALUES (%s, %s)", (business, name))
+    for role, permissions in STARTER_ROLES.items():
+        db.execute(
+            "INSERT INTO roles (business_id, name, is_owner, permissions) VALUES (%s, %s, %s, %s)",
+            (business, role, role == "Owner", [] if role == "Owner" else sorted(permissions)),
+        )
     db.execute(
-        "INSERT INTO users (business_id, username, name, role, password_hash) "
-        "VALUES (%s, %s, %s, 'owner', %s)",
-        (business, username, owner, hash_password(password)),
+        "INSERT INTO users (business_id, username, name, password_hash, role_id) "
+        "SELECT business_id, %s, %s, %s, id FROM roles WHERE business_id = %s AND is_owner",
+        (username, owner, hash_password(password), business),
     )
     print(f"Created {name}. Sign in with shop code {code} and username {username}.")
 
