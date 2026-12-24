@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core import Caller, lock, needs, only_store, update
+from app.core import Caller, every_store, lock, needs, one_store, update
 from app.fields import Address, Gstin, Name, Note, Phone
 from app.money import Payment, record, reverse_money
 
@@ -58,6 +58,20 @@ def find_party(caller: Caller, party_id: UUID, kind: str) -> dict:
     return party
 
 
+def ledger_entries(caller: Caller, party_id: UUID, before: datetime | None) -> list[dict]:
+    return caller.db.execute(
+        "SELECT e.id, e.at, e.kind, e.amount, e.note, u.name AS by, d.number, "
+        "       d.kind AS document_kind, d.total AS document_total, "
+        "       (SELECT method FROM money_entries m WHERE m.party_entry_id = e.id) AS method, "
+        "       EXISTS (SELECT FROM party_entries r WHERE r.reverses = e.id) AS cancelled "
+        "FROM party_entries e JOIN users u ON u.id = e.user_id "
+        "LEFT JOIN documents d ON d.id = e.document_id "
+        "WHERE e.party_id = %(party)s "
+        "  AND (%(before)s::timestamptz IS NULL OR e.at < %(before)s) "
+        "ORDER BY e.at DESC LIMIT 500", {"party": party_id, "before": before},
+    ).fetchall()
+
+
 def add_routes(kind: str) -> None:
     """The same routes for customers and for suppliers, each with its own permissions."""
     path, feature = f"/api/{kind}s", f"{kind}s"
@@ -102,17 +116,9 @@ def add_routes(kind: str) -> None:
             "SELECT coalesce(sum(amount), 0)::bigint AS n FROM party_entries WHERE party_id = %s",
             (party_id,),
         ).fetchone()["n"]
-        party["entries"] = caller.db.execute(
-            "SELECT e.id, e.at, e.kind, e.amount, e.note, u.name AS by, d.number, "
-            "       d.kind AS document_kind, d.total AS document_total, "
-            "       (SELECT method FROM money_entries m WHERE m.party_entry_id = e.id) AS method, "
-            "       EXISTS (SELECT FROM party_entries r WHERE r.reverses = e.id) AS cancelled "
-            "FROM party_entries e JOIN users u ON u.id = e.user_id "
-            "LEFT JOIN documents d ON d.id = e.document_id "
-            "WHERE e.party_id = %(party)s "
-            "  AND (%(before)s::timestamptz IS NULL OR e.at < %(before)s) "
-            "ORDER BY e.at DESC LIMIT 500", {"party": party_id, "before": before},
-        ).fetchall()
+        # Dues belong to the whole business, so the ledger shows every store's entries.
+        with every_store(caller):
+            party["entries"] = ledger_entries(caller, party_id, before)
         return party
 
     @router.post(path + "/{party_id}/payments", status_code=204, name=f"{kind} payment")
@@ -128,7 +134,7 @@ def add_routes(kind: str) -> None:
             return
         add_entry(caller, party_id, -body.amount, "payment", id=body.id, note=body.note)
         record(
-            caller, only_store(caller), body.method, money_sign * body.amount, f"{kind}_payment",
+            caller, one_store(caller), body.method, money_sign * body.amount, f"{kind}_payment",
             note=body.note, party_entry_id=body.id,
         )
 
@@ -154,6 +160,8 @@ def add_routes(kind: str) -> None:
         money = caller.db.execute(
             "SELECT * FROM money_entries WHERE party_entry_id = %s", (entry_id,)
         ).fetchone()
+        if not money:
+            raise HTTPException(409, "This payment belongs to another store")
         reverse_money(caller, money)
 
 

@@ -3,16 +3,16 @@ import { get, post, type Document, type Payment } from '../api';
 import { METHODS, percent, quantity, rupees, STATES, when } from '../format';
 import { printDocument, shopDetails, usePrinters } from '../printing';
 import {
-  Dialog, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, Problem, query, Table, Tag, Text, thisMonth, today,
+  Dialog, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, Problem, query, storeColumn, Table, Tag, Text, thisMonth, today,
   useAction, useLoad, useMe,
 } from '../ui';
 
 interface BillRow {
-  id: string; number: string; at: string; party_name: string; total: number; flags: string[]; made_by: string; returned: number;
+  id: string; number: string; at: string; party_name: string; total: number; flags: string[]; made_by: string; returned: number; store: string;
 }
 
 export function BillsPage() {
-  const { can } = useMe();
+  const { can, several } = useMe();
   const [period, setPeriod] = useState(today);
   const [search, setSearch] = useState('');
   const [asked, setAsked] = useState('');
@@ -37,6 +37,7 @@ export function BillsPage() {
           { title: 'Time', get: (row) => row.at, kind: 'time' },
           { title: 'Customer', get: (row) => row.party_name },
           { title: 'Cashier', get: (row) => row.made_by },
+          ...(several ? [storeColumn] : []),
           { title: 'To check', get: (row) => row.flags.join('; '), show: (row) => row.flags.map((flag) => <Tag key={flag} tone="warn">{flag}</Tag>) },
           { title: 'Total', get: (row) => row.total, kind: 'money' },
           { title: 'Returned', get: (row) => row.returned || null, kind: 'money' },
@@ -68,7 +69,7 @@ export function DocumentDialog({ path, onClose, extra }: {
     <Dialog title={`${TITLES[doc.kind]} ${doc.number}`} onClose={onClose} wide>
       {doc.flags.length > 0 && <div className="warning"><b>Please check:</b> {doc.flags.join('. ')}.</div>}
       <dl className="facts">
-        <dt>Date</dt><dd>{when(doc.at)} by {doc.made_by}</dd>
+        <dt>Date</dt><dd>{when(doc.at)} by {doc.made_by}{me.stores.length > 1 && ` at ${doc.store}`}</dd>
         {doc.party_name && <><dt>{bought ? 'Supplier' : 'Customer'}</dt><dd>{doc.party_name} {doc.party_gstin}</dd></>}
         {doc.supplier_ref && <><dt>Supplier bill</dt><dd>{doc.supplier_ref}{doc.supplier_date && ` of ${doc.supplier_date.split('-').reverse().join('-')}`}</dd></>}
         {doc.original_number && <><dt>Against</dt><dd>{doc.original_number}</dd></>}
@@ -96,7 +97,7 @@ export function DocumentDialog({ path, onClose, extra }: {
         {extra?.(doc)}
         {mayReturn && <button onClick={() => setReturning(true)}>{bought ? 'Send goods back' : 'Take goods back'}</button>}
         {doc.kind !== 'purchase' && (
-          <button className="primary" disabled={busy} onClick={() => void run(async () => printDocument(doc, await shopDetails(me), printers.paper))}>Print</button>
+          <button className="primary" disabled={busy} onClick={() => void run(async () => printDocument(doc, await shopDetails(me, doc), printers.paper))}>Print</button>
         )}
       </div>
       {returning && <ReturnForm doc={doc} onClose={() => setReturning(false)} onSaved={() => { setReturning(false); reload(); }} />}
@@ -136,7 +137,7 @@ function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => v
         <p>Credit note <b>{saved.number}</b> for {rupees(saved.total)} is saved. {how === 'dues' ? "It came off the customer's dues." : `Give back ${rupees(saved.total)} by ${METHODS[how]}.`}</p>
         <div className="actions end">
           <button onClick={onSaved}>Close</button>
-          <button className="primary" onClick={() => void shopDetails(me).then((shop) => printDocument(saved, shop, printers.paper))}>Print credit note</button>
+          <button className="primary" onClick={() => void shopDetails(me, saved).then((shop) => printDocument(saved, shop, printers.paper))}>Print credit note</button>
         </div>
       </Dialog>
     );
@@ -181,9 +182,10 @@ function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => v
   );
 }
 
-interface ReturnRow { id: string; number: string; at: string; bill: string; party_name: string; total: number; note: string; made_by: string }
+interface ReturnRow { id: string; number: string; at: string; bill: string; party_name: string; total: number; note: string; made_by: string; store: string }
 
 export function ReturnsPage() {
+  const { several } = useMe();
   const [period, setPeriod] = useState(thisMonth);
   const [open, setOpen] = useState<string>();
   const { data, error } = useLoad<ReturnRow[]>(`returns?${query(period)}`);
@@ -198,6 +200,7 @@ export function ReturnsPage() {
           { title: 'Bill', get: (row) => row.bill },
           { title: 'Customer', get: (row) => row.party_name },
           { title: 'Reason', get: (row) => row.note },
+          ...(several ? [storeColumn] : []),
           { title: 'By', get: (row) => row.made_by },
           { title: 'Amount', get: (row) => row.total, kind: 'money' },
         ]} />

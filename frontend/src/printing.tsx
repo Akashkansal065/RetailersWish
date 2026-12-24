@@ -55,11 +55,10 @@ export function fromCounter({ bill, cashier }: StoredBill): Printable {
   };
 }
 
-/** The shop's name and address for the top of a bill, also without internet. */
-export async function shopDetails(me: Me): Promise<Shop> {
+/** The shop's name, and the address of the store that made this document. */
+export async function shopDetails(me: Me, doc: Pick<Document, 'store' | 'store_address'>): Promise<Shop> {
   try {
-    const [business, stores] = await Promise.all([get<Business>('business'), get<Shop['store'][]>('stores')]);
-    return { business, store: stores[0] };
+    return { business: await get<Business>('business'), store: { name: doc.store, address: doc.store_address } };
   } catch (error) {
     const saved = await read<CounterData>(`data:${me.business_id}`);
     if (saved) return saved;
@@ -191,6 +190,42 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
 export function printDocument(doc: Printable, shop: Shop, paper: Printers['paper']) {
   if (paper === 'A4') printOn(<Sheet doc={doc} shop={shop} />, 210, 297);
   else printOn(<Receipt doc={doc} shop={shop} narrow={paper === '58'} />, Number(paper));
+}
+
+// ---- Delivery challan for a transfer ----
+
+export interface Transfer {
+  id: string; number: string; at: string; note: string; from_store: string; to_store: string; from_name: string; to_name: string;
+  sent_by: string; ended_at: string | null; ended_by: string | null; ended_note: string | null;
+  state: 'on_the_way' | 'received' | 'cancelled'; missing: number;
+}
+export interface TransferLine { line: number; item_id: string; name: string; hsn: string; unit: string; qty: number; received: number | null; cost?: number | null }
+
+export function printTransfer(doc: Transfer & { lines: TransferLine[] }, business: Business, addresses: Record<string, string>) {
+  const priced = doc.lines.every((line) => line.cost != null);
+  const place = (title: string, name: string, id: string) => <p>{title}: <b>{name}</b> {addresses[id]}</p>;
+  printOn(
+    <div className="sheet">
+      <h1>{business.name}</h1>
+      {business.gstin && <p>GSTIN {business.gstin}</p>}
+      <h2>Delivery Challan</h2>
+      <p>Stock transfer between our own stores. Not a sale.</p>
+      <div className="details">
+        <p>No. <b>{doc.number}</b></p><p>{when(doc.at)}</p>
+        {place('From', doc.from_name, doc.from_store)}{place('To', doc.to_name, doc.to_store)}
+      </div>
+      <table className="lines">
+        <thead><tr><th>#</th><th>Item</th><th>HSN</th><th>Qty</th>{priced && <><th>Rate</th><th>Value</th></>}</tr></thead>
+        <tbody>{doc.lines.map((line) => (
+          <tr key={line.line}><td>{line.line}</td><td>{line.name}</td><td>{line.hsn}</td><td>{quantity(line.qty)} {line.unit}</td>
+            {priced && <><td>{money(line.cost!)}</td><td>{money(times(line.cost!, line.qty))}</td></>}</tr>
+        ))}</tbody>
+      </table>
+      {priced && <table className="sums"><tbody><tr className="grand"><td>Total value</td>
+        <td>{rupees(sum(doc.lines.map((line) => times(line.cost!, line.qty))))}</td></tr></tbody></table>}
+      {doc.note && <p>{doc.note}</p>}
+      <p className="sign">Sent by {doc.sent_by}<br /><br /><br />Received by</p>
+    </div>, 210, 297);
 }
 
 // ---- Barcode labels ----

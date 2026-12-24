@@ -10,10 +10,10 @@ interface Today {
 }
 
 export function HomePage() {
-  const { me, can } = useMe();
+  const { me, store, can } = useMe();
   const { data, error } = useLoad<Today>('reports/today');
   return (
-    <Page title={`Today at ${me.business}`}>
+    <Page title={`Today at ${me.stores.length > 1 && store ? store.name : me.business}`}>
       {!data ? <Loading error={error} /> : <>
         <div className="tiles">
           <Tile label="Sales today">{rupees(data.sales)}<small>{data.bills} {data.bills === 1 ? 'bill' : 'bills'}</small></Tile>
@@ -34,6 +34,7 @@ export function HomePage() {
 interface SalesRow { label: string; bills?: number; sales?: number; returns?: number; qty?: number; unit?: string; total: number }
 
 export function SalesPage() {
+  const { several } = useMe();
   const [period, setPeriod] = useState(thisMonth);
   const [by, setBy] = useState('day');
   const { data, error } = useLoad<SalesRow[]>(`reports/sales?${query(period)}&by=${by}`);
@@ -41,6 +42,7 @@ export function SalesPage() {
     day: { title: 'Day', get: (row: SalesRow) => row.label, show: (row: SalesRow) => day(row.label) },
     item: { title: 'Item', get: (row: SalesRow) => row.label },
     cashier: { title: 'Cashier', get: (row: SalesRow) => row.label },
+    store: { title: 'Store', get: (row: SalesRow) => row.label },
     payment: { title: 'Received by', get: (row: SalesRow) => METHODS[row.label] },
   }[by]!;
   const middle: Column<SalesRow>[] = by === 'item'
@@ -54,7 +56,7 @@ export function SalesPage() {
     <Page title="Sales report">
       <div className="filters">
         <PeriodPick value={period} onChange={setPeriod} />
-        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ['item', 'Item'], ['cashier', 'Cashier'], ['payment', 'Payment method']]} />
+        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ['item', 'Item'], ['cashier', 'Cashier'], ['payment', 'Payment method'], ...(several ? [['store', 'Store'] as [string, string]] : [])]} />
       </div>
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row, place) => `${row.label}${place}`} name={`Sales by ${by}`} total empty="No sales in this period."

@@ -1,14 +1,15 @@
 // Shared building blocks for every screen.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { get, type Me } from './api';
+import { get, type Me, type StoreName } from './api';
 import { day, downloadCsv, isoDay, METHODS, parseDecimal, percent, plain, quantity, rupees, when } from './format';
 
 // ---- Who is signed in ----
 
-export const MeContext = createContext<Me>(null!);
+/** The store that the screens are about, or null for all of them together. */
+export const MeContext = createContext<{ me: Me; store: StoreName | null }>(null!);
 export function useMe() {
-  const me = useContext(MeContext);
-  return { me, can: (permission: string) => me.permissions.includes(permission) };
+  const { me, store } = useContext(MeContext);
+  return { me, store, several: !store, can: (permission: string) => me.permissions.includes(permission) };
 }
 
 // ---- Loading and saving ----
@@ -344,6 +345,9 @@ export interface Column<T> {
   kind?: 'money' | 'qty' | 'rate' | 'count' | 'time' | 'day';
   show?: (row: T) => ReactNode;
 }
+
+/** For lists that show all stores together. */
+export const storeColumn = { title: 'Store', get: (row: { store: string }) => row.store };
 
 const FORMATS: Record<string, (value: never) => string> = {
   money: rupees, qty: quantity, rate: percent, count: (n: number) => n.toLocaleString('en-IN'), time: when, day,

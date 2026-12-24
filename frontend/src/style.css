@@ -31,6 +31,7 @@ fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: .8rem; min-widt
 .shell > main { padding: 1.2rem 1.6rem 3rem; min-width: 0; max-width: 1500px; }
 nav { background: #12393c; color: #dfeaea; padding: 1rem .6rem; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 nav .brand { font-weight: 650; font-size: 1.05rem; padding: 0 .6rem .4rem; color: #fff; }
+nav .store { display: block; margin: 0 .6rem .4rem; width: calc(100% - 1.2rem); font-weight: 600; }
 nav h2 { font-size: .78rem; font-weight: 600; color: #9dbab9; margin: .9rem .6rem .15rem; }
 nav a { display: block; color: inherit; text-decoration: none; padding: .32rem .6rem; border-radius: 5px; }
 nav a:hover { background: #1c4b4f; } nav a[aria-current] { background: #fff; color: #12393c; font-weight: 600; }

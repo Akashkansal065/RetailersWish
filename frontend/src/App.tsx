@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ApiError, get, Offline, onSignedOut, post, type Me } from './api';
+import { ApiError, chooseStore, get, Offline, onSignedOut, post, type Me, type StoreName } from './api';
 import { forget, read, unsent, write } from './device';
 import { BillsPage, ReturnsPage } from './pages/Bills';
 import { CounterPage } from './pages/Counter';
@@ -11,9 +11,10 @@ import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
 import { MovesPage, StockPage } from './pages/Stock';
+import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext, Text } from './ui';
 
-interface Tab { path: string; label: string; group: string; page: () => ReactNode; needs?: string[]; hidden?: boolean }
+interface Tab { path: string; label: string; group: string; page: (props: { onStores: () => void }) => ReactNode; needs?: string[]; hidden?: boolean; severalStores?: boolean }
 
 // Hiding a tab is only a convenience. The server checks the same permissions on every request.
 const TABS: Tab[] = [
@@ -25,6 +26,7 @@ const TABS: Tab[] = [
   { path: 'labels', label: 'Barcode labels', group: 'Goods', page: LabelsPage, needs: ['items.list.view'] },
   { path: 'stock', label: 'Stock on hand', group: 'Goods', page: StockPage, needs: ['stock.levels.view'] },
   { path: 'moves', label: 'Stock movements', group: 'Goods', page: MovesPage, needs: ['stock.adjustments.view'] },
+  { path: 'transfers', label: 'Transfers', group: 'Goods', page: TransfersPage, needs: ['stock.transfers.view'], severalStores: true },
   { path: 'purchases', label: 'Purchases', group: 'Goods', page: PurchasesPage, needs: ['purchases.bills.view'] },
   { path: 'new-purchase', label: 'Add supplier bill', group: 'Goods', page: NewPurchasePage, needs: ['purchases.bills.edit'], hidden: true },
   { path: 'customers', label: 'Customers', group: 'People', page: () => <PartiesPage key="customer" kind="customer" />, needs: ['customers.list.view'] },
@@ -36,7 +38,7 @@ const TABS: Tab[] = [
   { path: 'profit', label: 'Gross profit', group: 'Reports', page: ProfitPage, needs: ['reports.profit.view'] },
   { path: 'gst', label: 'GST summary', group: 'Reports', page: GstPage, needs: ['reports.gst.view'] },
   { path: 'business', label: 'Business details', group: 'Settings', page: BusinessPage, needs: ['business.details.view'] },
-  { path: 'store', label: 'Store', group: 'Settings', page: StorePage, needs: ['stores.list.view'] },
+  { path: 'store', label: 'Stores', group: 'Settings', page: StorePage, needs: ['stores.list.view'] },
   { path: 'staff', label: 'Staff', group: 'Settings', page: StaffPage, needs: ['staff.people.view'] },
   { path: 'roles', label: 'Roles and permissions', group: 'Settings', page: RolesPage, needs: ['staff.roles.view'] },
   { path: 'history', label: 'Change history', group: 'Settings', page: HistoryPage, needs: ['history.changes.view'] },
@@ -48,6 +50,7 @@ const here = () => location.hash.replace(/^#\/?/, '').split('?')[0];
 
 export function App() {
   const [me, setMe] = useState<Me | null>();
+  const [chosen, setChosen] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -55,15 +58,25 @@ export function App() {
     void start();
   }, []);
 
+  async function open(signedIn: Me) {
+    // Someone limited to a store needs no choice: the server knows it.
+    const saved = signedIn.store_id ? null : await read<string>(`store:${signedIn.business_id}`);
+    const store = signedIn.stores.some((one) => one.id === saved) ? saved! : null;
+    chooseStore(store);
+    setChosen(store);
+    setMe(signedIn);
+  }
+
   async function start() {
+    chooseStore(null);
     try {
       const signedIn = await get<Me>('me');
       await write('me', signedIn);
-      setMe(signedIn);
+      await open(signedIn);
     } catch (problem) {
       if (problem instanceof Offline) {
         const saved = await read<Me>('me'); // Someone was signed in here, so billing can go on.
-        if (saved) return setMe(saved);
+        if (saved) return open(saved);
       }
       if (!(problem instanceof ApiError && problem.status === 401)) setError((problem as Error).message);
       setMe(null);
@@ -72,7 +85,18 @@ export function App() {
 
   if (me === undefined) return null;
   if (!me) return <SignIn problem={error} onDone={() => { setError(''); void start(); }} />;
-  return <MeContext.Provider key={me.id} value={me}><Shell me={me} onOut={() => { void forget('me'); setMe(null); }} /></MeContext.Provider>;
+  const only = me.store_id ?? (me.stores.length === 1 ? me.stores[0].id : chosen);
+  const store = me.stores.find((one) => one.id === only) ?? null;
+  const choose = (id: string | null) => {
+    chooseStore(id);
+    setChosen(id);
+    void write(`store:${me.business_id}`, id);
+  };
+  return (
+    <MeContext.Provider key={me.id} value={{ me, store }}>
+      <Shell me={me} store={store} onStore={choose} onStores={() => void start()} onOut={() => { void forget('me'); setMe(null); }} />
+    </MeContext.Provider>
+  );
 }
 
 function SignIn({ onDone, problem }: { onDone: () => void; problem: string }) {
@@ -99,8 +123,11 @@ function SignIn({ onDone, problem }: { onDone: () => void; problem: string }) {
   );
 }
 
-function Shell({ me, onOut }: { me: Me; onOut: () => void }) {
-  const tabs = TABS.filter((tab) => !tab.needs || tab.needs.some((one) => me.permissions.includes(one)));
+function Shell({ me, store, onStore, onStores, onOut }: {
+  me: Me; store: StoreName | null; onStore: (id: string | null) => void; onStores: () => void; onOut: () => void;
+}) {
+  const tabs = TABS.filter((tab) => (!tab.needs || tab.needs.some((one) => me.permissions.includes(one)))
+    && (!tab.severalStores || me.stores.length > 1));
   const [path, setPath] = useState(here);
   const [menu, setMenu] = useState(false);
   const [leaving, setLeaving] = useState<number>();
@@ -118,6 +145,12 @@ function Shell({ me, onOut }: { me: Me; onOut: () => void }) {
       <button className="menu-button" aria-expanded={menu} onClick={() => setMenu(!menu)}>☰ {tab.label}</button>
       <nav className={menu ? 'open' : ''}>
         <div className="brand">{me.business}</div>
+        {me.stores.length > 1 && (me.store_id ? <div className="store">{store?.name}</div> : (
+          <select className="store" aria-label="Store" value={store?.id ?? ''} onChange={(event) => onStore(event.target.value || null)}>
+            <option value="">All stores</option>
+            {me.stores.map((one) => <option key={one.id} value={one.id}>{one.name}</option>)}
+          </select>
+        ))}
         {groups.map((group) => (
           <div key={group} className="group">
             {group && <h2>{group}</h2>}
@@ -129,7 +162,7 @@ function Shell({ me, onOut }: { me: Me; onOut: () => void }) {
         <div className="who"><b>{me.name}</b><small>{me.role}</small>
           <button onClick={() => void unsent(me.business_id).then((bills) => setLeaving(bills.length))}>Sign out</button></div>
       </nav>
-      <main><Current key={tab.path} /></main>
+      <main><Current key={`${tab.path} ${store?.id}`} onStores={onStores} /></main>
       {leaving !== undefined && (
         <Dialog title="Sign out?" onClose={() => setLeaving(undefined)}>
           <Form label="Sign out" onCancel={() => setLeaving(undefined)} save={async () => { await post('logout'); onOut(); }}>

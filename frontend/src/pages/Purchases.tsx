@@ -4,7 +4,7 @@ import { read, write } from '../device';
 import { isoDay, percent, rupees } from '../format';
 import { onTop, roundOff, sum, taxOf, times } from '../taxes';
 import {
-  Amount, Dialog, Finder, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, query, Table, Tag, Text, thisMonth,
+  Amount, Dialog, Finder, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth,
   useLoad, useMe,
 } from '../ui';
 import { DocumentDialog } from './Bills';
@@ -14,11 +14,11 @@ import { PartyForm, type Party } from './Parties';
 
 interface Row {
   id: string; kind: 'purchase' | 'purchase_return'; number: string; at: string; party_name: string; supplier_ref: string;
-  supplier_date: string | null; total: number; made_by: string; original_number: string | null;
+  supplier_date: string | null; total: number; made_by: string; original_number: string | null; store: string;
 }
 
 export function PurchasesPage() {
-  const { can } = useMe();
+  const { can, several } = useMe();
   const [period, setPeriod] = useState(thisMonth);
   const [open, setOpen] = useState<Row>();
   const { data, error, reload } = useLoad<Row[]>(`purchases?${query(period)}`);
@@ -34,6 +34,7 @@ export function PurchasesPage() {
           { title: 'Kind', get: (row) => (row.kind === 'purchase' ? 'Purchase' : `Return of ${row.original_number}`),
             show: (row) => (row.kind === 'purchase' ? 'Purchase' : <Tag>Return of {row.original_number}</Tag>) },
           { title: 'By', get: (row) => row.made_by },
+          ...(several ? [storeColumn] : []),
           { title: 'Total', get: (row) => (row.kind === 'purchase' ? row.total : -row.total), kind: 'money' },
         ]} total />
       )}
@@ -56,7 +57,7 @@ const blank = (): Draft => ({
 });
 
 export function NewPurchasePage() {
-  const { me, can } = useMe();
+  const { me, can, several } = useMe();
   const items = useLoad<Item[]>('items');
   const suppliers = useLoad<Party[]>(can('suppliers.list.view') ? 'suppliers' : null);
   const shop = useLoad<Business>(can('business.details.view') ? 'business' : null);
@@ -71,6 +72,7 @@ export function NewPurchasePage() {
   if (!can('suppliers.list.view') || !can('items.list.view')) {
     return <Page title="Add supplier bill"><p>Your role also needs to see items and suppliers to add a supplier bill.</p></Page>;
   }
+  if (several) return <Page title="Add supplier bill"><p>The goods go into one store. Choose that store at the top of the menu.</p></Page>;
   if (!draft || !items.data || !suppliers.data) return <Page title="Add supplier bill"><Loading error={items.error ?? suppliers.error} /></Page>;
   const set = (part: Partial<Draft>) => setDraft((old) => ({ ...old!, ...part }));
   const change = (id: string, part: Partial<DraftLine>) =>

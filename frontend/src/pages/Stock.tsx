@@ -2,16 +2,16 @@ import { useState } from 'react';
 import { post } from '../api';
 import { quantity } from '../format';
 import {
-  Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, Table, Tag, Text, useLoad, useMe,
+  Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, storeColumn, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
-interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; value?: number | null }
-interface Move { id: string; at: string; item: string; unit: string; qty: number; kind: string; note: string; number: string | null; by: string }
+interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; value?: number | null }
+interface Move { id: string; at: string; item: string; unit: string; qty: number; kind: string; note: string; number: string | null; by: string; store: string }
 
 const isLow = (row: Level) => row.stock < 0 || (row.low_stock > 0 && row.stock <= row.low_stock);
 
 export function StockPage() {
-  const { can } = useMe();
+  const { me, can, several } = useMe();
   const { data, error, reload } = useLoad<Level[]>('stock');
   const [search, setSearch] = useState('');
   const [low, setLow] = useState(location.hash.includes('low'));
@@ -20,18 +20,20 @@ export function StockPage() {
   if (search) rows = matches(rows, search);
   if (low) rows = rows.filter(isLow);
   return (
-    <Page title="Stock on hand" actions={can('stock.adjustments.edit')
+    <Page title="Stock on hand" actions={can('stock.adjustments.edit') && !several
       && <button className="primary" onClick={() => setCorrect(true)}>Count or correct stock</button>}>
       <div className="filters">
         <input type="search" autoFocus aria-label="Search" placeholder="Scan or type a name" value={search} onChange={(e) => setSearch(e.target.value)} />
         <label className="check"><input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} /> Only low stock</label>
       </div>
+      {several && <p className="quiet">All stores together. Choose one store at the top of the menu to count or correct its stock.</p>}
       {!data ? <Loading error={error} /> : (
         <Table rows={rows} rowKey={(row) => row.id} name="Stock" total={can('items.cost.view')} empty={low ? 'Nothing is running low.' : 'No items found.'} columns={[
           { title: 'Item', get: (row) => row.name, show: (row) => <>{row.name} {row.stock < 0 ? <Tag tone="warn">Below zero</Tag> : isLow(row) && <Tag tone="warn">Low</Tag>}</> },
           { title: 'Barcode', get: (row) => row.barcode },
           { title: 'Stock', get: (row) => row.stock, kind: 'qty' },
           { title: 'Unit', get: (row) => row.unit },
+          ...(me.stores.length > 1 ? [{ title: 'On the way', get: (row: Level) => row.on_the_way || null, kind: 'qty' as const }] : []),
           { title: 'Warn at', get: (row) => row.low_stock || null, kind: 'qty' },
           ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: Level) => row.value, kind: 'money' as const }] : []),
         ]} />
@@ -79,10 +81,11 @@ function Correct({ levels, onClose }: { levels: Level[]; onClose: () => void }) 
 const KINDS: Record<string, string> = {
   opening: 'Opening stock', adjustment: 'Correction', sale: 'Sold', sale_return: 'Returned by customer',
   purchase: 'Purchased', purchase_return: 'Sent back to supplier',
+  transfer_out: 'Sent to another store', transfer_in: 'Came by transfer',
 };
 
 export function MovesPage() {
-  const { can } = useMe();
+  const { can, several } = useMe();
   const levels = useLoad<Level[]>(can('stock.levels.view') ? 'stock' : null);
   const [item, setItem] = useState<Level>();
   const { data, error } = useLoad<Move[]>(`stock/moves?limit=500${item ? `&item_id=${item.id}` : ''}`);
@@ -101,6 +104,7 @@ export function MovesPage() {
           { title: 'Change', get: (row) => row.qty, kind: 'qty', show: (row) => `${row.qty > 0 ? '+' : ''}${quantity(row.qty)} ${row.unit}` },
           { title: 'Why', get: (row) => `${KINDS[row.kind]}${row.number ? ` ${row.number}` : ''}${row.note ? ` (${row.note})` : ''}` },
           { title: 'By', get: (row) => row.by },
+          ...(several ? [storeColumn] : []),
         ]} />
       )}
     </Page>

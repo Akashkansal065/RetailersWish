@@ -131,7 +131,7 @@ def test_cashiers_see_their_own_bills_and_no_cost(shop):
     assert ravi.get(f"/api/bills/{owners['id']}").status_code == 404
     assert "cost" not in shop.ok("GET", f"/api/bills/{own['id']}", ravi)["lines"][0]
     assert shop.ok("GET", f"/api/bills/{own['id']}")["lines"][0]["cost"] == 7000
-    for reply in ("/api/items", "/api/stock", "/api/counter-data"):
+    for reply in ("/api/items", "/api/stock", f"/api/counter-data?code={shop.counter}"):
         text = json.dumps(shop.ok("GET", reply, ravi))
         assert "cost" not in text and '"value"' not in text
 

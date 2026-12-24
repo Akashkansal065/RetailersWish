@@ -2,15 +2,15 @@ import { useState } from 'react';
 import { post } from '../api';
 import { METHODS, rupees, when } from '../format';
 import {
-  Amount, Confirm, Dialog, Form, Loading, MethodPick, Page, PeriodPick, query, Table, Tag, Text, thisMonth, Tile, today,
+  Amount, Confirm, Dialog, Form, Loading, MethodPick, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth, Tile, today,
   useLoad, useMe,
 } from '../ui';
 
-interface Expense { id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean }
+interface Expense { id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string }
 const CATEGORIES = ['Rent', 'Salaries', 'Electricity', 'Transport', 'Packing', 'Repairs', 'Tea and snacks', 'Phone and internet', 'Cash taken by owner', 'Cash put in the bank'];
 
 export function ExpensesPage() {
-  const { can } = useMe();
+  const { can, several } = useMe();
   const [period, setPeriod] = useState(thisMonth);
   const [adding, setAdding] = useState(false);
   const [cancel, setCancel] = useState<Expense>();
@@ -26,6 +26,7 @@ export function ExpensesPage() {
           { title: 'Note', get: (row) => row.note },
           { title: 'Paid by', get: (row) => METHODS[row.method] },
           { title: 'Entered by', get: (row) => row.by },
+          ...(several ? [storeColumn] : []),
           { title: 'Amount', get: (row) => (row.cancelled ? 0 : row.amount), kind: 'money' },
           { title: ' ', get: () => '', show: (row) => edit && !row.cancelled && <button className="plain link" onClick={() => setCancel(row)}>Cancel</button> },
         ]} />
@@ -67,10 +68,11 @@ interface ClosingData {
 const NOTES = [500, 200, 100, 50, 20, 10, 5, 2, 1];
 
 export function ClosingPage() {
-  const { can } = useMe();
-  const { data, error, reload } = useLoad<ClosingData>('closing');
+  const { can, several } = useMe();
+  const { data, error, reload } = useLoad<ClosingData>(several ? null : 'closing');
   const [counting, setCounting] = useState(false);
   const [done, setDone] = useState<{ expected: number; counted: number; difference: number }>();
+  if (several) return <Page title="Cash closing"><p>Each store closes its own cash. Choose one store at the top of the menu.</p></Page>;
   if (!data) return <Page title="Cash closing"><Loading error={error} /></Page>;
   const { now, past } = data;
   return (
@@ -133,13 +135,14 @@ function CountForm({ onSaved, onClose }: { onSaved: (result: { expected: number;
 
 interface Book {
   totals: { method: string; money_in: number; money_out: number }[];
-  entries: { id: string; at: string; kind: string; method: string; amount: number; category: string; note: string; by: string; number: string | null; party: string }[];
+  entries: { id: string; at: string; kind: string; method: string; amount: number; category: string; note: string; by: string; number: string | null; party: string; store: string }[];
 }
 const ONE: Record<string, string> = {
   sale: 'Bill', refund: 'Refund', customer_payment: 'Customer payment', supplier_payment: 'Supplier payment', purchase: 'Purchase', expense: 'Expense', reversal: 'Cancelled',
 };
 
 export function DaybookPage() {
+  const { several } = useMe();
   const [period, setPeriod] = useState(today);
   const { data, error } = useLoad<Book>(`daybook?${query(period)}`);
   return (
@@ -158,6 +161,7 @@ export function DaybookPage() {
           { title: 'In', get: (row) => (row.amount > 0 ? row.amount : null), kind: 'money' },
           { title: 'Out', get: (row) => (row.amount < 0 ? -row.amount : null), kind: 'money' },
           { title: 'Entered by', get: (row) => row.by },
+          ...(several ? [storeColumn] : []),
         ]} />
       </>}
     </Page>

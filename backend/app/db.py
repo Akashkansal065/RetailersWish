@@ -47,6 +47,11 @@ def act_as(db: Connection, business_id: UUID, user_id: UUID) -> None:
     )
 
 
+def limit_to_store(db: Connection, store_id: UUID | None) -> None:
+    """Show and accept only this store's stock, documents and money. None means every store."""
+    db.execute("SELECT set_config('app.store_id', %s, true)", (str(store_id or ""),))
+
+
 @contextmanager
 def transaction(pool: ConnectionPool) -> Iterator[Connection]:
     with pool.connection() as db:

@@ -18,14 +18,16 @@ from app import documents
 from app.core import (
     Caller,
     between,
+    every_store,
     financial_year,
     fingerprint,
     held_by,
     lock,
     needs,
-    only_store,
+    one_store,
     today,
 )
+from app.db import limit_to_store
 from app.documents import Line
 from app.fields import MAX_AMOUNT, Gstin, Name, Note, Paise, Qty, StateCode
 from app.items import list_items
@@ -51,29 +53,44 @@ class NewCounter(BaseModel):
 def take_counter(body: NewCounter, caller: Counter):
     """Give this device its own bill number series for a counter."""
     lock(caller, "counters")
+    store = one_store(caller)
     row = caller.db.execute(
-        "SELECT code FROM counters WHERE device_id = %s AND name = %s", (body.device_id, body.name)
+        "SELECT code, store_id FROM counters WHERE device_id = %s AND name = %s AND store_id = %s",
+        (body.device_id, body.name, store),
     ).fetchone()
     if not row:
-        count = caller.db.execute("SELECT count(*) AS n FROM counters").fetchone()["n"]
+        with every_store(caller):  # The number series is shared by all stores.
+            count = caller.db.execute("SELECT count(*) AS n FROM counters").fetchone()["n"]
         if count >= 999:
             raise HTTPException(409, "This shop has used all 999 bill number series")
         row = caller.db.execute(
             "INSERT INTO counters (business_id, store_id, code, name, device_id, user_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING code",
-            (caller.business_id, only_store(caller), f"S{count + 1}", body.name, body.device_id,
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING code, store_id",
+            (caller.business_id, store, f"S{count + 1}", body.name, body.device_id,
              caller.user_id),
         ).fetchone()
     return row
 
 
 @router.get("/api/counter-data")
-def counter_data(caller: Counter, code: str = ""):
+def counter_data(caller: Counter, code: str):
     """Everything a counter keeps so that it can bill without internet."""
+    with every_store(caller):
+        counter = caller.db.execute(
+            "SELECT c.store_id, s.name FROM counters c JOIN stores s ON s.id = c.store_id "
+            "WHERE c.code = %s", (code,),
+        ).fetchone()
+    if not counter:
+        raise HTTPException(404, "This counter is not set up")
+    if caller.home and caller.home != counter["store_id"]:
+        raise HTTPException(403, f"This counter belongs to {counter['name']}, not to your store")
+    # A counter always shows its own store, whichever one the other screens show.
+    caller.store = counter["store_id"]
+    limit_to_store(caller.db, caller.store)
     year = financial_year(datetime.now(UTC))
     last = caller.db.execute(
         "SELECT max(number) AS number FROM documents WHERE kind = 'sale' AND number LIKE %s",
-        (f"{code.replace('%', '').replace('_', '')}/{year}/%",),
+        (f"{code}/{year}/%",),
     ).fetchone()["number"]
     return {
         "business": caller.db.execute(
@@ -81,7 +98,7 @@ def counter_data(caller: Counter, code: str = ""):
             "FROM businesses"
         ).fetchone(),
         "store": caller.db.execute(
-            "SELECT name, address FROM stores ORDER BY created_at LIMIT 1"
+            "SELECT id, name, address FROM stores WHERE id = %s", (caller.store,)
         ).fetchone(),
         "items": list_items(caller, active_only=True),
         "customers": caller.db.execute(
@@ -242,7 +259,13 @@ def save_bill(caller: Caller, bill: Bill) -> str:
 @router.post("/api/bills")
 def receive_bills(bills: Annotated[list[dict], Field(max_length=100)], caller: Counter):
     """Save bills from a counter. Each is judged alone, so one bad bill cannot hold up
-    the rest, and sending a bill again changes nothing."""
+    the rest, and sending a bill again changes nothing. Each goes to its counter's store,
+    even if the person sending it works elsewhere by now."""
+    with every_store(caller):
+        return save_bills(caller, bills)
+
+
+def save_bills(caller: Caller, bills: list[dict]) -> list[dict]:
     results = []
     for raw in bills:
         result = {"id": raw.get("id"), "status": "refused"}
@@ -281,9 +304,9 @@ def bills(
         period = (datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))
     return caller.db.execute(
         "SELECT d.id, d.number, d.at, d.party_name, d.total, d.flags, u.name AS made_by, "
-        "       coalesce((SELECT sum(r.total) FROM documents r WHERE r.original_id = d.id), 0)"
+        "       s.name AS store, coalesce((SELECT sum(r.total) FROM documents r WHERE r.original_id = d.id), 0)"
         "         ::bigint AS returned "
-        "FROM documents d JOIN users u ON u.id = d.user_id "
+        "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "WHERE d.kind = 'sale' AND d.at >= %(start)s AND d.at < %(end)s "
         "  AND (%(all)s OR d.user_id = %(me)s) AND (NOT %(check)s OR d.flags <> '{}') "
         "  AND (%(search)s = '' OR strpos(lower(d.number), lower(%(search)s)) > 0 "
@@ -326,8 +349,9 @@ def returns(
 ):
     return caller.db.execute(
         "SELECT d.id, d.number, d.at, d.party_name, d.total, d.note, o.number AS bill, "
-        "       u.name AS made_by "
+        "       u.name AS made_by, s.name AS store "
         "FROM documents d JOIN documents o ON o.id = d.original_id JOIN users u ON u.id = d.user_id "
+        "JOIN stores s ON s.id = d.store_id "
         "WHERE d.kind = 'sale_return' AND d.at >= %s AND d.at < %s ORDER BY d.at DESC",
         between(start, end),
     ).fetchall()

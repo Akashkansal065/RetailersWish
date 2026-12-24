@@ -58,21 +58,26 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
 
 interface Store { id: string; name: string; address: string }
 
-export function StorePage() {
+export function StorePage({ onStores }: { onStores: () => void }) {
+  const [adding, setAdding] = useState(false);
   const { can } = useMe();
   const { data, error, reload } = useLoad<Store[]>('stores');
   return (
-    <Page title="Store">
+    <Page title="Stores" actions={can('stores.list.edit') && <button className="primary" onClick={() => setAdding(true)}>Add store</button>}>
+      <p className="quiet">Every store shares the items, prices, customers, suppliers and GSTIN, so all of them must be in the same state.
+        Stock, bills and cash are separate.</p>
       {!data ? <Loading error={error} /> : data.map((store) => (
-        <div className="card narrow" key={store.id}><StoreForm store={store} edit={can('stores.list.edit')} onSaved={reload} /></div>
+        <div className="card narrow" key={store.id}><StoreForm store={store} edit={can('stores.list.edit')} onSaved={() => { reload(); onStores(); }} /></div>
       ))}
+      {adding && <Dialog title="Add store" onClose={() => setAdding(false)}>
+        <StoreForm edit onSaved={() => { setAdding(false); reload(); onStores(); }} /></Dialog>}
     </Page>
   );
 }
 
-function StoreForm({ store, edit, onSaved }: { store: Store; edit: boolean; onSaved: () => void }) {
-  const [name, setName] = useState(store.name);
-  const [address, setAddress] = useState(store.address);
+function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onSaved: () => void }) {
+  const [name, setName] = useState(store?.name ?? '');
+  const [address, setAddress] = useState(store?.address ?? '');
   const [saved, setSaved] = useState(false);
   const fields = (
     <fieldset disabled={!edit}>
@@ -81,7 +86,11 @@ function StoreForm({ store, edit, onSaved }: { store: Store; edit: boolean; onSa
     </fieldset>
   );
   if (!edit) return fields;
-  return <Form save={async () => { await patch(`stores/${store.id}`, { name, address }); setSaved(true); onSaved(); }}>{fields}{saved && <p className="good" role="status">Saved.</p>}</Form>;
+  return <Form save={async () => {
+    await (store ? patch(`stores/${store.id}`, { name, address }) : post('stores', { name, address }));
+    setSaved(true);
+    onSaved();
+  }}>{fields}{saved && <p className="good" role="status">Saved.</p>}</Form>;
 }
 
 // ---- Printing on this device ----
@@ -102,7 +111,7 @@ export function PrintingPage() {
 
 // ---- Staff ----
 
-interface Person { id: string; username: string; name: string; role_id: string; role: string; active: boolean }
+interface Person { id: string; username: string; name: string; role_id: string; role: string; active: boolean; store_id: string | null; store: string | null }
 interface Role { id: string; name: string; is_owner: boolean; permissions: string[]; people: number }
 
 export function StaffPage() {
@@ -121,6 +130,7 @@ export function StaffPage() {
           { title: 'Name', get: (row) => row.name },
           { title: 'Username', get: (row) => row.username },
           { title: 'Role', get: (row) => row.role },
+          ...(me.stores.length > 1 ? [{ title: 'Store', get: (row: Person) => row.store ?? 'All stores' }] : []),
           { title: 'Can sign in', get: (row) => (row.active ? 'Yes' : 'No'), show: (row) => (row.active ? 'Yes' : <Tag tone="warn">No</Tag>) },
         ]} />
       )}
@@ -130,7 +140,9 @@ export function StaffPage() {
 }
 
 function PersonDialog({ person, roles, onClose, onSaved }: { person?: Person; roles: Role[]; onClose: () => void; onSaved: () => void }) {
+  const { me } = useMe();
   const [name, setName] = useState(person?.name ?? '');
+  const [store, setStore] = useState(person ? person.store_id ?? '' : me.store_id ?? '');
   const [username, setUsername] = useState('');
   const [role, setRole] = useState(person?.role_id ?? '');
   const [password, setPassword] = useState('');
@@ -141,18 +153,20 @@ function PersonDialog({ person, roles, onClose, onSaved }: { person?: Person; ro
     <Dialog title={person ? person.name : 'Add person'} onClose={onClose}>
       <Form onCancel={onClose} save={async () => {
         if (person) {
-          if (name !== person.name || role !== person.role_id || active !== person.active) {
-            await patch(`users/${person.id}`, { name, role_id: role, active });
+          if (name !== person.name || role !== person.role_id || active !== person.active || store !== (person.store_id ?? '')) {
+            await patch(`users/${person.id}`, { name, role_id: role, active, store_id: store || null });
           }
           if (password) await post(`users/${person.id}/password`, { password });
         } else {
-          await post('users', { name, username, role_id: role, password });
+          await post('users', { name, username, role_id: role, password, store_id: store || null });
         }
         onSaved();
       }}>
         <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus />
         {!person && <Text label="Username" value={username} onChange={setUsername} required autoComplete="off" pattern="\s*[A-Za-z0-9._\-]{2,40}\s*" title="Letters, digits, dots, dashes" />}
         <Pick label="Role" value={role} onChange={setRole} required options={[...(person ? [] : [['', 'Choose'] as [string, string]]), ...options]} />
+        {me.stores.length > 1 && !me.store_id && <Pick label="Works in" value={store} onChange={setStore}
+          options={[['', 'All stores'], ...me.stores.map((one) => [one.id, one.name] as [string, string])]} />}
         <Text label={person ? 'New password' : 'Password'} type="password" value={password} onChange={setPassword} required={!person} minLength={8} autoComplete="new-password"
           hint={person ? 'Leave empty to keep the old one. A new one signs them out everywhere.' : 'At least 8 characters'} />
         {person && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Can sign in</label>}

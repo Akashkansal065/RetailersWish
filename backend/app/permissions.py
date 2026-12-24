@@ -31,6 +31,7 @@ CATALOGUE = {
         "tabs": {
             "levels": _tab("Stock on hand", "view"),
             "adjustments": _tab("Stock movements and corrections", "view", "edit"),
+            "transfers": _tab("Transfers between stores", "view", "edit"),
         },
     },
     "purchases": {
@@ -86,6 +87,13 @@ ALL = frozenset(
     for action in details["actions"]
 )
 
+# These reach past one store, so people limited to a store never have them,
+# whatever their role says.
+WHOLE_BUSINESS = frozenset({
+    "business.details.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
+    "history.changes.view",
+})
+
 # The change history shows old and new values, so each entry also needs the view
 # permission of every tab that its data belongs to. Ledger tables are not listed:
 # they are never edited, so they have no history.
@@ -109,7 +117,8 @@ STARTER_ROLES = {
     "Manager": _CASHIER | {
         "billing.bills.view", "billing.discounts.edit", "billing.returns.view",
         "billing.returns.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
-        "stock.adjustments.edit", "purchases.bills.view", "purchases.bills.edit",
+        "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit",
+        "purchases.bills.view", "purchases.bills.edit",
         "customers.list.edit", "customers.payments.edit", "suppliers.list.view",
         "suppliers.list.edit", "suppliers.payments.edit", "money.expenses.view",
         "money.expenses.edit", "money.closing.view", "money.closing.edit", "money.daybook.view",

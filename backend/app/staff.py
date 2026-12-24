@@ -56,6 +56,11 @@ def edit_business(body: BusinessEdit, caller: Annotated[Caller, needs("business.
         ) from None
 
 
+class NewStore(BaseModel):
+    name: Name
+    address: Address = ""
+
+
 class StoreEdit(BaseModel):
     name: Name = None
     address: Address = None
@@ -64,6 +69,17 @@ class StoreEdit(BaseModel):
 @router.get("/api/stores")
 def stores(caller: Annotated[Caller, needs("stores.list.view")]):
     return caller.db.execute("SELECT id, name, address FROM stores ORDER BY name").fetchall()
+
+
+@router.post("/api/stores", status_code=201)
+def add_store(body: NewStore, caller: Annotated[Caller, needs("stores.list.edit")]):
+    try:
+        return caller.db.execute(
+            "INSERT INTO stores (business_id, name, address) VALUES (%s, %s, %s) RETURNING id",
+            (caller.business_id, body.name, body.address),
+        ).fetchone()
+    except UniqueViolation:
+        raise HTTPException(409, "Another store has this name") from None
 
 
 @router.patch("/api/stores/{store_id}", status_code=204)
@@ -185,12 +201,14 @@ class NewUser(BaseModel):
     username: Username
     name: Name
     role_id: UUID
+    store_id: UUID | None = None  # Without one, the person works in every store.
     password: Password
 
 
 class UserEdit(BaseModel):
     name: Name = None
     role_id: UUID = None
+    store_id: UUID | None = None
     active: bool = None
 
 
@@ -203,19 +221,43 @@ EditPeople = Annotated[Caller, needs("staff.people.edit")]
 
 def refuse_senior_user(caller: Caller, user_id: UUID) -> None:
     role = caller.db.execute(
-        "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
-        "WHERE u.id = %s", (user_id,)
+        "SELECT r.is_owner, r.permissions, u.store_id FROM users u "
+        "JOIN roles r ON r.id = u.role_id WHERE u.id = %s", (user_id,)
     ).fetchone()
-    if not role:
+    if not role or (caller.home and role["store_id"] != caller.home):
         raise HTTPException(404, "Not found")
     refuse_more_access(caller, role)
+
+
+def refuse_other_store(caller: Caller, store_id: UUID | None) -> None:
+    if caller.home and store_id != caller.home:
+        raise HTTPException(403, "You can only add people to your own store")
+    if store_id and not caller.db.execute(
+        "SELECT 1 FROM stores WHERE id = %s", (store_id,)
+    ).fetchone():
+        raise HTTPException(404, "No such store")
+
+
+def check_owners(caller: Caller) -> None:
+    owners = caller.db.execute(
+        "SELECT count(*) FILTER (WHERE u.active) AS active, "
+        "       count(*) FILTER (WHERE u.store_id IS NOT NULL) AS limited "
+        "FROM users u JOIN roles r ON r.id = u.role_id WHERE r.is_owner"
+    ).fetchone()
+    if not owners["active"]:
+        raise HTTPException(409, "The business needs at least one active owner")
+    if owners["limited"]:
+        raise HTTPException(409, "An owner always works in every store")
 
 
 @router.get("/api/users")
 def users(caller: Annotated[Caller, needs("staff.people.view")]):
     return caller.db.execute(
-        "SELECT u.id, u.username, u.name, u.role_id, r.name AS role, u.active "
-        "FROM users u JOIN roles r ON r.id = u.role_id ORDER BY u.active DESC, u.name"
+        "SELECT u.id, u.username, u.name, u.role_id, r.name AS role, u.active, u.store_id, "
+        "       s.name AS store "
+        "FROM users u JOIN roles r ON r.id = u.role_id LEFT JOIN stores s ON s.id = u.store_id "
+        "WHERE %(home)s::uuid IS NULL OR u.store_id = %(home)s "
+        "ORDER BY u.active DESC, u.name", {"home": caller.home},
     ).fetchall()
 
 
@@ -223,15 +265,18 @@ def users(caller: Annotated[Caller, needs("staff.people.view")]):
 def add_user(body: NewUser, caller: EditPeople):
     lock_staff(caller)
     refuse_more_access(caller, find_role(caller, body.role_id))
+    refuse_other_store(caller, body.store_id)
     try:
-        return caller.db.execute(
-            "INSERT INTO users (business_id, username, name, role_id, password_hash) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (caller.business_id, body.username, body.name, body.role_id,
+        added = caller.db.execute(
+            "INSERT INTO users (business_id, username, name, role_id, store_id, password_hash) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (caller.business_id, body.username, body.name, body.role_id, body.store_id,
              hash_password(body.password)),
         ).fetchone()
     except UniqueViolation:
         raise HTTPException(409, "This username is already taken") from None
+    check_owners(caller)
+    return added
 
 
 @router.patch("/api/users/{user_id}", status_code=204)
@@ -240,13 +285,10 @@ def edit_user(user_id: UUID, body: UserEdit, caller: EditPeople):
     refuse_senior_user(caller, user_id)
     if body.role_id:
         refuse_more_access(caller, find_role(caller, body.role_id))
+    if "store_id" in body.model_fields_set:
+        refuse_other_store(caller, body.store_id)
     update(caller, "users", user_id, body)
-    owners = caller.db.execute(
-        "SELECT count(*) AS n FROM users u JOIN roles r ON r.id = u.role_id "
-        "WHERE r.is_owner AND u.active"
-    ).fetchone()["n"]
-    if not owners:
-        raise HTTPException(409, "The business needs at least one active owner")
+    check_owners(caller)
     if body.active is False:
         end_sessions(caller, user_id)
 

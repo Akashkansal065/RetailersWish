@@ -72,7 +72,7 @@ try {
   await owner.getByLabel('Largest discount').fill('10');
   await save(owner);
   await owner.getByText('Saved. Counters').waitFor();
-  await go(owner, 'Store');
+  await go(owner, 'Stores');
   await owner.getByLabel('Address on bills').fill('12 Market Road\nPune 411001');
   await save(owner);
   await owner.getByText('Saved.').waitFor();
@@ -177,7 +177,7 @@ try {
   // ---- The cashier bills ----
   const till = await device('ravi');
   const tabs = await till.getByRole('navigation').getByRole('link').allTextContents();
-  assert.deepEqual(tabs, ['Make bills', 'Bills', 'Items', 'Barcode labels', 'Stock on hand', 'Customers', 'Business details', 'Store', 'Printing', 'My account']);
+  assert.deepEqual(tabs, ['Make bills', 'Bills', 'Items', 'Barcode labels', 'Stock on hand', 'Customers', 'Business details', 'Stores', 'Printing', 'My account']);
   done('a cashier sees only the tabs of the cashier role');
 
   await go(till, 'Make bills');
@@ -339,6 +339,51 @@ try {
   assert.ok(!fewer.includes('Items') && !fewer.includes('Stock on hand') && fewer.includes('Make bills'));
   assert.equal(await till.evaluate(() => fetch('/api/items').then((answer) => answer.status)), 403);
   done('a tab taken from a role disappears, and the server refuses it too');
+
+  // ---- A second store ----
+  await go(owner, 'Stores');
+  await owner.getByRole('button', { name: 'Add store' }).click();
+  await owner.getByRole('dialog').getByLabel('Store name').fill('Station Road');
+  await owner.getByRole('dialog').getByLabel('Address on bills').fill('4 Station Road, Pune');
+  await save(owner);
+  const nav = owner.getByRole('navigation');
+  await nav.getByLabel('Store', { exact: true }).selectOption('Asha Stores');
+  await go(owner, 'Transfers');
+  await owner.getByRole('button', { name: 'Send stock' }).click();
+  await owner.getByLabel('Send to').selectOption('Station Road');
+  await owner.getByLabel('Items to send').focus();
+  await scan(owner, '8901234567890');
+  await scan(owner, '8901234567890');
+  await picture(owner, 'transfer-send');
+  await save(owner, 'Send');
+  await owner.getByText('Transfer T/').waitFor();
+  await owner.getByRole('button', { name: 'Print delivery challan' }).click();
+  await owner.waitForFunction(() => window.prints > 0 && document.getElementById('print').textContent.includes('Delivery Challan'));
+  await paper(owner, 'print-challan', 100);
+  await owner.getByRole('button', { name: 'Close', exact: true }).click();
+  await nav.getByLabel('Store', { exact: true }).selectOption('Station Road');
+  await owner.getByRole('button', { name: /^T\// }).click();
+  await owner.getByRole('button', { name: 'Receive' }).click();
+  await owner.getByLabel(/^Arrived/).fill('1');
+  await owner.getByLabel('What happened to the rest').fill('One was damaged');
+  await save(owner, 'Receive');
+  await owner.getByText('On arrival').waitFor();
+  await picture(owner, 'transfer-received');
+  await owner.getByRole('button', { name: 'Close', exact: true }).click();
+  await owner.getByText('1 did not arrive').waitFor();
+  assert.equal(server.sql("SELECT sum(qty) FROM stock_moves m JOIN stores s ON s.id = m.store_id WHERE s.name = 'Station Road'"), '1000');
+  await go(owner, 'Bills');
+  await owner.getByText('No bills here.').waitFor();
+  await go(owner, 'Make bills');
+  await owner.getByText('Set up this counter').waitFor();
+  await nav.getByLabel('Store', { exact: true }).selectOption('All stores');
+  await go(owner, 'Sales');
+  await owner.getByLabel('Group by').selectOption('Store');
+  await table(owner).getByText('Asha Stores').waitFor();
+  await go(owner, 'Staff');
+  await table(owner).getByText('All stores').first().waitFor();
+  await picture(owner, 'staff-stores');
+  done('a second store gets stock by transfer, and keeps its own bills');
 
   await till.setViewportSize({ width: 390, height: 844 });
   await till.getByLabel('Scan or search items').focus();

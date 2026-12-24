@@ -4,7 +4,7 @@ import { financialYear } from './format';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
 export interface CounterData {
-  business: Business; store: { name: string; address: string }; items: Item[]; customers: Customer[];
+  business: Business; store: { id: string; name: string; address: string }; items: Item[]; customers: Customer[];
   last_seq: { year: string; seq: number };
 }
 export interface Counter { code: string; name: string; business_id: string }
@@ -80,6 +80,7 @@ export async function takeCounter(name: string, me: Me): Promise<Counter> {
   }
   const { code } = await post<{ code: string }>('counters', { name, device_id: device });
   const counter = { code, name, business_id: me.business_id };
+  await forget(`data:${me.business_id}`); // It may be about another store.
   await write(`counter:${me.business_id}`, counter);
   void navigator.storage?.persist?.(); // Ask the browser not to clear unsent bills.
   return counter;

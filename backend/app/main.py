@@ -10,7 +10,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import items, money, parties, purchases, reports, sales, staff
+from app import items, money, parties, purchases, reports, sales, staff, transfers
 from app.core import SignedIn
 from app.db import act_as, open_pool, transaction
 from app.fields import Password, ShopCode, Username
@@ -30,7 +30,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="RetailersWish", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
-ROUTERS = [m.router for m in (staff, items, parties, sales, purchases, money, reports)]
+ROUTERS = [m.router for m in (
+    staff, items, parties, sales, purchases, transfers, money, reports,
+)]
 for router in ROUTERS:
     app.include_router(router)
 
@@ -112,7 +114,10 @@ def me(caller: SignedIn):
         "WHERE u.id = %s",
         (caller.user_id,),
     ).fetchone()
-    return {**user, "permissions": sorted(caller.permissions)}
+    stores = caller.db.execute("SELECT id, name FROM stores ORDER BY created_at").fetchall()
+    return {
+        **user, "permissions": sorted(caller.permissions), "store_id": caller.home, "stores": stores,
+    }
 
 
 class OwnPassword(BaseModel):

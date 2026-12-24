@@ -8,7 +8,17 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app import documents
-from app.core import IST, Caller, between, financial_year, fingerprint, lock, needs, only_store
+from app.core import (
+    IST,
+    Caller,
+    between,
+    every_store,
+    financial_year,
+    fingerprint,
+    lock,
+    needs,
+    one_store,
+)
 from app.documents import Line
 from app.fields import MAX_AMOUNT, Note, Paise, Qty
 from app.money import Payment, record
@@ -48,8 +58,9 @@ class Purchase(BaseModel):
 def purchases(start: date, end: date, caller: See):
     return caller.db.execute(
         "SELECT d.id, d.kind, d.number, d.at, d.party_name, d.supplier_ref, d.supplier_date, "
-        "       d.total, d.note, u.name AS made_by, o.number AS original_number "
-        "FROM documents d JOIN users u ON u.id = d.user_id "
+        "       d.total, d.note, u.name AS made_by, o.number AS original_number, "
+        "       s.name AS store "
+        "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "LEFT JOIN documents o ON o.id = d.original_id "
         "WHERE d.kind IN ('purchase', 'purchase_return') AND d.at >= %s AND d.at < %s "
         "ORDER BY d.at DESC", between(start, end),
@@ -72,7 +83,8 @@ def add_purchase(body: Purchase, caller: Edit):
     if done := documents.saved_before(caller, body.id, request_hash):
         return done
     supplier = find_party(caller, body.supplier_id, "supplier")
-    refuse_second_entry(caller, body)
+    with every_store(caller):
+        refuse_second_entry(caller, body)
     business = caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()
     items = {
         row["id"]: row for row in caller.db.execute(
@@ -102,7 +114,7 @@ def add_purchase(body: Purchase, caller: Edit):
             f"is ₹{body.total / 100:.2f}. Up to ₹10 is accepted as rounding.",
         )
 
-    store, now = only_store(caller), datetime.now(UTC)
+    store, now = one_store(caller), datetime.now(UTC)
     saved = documents.save(caller, {
         "id": body.id, "store_id": store, "kind": "purchase",
         "number": documents.next_number(caller, "P", now), "at": now,

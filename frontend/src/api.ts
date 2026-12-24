@@ -9,7 +9,14 @@ export class Offline extends Error {
 export interface Me {
   id: string; username: string; name: string; role: string; business: string;
   shop_code: string; business_id: string; permissions: string[];
+  store_id: string | null; // the only store this person works in, or null for every store
+  stores: StoreName[];
 }
+export interface StoreName { id: string; name: string }
+
+let chosenStore: string | null = null;
+/** From now on every request is about this store, or about all of them. */
+export const chooseStore = (id: string | null) => { chosenStore = id; };
 
 let signedOut = () => {};
 export const onSignedOut = (action: () => void) => { signedOut = action; };
@@ -29,7 +36,10 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   try {
     response = await fetch(`/api/${path}`, {
       method,
-      headers: body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
+      headers: {
+        ...(body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' }),
+        ...(chosenStore ? { 'X-Store': chosenStore } : {}),
+      },
       body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
       signal: AbortSignal.timeout(body instanceof Blob ? 120_000 : 20_000),
     });
@@ -66,7 +76,7 @@ export interface Line {
 }
 /** A saved bill, purchase or return as the server sends it. */
 export interface Document {
-  id: string; kind: 'sale' | 'sale_return' | 'purchase' | 'purchase_return';
+  id: string; kind: 'sale' | 'sale_return' | 'purchase' | 'purchase_return'; store: string; store_address: string;
   number: string; at: string; made_by: string; party_id: string | null;
   party_name: string; party_gstin: string | null; place: string; gst_scheme: Business['gst_scheme'];
   original_number: string | null; supplier_ref: string | null; supplier_date: string | null;

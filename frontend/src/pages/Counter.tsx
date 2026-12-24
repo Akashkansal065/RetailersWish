@@ -21,10 +21,11 @@ const EMPTY: Cart = {
 interface Held { at: string; cart: Cart }
 
 export function CounterPage() {
-  const { me } = useMe();
+  const { me, store } = useMe();
   const [counter, setCounter] = useState<Counter | null>();
   const [data, setData] = useState<CounterData>();
   const [error, setError] = useState('');
+  const [moving, setMoving] = useState(false);
 
   const refresh = useCallback(async (from: Counter) => {
     try {
@@ -53,8 +54,9 @@ export function CounterPage() {
   }, [counter, refresh]);
 
   if (counter === undefined) return null;
-  if (counter === null) {
-    return <SetUp onReady={(ready) => { setCounter(ready); void refresh(ready); }} />;
+  const elsewhere = data && store && data.store.id !== store.id ? data.store.name : '';
+  if (counter === null || moving || (elsewhere && me.store_id)) {
+    return <SetUp from={elsewhere} onReady={(ready) => { setMoving(false); setData(undefined); setCounter(ready); void refresh(ready); }} />;
   }
   if (!data) {
     return (
@@ -65,15 +67,20 @@ export function CounterPage() {
       </Page>
     );
   }
-  return <Billing counter={counter} data={data} problem={error} onRefresh={() => refresh(counter)} />;
+  return <>{elsewhere && (
+    <div className="warning">This device makes bills for <b>{elsewhere}</b>, not for {store!.name}.{' '}
+      <button className="plain link" onClick={() => setMoving(true)}>Set it up for {store!.name}</button></div>
+  )}<Billing counter={counter} data={data} problem={error} onRefresh={() => refresh(counter)} /></>;
 }
 
-function SetUp({ onReady }: { onReady: (counter: Counter) => void }) {
-  const { me } = useMe();
+function SetUp({ from, onReady }: { from: string; onReady: (counter: Counter) => void }) {
+  const { me, store, several } = useMe();
   const [name, setName] = useState('Counter 1');
+  if (several) return <Page title="Set up this counter"><p>Choose this device's store at the top of the menu.</p></Page>;
   return (
     <Page title="Set up this counter">
       <div className="card narrow">
+        {from && <p>This device made bills for {from}. It gets a new bill number series for {store!.name}. Bills not sent yet still go to {from}.</p>}
         <Form label="Start billing" save={async () => onReady(await takeCounter(name, me))}>
           <Text label="Counter name" value={name} onChange={setName} required maxLength={120} autoFocus
             hint="Each device gets its own bill number series, so two counters never use the same number." />
@@ -230,7 +237,7 @@ function Billing({ counter, data, problem, onRefresh }: {
     <div className="counter">
       <section>
         <header className="page-head">
-          <h1>{counter.name} <Tag>{counter.code}</Tag></h1>
+          <h1>{counter.name} <Tag>{counter.code}</Tag>{me.stores.length > 1 && <Tag>{data.store.name}</Tag>}</h1>
           <div className="actions">
             <button className="plain" onClick={() => setDialog('bills')}>
               {!online && <Tag tone="warn">No internet, billing works</Tag>}

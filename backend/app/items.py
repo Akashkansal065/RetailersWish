@@ -14,7 +14,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError
 
-from app.core import Caller, lock, needs, only_store, update
+from app.core import Caller, every_store, lock, needs, one_store, update
 from app.fields import Name, Note, Paise
 
 router = APIRouter()
@@ -91,14 +91,14 @@ def refuse_cost(caller: Caller, body: BaseModel) -> None:
         raise HTTPException(403, "Your role does not allow setting the cost price")
 
 
-def insert_item(caller: Caller, item: NewItem, store: UUID) -> None:
+def insert_item(caller: Caller, item: NewItem) -> None:
     values = item.model_dump(exclude={"opening"}) | {"business_id": caller.business_id}
     caller.db.execute(
         f"INSERT INTO items ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
         list(values.values()),
     )
     if item.opening:
-        move(caller, store, item.id, item.opening, "opening")
+        move(caller, one_store(caller), item.id, item.opening, "opening")
 
 
 def move(caller: Caller, store: UUID, item_id: UUID, qty: int, kind: str, note: str = "",
@@ -117,7 +117,7 @@ def add_item(body: NewItem, caller: EditItems):
     if caller.db.execute("SELECT 1 FROM items WHERE id = %s", (body.id,)).fetchone():
         return {"id": body.id}
     try:
-        insert_item(caller, body, only_store(caller))
+        insert_item(caller, body)
     except UniqueViolation:
         raise HTTPException(409, "Another item has this name or barcode") from None
     return {"id": body.id}
@@ -292,10 +292,9 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
 
     result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "saved": False}
     if save and not errors:
-        store = only_store(caller)
         try:
             for item in new:
-                insert_item(caller, item, store)
+                insert_item(caller, item)
             for item_id, item in changed:
                 # Opening stock is only for new items. Existing stock needs a correction.
                 sent = item.model_dump(include=item.model_fields_set - {"opening", "id"})
@@ -310,13 +309,21 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
 
 # ---- Stock ----
 
+# What other stores have sent of item i that has not been received yet.
+ON_THE_WAY = (
+    "SELECT sum(l.qty) FROM transfer_lines l JOIN transfers t ON t.id = l.transfer_id "
+    "WHERE l.item_id = i.id AND (current_store() IS NULL OR t.to_store = current_store()) "
+    "  AND NOT EXISTS (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id)"
+)
+
 
 @router.get("/api/stock")
 def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
     show_cost = caller.can("items.cost.view")
     rows = caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.low_stock, i.cost, "
-        "       coalesce(sum(m.qty), 0)::bigint AS stock "
+        "       coalesce(sum(m.qty), 0)::bigint AS stock, coalesce((" + ON_THE_WAY + "), 0)"
+        "         ::bigint AS on_the_way "
         "FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id "
         "GROUP BY i.id HAVING i.active OR coalesce(sum(m.qty), 0) <> 0 ORDER BY i.name"
     ).fetchall()
@@ -343,18 +350,21 @@ def correct_stock(
     if (body.counted is None) == (body.change is None):
         raise HTTPException(422, "Enter either the counted quantity or the change")
     lock(caller, body.item_id)
-    if caller.db.execute("SELECT 1 FROM stock_moves WHERE id = %s", (body.id,)).fetchone():
+    with every_store(caller):
+        done = caller.db.execute("SELECT 1 FROM stock_moves WHERE id = %s", (body.id,)).fetchone()
+    if done:
         return
+    store = one_store(caller)
     if not caller.db.execute("SELECT 1 FROM items WHERE id = %s", (body.item_id,)).fetchone():
         raise HTTPException(404, "No such item")
     change = body.change
     if change is None:
         change = body.counted - caller.db.execute(
-            "SELECT coalesce(sum(qty), 0)::bigint AS n FROM stock_moves WHERE item_id = %s",
-            (body.item_id,),
+            "SELECT coalesce(sum(qty), 0)::bigint AS n FROM stock_moves WHERE item_id = %s "
+            "AND store_id = %s", (body.item_id, store),
         ).fetchone()["n"]
     if change:
-        move(caller, only_store(caller), body.item_id, change, "adjustment", body.reason, body.id)
+        move(caller, store, body.item_id, change, "adjustment", body.reason, body.id)
 
 
 @router.get("/api/stock/moves")
@@ -364,9 +374,11 @@ def stock_moves(
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ):
     return caller.db.execute(
-        "SELECT m.id, m.at, i.name AS item, i.unit, m.qty, m.kind, m.note, d.number, u.name AS by "
+        "SELECT m.id, m.at, i.name AS item, i.unit, m.qty, m.kind, m.note, "
+        "       coalesce(d.number, t.number) AS number, u.name AS by, s.name AS store "
         "FROM stock_moves m JOIN items i ON i.id = m.item_id JOIN users u ON u.id = m.user_id "
-        "LEFT JOIN documents d ON d.id = m.document_id "
+        "JOIN stores s ON s.id = m.store_id LEFT JOIN documents d ON d.id = m.document_id "
+        "LEFT JOIN transfers t ON t.id = m.transfer_id "
         "WHERE %(item)s::uuid IS NULL OR m.item_id = %(item)s "
         "ORDER BY m.at DESC LIMIT %(limit)s", {"item": item_id, "limit": limit},
     ).fetchall()

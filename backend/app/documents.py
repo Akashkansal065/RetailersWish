@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app.core import Caller, financial_year, lock
+from app.core import Caller, every_store, financial_year, lock
 from app.fields import MAX_AMOUNT
 from app.taxes import Tax, divide, round_off
 
@@ -35,9 +35,10 @@ def saved_before(caller: Caller, document_id: UUID, request_hash: bytes) -> dict
     Two copies arriving together wait for each other here.
     """
     lock(caller, document_id)
-    row = caller.db.execute(
-        "SELECT id, number, total, request_hash FROM documents WHERE id = %s", (document_id,)
-    ).fetchone()
+    with every_store(caller):
+        row = caller.db.execute(
+            "SELECT id, number, total, request_hash FROM documents WHERE id = %s", (document_id,)
+        ).fetchone()
     if row and row.pop("request_hash") != request_hash:
         raise HTTPException(409, "Something different was already saved with this ID")
     return row
@@ -101,8 +102,9 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
 def load(caller: Caller, document_id: UUID, kind: str) -> dict:
     """One document with its lines, payments, and how much of each line came back."""
     document = caller.db.execute(
-        "SELECT d.*, u.name AS made_by, o.number AS original_number "
-        "FROM documents d JOIN users u ON u.id = d.user_id "
+        "SELECT d.*, u.name AS made_by, o.number AS original_number, "
+        "       s.name AS store, s.address AS store_address "
+        "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "LEFT JOIN documents o ON o.id = d.original_id "
         "WHERE d.id = %s AND d.kind = %s", (document_id, kind),
     ).fetchone()

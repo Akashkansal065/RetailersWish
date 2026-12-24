@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter
 
-from app.core import Caller, between, day_start, needs, today
+from app.core import Caller, between, day_start, every_store, needs, today
 
 router = APIRouter()
 
@@ -55,7 +55,7 @@ def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
 
 @router.get("/api/reports/sales")
 def sales_report(
-    start: date, end: date, by: Literal["day", "item", "cashier", "payment"],
+    start: date, end: date, by: Literal["day", "item", "cashier", "payment", "store"],
     caller: Annotated[Caller, needs("reports.sales.view")],
 ):
     period = dates(start, end)
@@ -73,14 +73,15 @@ def sales_report(
             f"JOIN items i ON i.id = l.item_id WHERE {SALES} "
             "GROUP BY i.id ORDER BY total DESC, i.name", period,
         ).fetchall()
-    label = DAY if by == "day" else "u.name"
-    group = DAY if by == "day" else "u.id"
+    label = {"day": DAY, "cashier": "u.name", "store": "s.name"}[by]
+    group = {"day": DAY, "cashier": "u.id", "store": "s.id"}[by]
     return caller.db.execute(
         f"SELECT {label} AS label, count(*) FILTER (WHERE d.kind = 'sale') AS bills, "
         "  coalesce(sum(d.total) FILTER (WHERE d.kind = 'sale'), 0)::bigint AS sales, "
         "  coalesce(sum(d.total) FILTER (WHERE d.kind = 'sale_return'), 0)::bigint AS returns, "
         f" sum({SIGN} * d.total)::bigint AS total "
-        f"FROM documents d JOIN users u ON u.id = d.user_id WHERE {SALES} "
+        f"FROM documents d JOIN users u ON u.id = d.user_id "
+        f"JOIN stores s ON s.id = d.store_id WHERE {SALES} "
         f"GROUP BY {group} ORDER BY 1", period,
     ).fetchall()
 
@@ -108,8 +109,14 @@ def profit_report(
 def gst_report(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")]):
     """The figures an accountant needs for GSTR-1 and GSTR-3B, laid out in that order.
 
-    Purchases are counted by the date on the supplier's bill.
+    Purchases are counted by the date on the supplier's bill. Returns are filed for the
+    whole GSTIN, so this covers every store whichever one is chosen.
     """
+    with every_store(caller):
+        return gst_figures(caller, start, end)
+
+
+def gst_figures(caller: Caller, start: date, end: date) -> dict:
     period = dates(start, end) | {"large": LARGE_B2C, "first": start, "last": end}
     sums = ", ".join(
         f"sum({SIGN} * l.{part})::bigint AS {part}" for part in ("taxable", "cgst", "sgst", "igst")

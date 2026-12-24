@@ -1,17 +1,19 @@
 """What every route shares: who is asking, what they may do, and saving once."""
 
 import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Cookie, Depends, HTTPException, Request
+from fastapi import Cookie, Depends, Header, HTTPException, Request
 from psycopg import Connection
 from pydantic import BaseModel
 
-from app.db import act_as, transaction
-from app.permissions import ALL
+from app.db import act_as, limit_to_store, transaction
+from app.permissions import ALL, WHOLE_BUSINESS
 from app.security import token_hash
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -24,12 +26,18 @@ class Caller:
     business_id: UUID
     is_owner: bool
     permissions: frozenset[str]
+    home: UUID | None  # the only store this person may work in, or None for every store
+    store: UUID | None  # the store this request is about, or None for every store
 
     def can(self, permission: str) -> bool:
         return permission in self.permissions
 
 
-def signed_in(request: Request, session: Annotated[str | None, Cookie()] = None):
+def signed_in(
+    request: Request,
+    session: Annotated[str | None, Cookie()] = None,
+    x_store: Annotated[UUID | None, Header()] = None,
+):
     if not session:
         raise HTTPException(401, "Please sign in")
     with transaction(request.app.state.pool) as db:
@@ -39,11 +47,19 @@ def signed_in(request: Request, session: Annotated[str | None, Cookie()] = None)
         act_as(db, found["business_id"], found["user_id"])
         # Read on every request, so a changed role takes effect at once.
         role = db.execute(
-            "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
-            "WHERE u.id = %s", (found["user_id"],)
+            "SELECT r.is_owner, r.permissions, u.store_id FROM users u "
+            "JOIN roles r ON r.id = u.role_id WHERE u.id = %s", (found["user_id"],)
         ).fetchone()
+        home = role["store_id"]
+        if x_store and home and x_store != home:
+            raise HTTPException(403, "Your account is for another store. Reload the page.")
+        if x_store and not db.execute("SELECT 1 FROM stores WHERE id = %s", (x_store,)).fetchone():
+            raise HTTPException(404, "No such store")
+        store = x_store or home
+        limit_to_store(db, store)
+        permissions = held_by(role) - (WHOLE_BUSINESS if home else frozenset())
         yield Caller(
-            db, found["user_id"], found["business_id"], role["is_owner"], held_by(role)
+            db, found["user_id"], found["business_id"], role["is_owner"], permissions, home, store
         )
 
 
@@ -83,9 +99,27 @@ def update(caller: Caller, table: str, row_id: UUID, body: BaseModel) -> None:
         raise HTTPException(404, "Not found")
 
 
-def only_store(caller: Caller) -> UUID:
-    """The first release has one store per business."""
-    return caller.db.execute("SELECT id FROM stores ORDER BY created_at LIMIT 1").fetchone()["id"]
+def one_store(caller: Caller) -> UUID:
+    """The store that a change belongs to. A business with one store never has to say."""
+    if caller.store:
+        return caller.store
+    stores = caller.db.execute("SELECT id FROM stores LIMIT 2").fetchall()
+    if len(stores) > 1:
+        raise HTTPException(422, "Choose one store at the top of the menu first")
+    return stores[0]["id"]
+
+
+@contextmanager
+def every_store(caller: Caller) -> Iterator[None]:
+    """For checks that must see the whole business, such as whether an ID was used before.
+
+    After an error the request ends, so the limit is only put back on success.
+    """
+    before, caller.store = caller.store, None
+    limit_to_store(caller.db, None)
+    yield
+    caller.store = before
+    limit_to_store(caller.db, before)
 
 
 def fingerprint(body: BaseModel) -> bytes:
