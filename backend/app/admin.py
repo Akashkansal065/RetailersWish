@@ -1,0 +1,87 @@
+"""Commands for whoever runs the server. They need ADMIN_DATABASE_URL.
+
+python -m app.admin create-business --code sharma-kirana --name "Sharma Kirana" \
+    --owner "Anita Sharma" --username anita
+python -m app.admin reset-password --code sharma-kirana --username anita
+"""
+
+import argparse
+import os
+import sys
+from getpass import getpass
+
+import psycopg
+from pydantic import TypeAdapter, ValidationError
+
+from app.fields import Name, Password, ShopCode, Username
+from app.security import hash_password
+
+
+def clean(kind, value: str, label: str) -> str:
+    try:
+        return TypeAdapter(kind).validate_python(value)
+    except ValidationError as error:
+        sys.exit(f"{label}: {error.errors()[0]['msg']}")
+
+
+def ask_password() -> str:
+    if not sys.stdin.isatty():
+        return clean(Password, sys.stdin.readline().rstrip("\n"), "Password")
+    password = clean(Password, getpass("Password: "), "Password")
+    if getpass("Same password again: ") != password:
+        sys.exit("The two passwords are different")
+    return password
+
+
+def create_business(db, args) -> None:
+    code = clean(ShopCode, args.code, "Shop code")
+    username = clean(Username, args.username, "Username")
+    name = clean(Name, args.name, "Name")
+    owner = clean(Name, args.owner, "Owner")
+    password = ask_password()
+    try:
+        business = db.execute(
+            "INSERT INTO businesses (code, name) VALUES (%s, %s) RETURNING id", (code, name)
+        ).fetchone()[0]
+    except psycopg.errors.UniqueViolation:
+        sys.exit(f"The shop code {code} is already taken")
+    db.execute("INSERT INTO stores (business_id, name) VALUES (%s, %s)", (business, name))
+    db.execute(
+        "INSERT INTO users (business_id, username, name, role, password_hash) "
+        "VALUES (%s, %s, %s, 'owner', %s)",
+        (business, username, owner, hash_password(password)),
+    )
+    print(f"Created {name}. Sign in with shop code {code} and username {username}.")
+
+
+def reset_password(db, args) -> None:
+    password = ask_password()
+    user = db.execute(
+        "UPDATE users u SET password_hash = %s FROM businesses b "
+        "WHERE b.id = u.business_id AND b.code = %s AND u.username = %s RETURNING u.id",
+        (hash_password(password), args.code.lower(), args.username.lower()),
+    ).fetchone()
+    if not user:
+        sys.exit("No such user")
+    db.execute("DELETE FROM sessions WHERE user_id = %s", user)
+    print("Password changed. The user is signed out everywhere.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m app.admin")
+    commands = parser.add_subparsers(required=True)
+    create = commands.add_parser("create-business")
+    for option in ("--code", "--name", "--owner", "--username"):
+        create.add_argument(option, required=True)
+    create.set_defaults(run=create_business)
+    reset = commands.add_parser("reset-password")
+    for option in ("--code", "--username"):
+        reset.add_argument(option, required=True)
+    reset.set_defaults(run=reset_password)
+    args = parser.parse_args()
+    with psycopg.connect(os.environ["ADMIN_DATABASE_URL"]) as db:
+        args.run(db, args)
+
+
+if __name__ == "__main__":
+    main()
