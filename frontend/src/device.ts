@@ -1,0 +1,224 @@
+// What a counter keeps on its own device so that it can bill without internet.
+import { get as fetchFrom, post, type Batch, type Business, type Credit, type Customer, type Delivery, type Item, type Line, type Me, type OfferUsed, type Payment } from './api';
+import { financialYear } from './format';
+import type { Offer } from './offers';
+import { inside, roundOff, sum, taxOf, times } from './taxes';
+
+export interface CounterData {
+  business: Business; store: { id: string; name: string; address: string }; items: Item[]; customers: Customer[];
+  salespeople?: { id: string; name: string }[]; offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
+  last_seq: { year: string; seq: number };
+}
+export interface Counter { code: string; name: string; business_id: string }
+export interface Bill {
+  id: string; counter: string; seq: number; number: string; at: string; user_id: string;
+  party_id: string | null; party_name: string; party_gstin: string | null; place: string;
+  interstate: boolean; gst_scheme: Business['gst_scheme']; lines: Line[]; round_off: number;
+  total: number; payments: Payment[]; credits?: Credit[]; points?: Points | null; offers?: OfferUsed[]; note: string;
+  order_id?: string | null; advance?: number; salesperson_id?: string | null; delivery?: Delivery | null;
+}
+export interface Points { points: number; amount: number }
+export interface StoredBill {
+  id: string; business_id: string; cashier: string; state: 'waiting' | 'sent' | 'refused';
+  reason?: string; bill: Bill; earned?: number;
+}
+
+let opening: Promise<IDBDatabase> | undefined;
+function database(): Promise<IDBDatabase> {
+  opening ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open('retailerswish', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('settings');
+      request.result.createObjectStore('sequences');
+      request.result.createObjectStore('bills', { keyPath: 'id' }).createIndex('state', 'state');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  return opening;
+}
+
+/** Runs work and resolves only once the browser says the data is on disk. */
+async function transact<T>(
+  stores: string | string[], mode: IDBTransactionMode, work: (tx: IDBTransaction, done: (value: T) => void) => void,
+): Promise<T> {
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(stores, mode, { durability: 'strict' });
+    let result: T;
+    tx.oncomplete = () => resolve(result);
+    tx.onabort = () => reject(tx.error ?? new Error('The device could not save this'));
+    work(tx, (value) => { result = value; });
+  });
+}
+
+export const read = <T>(key: string) => transact<T | undefined>('settings', 'readonly', (tx, done) => {
+  const request = tx.objectStore('settings').get(key);
+  request.onsuccess = () => done(request.result);
+});
+export const write = (key: string, value: unknown) =>
+  transact<void>('settings', 'readwrite', (tx) => { tx.objectStore('settings').put(value, key); });
+export const forget = (key: string) =>
+  transact<void>('settings', 'readwrite', (tx) => { tx.objectStore('settings').delete(key); });
+
+const billsIn = (state: StoredBill['state']) =>
+  transact<StoredBill[]>('bills', 'readonly', (tx, done) => {
+    const request = tx.objectStore('bills').index('state').getAll(state);
+    request.onsuccess = () => done(request.result);
+  });
+
+/** Bills that the server does not have yet, for one shop. */
+export async function unsent(businessId: string): Promise<StoredBill[]> {
+  const bills = [...await billsIn('waiting'), ...await billsIn('refused')];
+  return bills.filter((one) => one.business_id === businessId)
+    .sort((a, b) => a.bill.at.localeCompare(b.bill.at));
+}
+
+// ---- Setting up ----
+
+export async function takeCounter(name: string, me: Me): Promise<Counter> {
+  let device = await read<string>('device');
+  if (!device) {
+    device = crypto.randomUUID();
+    await write('device', device);
+  }
+  const { code } = await post<{ code: string }>('counters', { name, device_id: device });
+  const counter = { code, name, business_id: me.business_id };
+  await forget(`data:${me.business_id}`); // It may be about another store.
+  await write(`counter:${me.business_id}`, counter);
+  void navigator.storage?.persist?.(); // Ask the browser not to clear unsent bills.
+  return counter;
+}
+
+export async function refreshData(counter: Counter): Promise<CounterData> {
+  const data = await fetchFrom<CounterData>(`counter-data?code=${counter.code}`);
+  await write(`data:${counter.business_id}`, data);
+  // Never number below what the server already has, for example after the browser
+  // was restored from an old backup.
+  const key = `${counter.business_id}/${counter.code}/${data.last_seq.year}`;
+  await transact<void>('sequences', 'readwrite', (tx) => {
+    const store = tx.objectStore('sequences');
+    const request = store.get(key);
+    request.onsuccess = () => {
+      if ((request.result ?? 0) < data.last_seq.seq) store.put(data.last_seq.seq, key);
+    };
+  });
+  return data;
+}
+
+// ---- Making a bill ----
+
+export interface Draft {
+  lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; points: Points | null; offers: OfferUsed[]; note: string;
+  order: { id: string } | null; advance: number; salesperson: string; delivery: Delivery | null;
+}
+
+export function totals(lines: Line[], interstate: boolean) {
+  const nets = lines.map((line) => times(line.price, line.qty) - line.discount);
+  const net = sum(nets);
+  const taxes = lines.map((line, place) => inside(nets[place], line.gst_bp, interstate));
+  return {
+    nets, taxes, net,
+    discount: sum(lines.map((line) => line.discount)),
+    taxable: sum(taxes.map((tax) => tax.taxable)),
+    tax: sum(taxes.map(taxOf)),
+    round_off: roundOff(net),
+    total: net + roundOff(net),
+  };
+}
+
+/**
+ * Takes the next number and stores the bill in one step. Either both happen or
+ * neither does, even with two tabs open or a power cut in the middle.
+ */
+export function storeBill(draft: Draft, counter: Counter, business: Business, me: Me): Promise<StoredBill> {
+  const now = new Date();
+  const year = financialYear(now);
+  const interstate = Boolean(draft.place && draft.place !== business.state_code);
+  const { round_off, total } = totals(draft.lines, interstate);
+  return transact(['sequences', 'bills'], 'readwrite', (tx, done) => {
+    const sequences = tx.objectStore('sequences');
+    const key = `${counter.business_id}/${counter.code}/${year}`;
+    const request = sequences.get(key);
+    request.onsuccess = () => {
+      const seq = (request.result ?? 0) + 1;
+      const stored: StoredBill = {
+        id: crypto.randomUUID(), business_id: counter.business_id, cashier: me.name, state: 'waiting',
+        earned: draft.customer && business.point_spend ? Math.floor((total - (draft.points?.amount ?? 0)) / business.point_spend) : 0,
+        bill: {
+          id: '', counter: counter.code, seq, number: `${counter.code}/${year}/${String(seq).padStart(6, '0')}`,
+          at: now.toISOString(), user_id: me.id,
+          party_id: draft.customer?.id ?? null, party_name: draft.customer?.name ?? '',
+          party_gstin: draft.customer?.gstin ?? null,
+          place: draft.place, interstate, gst_scheme: business.gst_scheme,
+          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note,
+          order_id: draft.order?.id ?? null, advance: draft.advance, salesperson_id: draft.salesperson || null, delivery: draft.delivery,
+        },
+      };
+      stored.bill.id = stored.id;
+      sequences.put(seq, key);
+      tx.objectStore('bills').add(stored);
+      done(stored);
+    };
+  });
+}
+
+// ---- Sending to the server ----
+
+async function settle(results: { id: string; status: string; reason?: string }[]) {
+  await transact<void>('bills', 'readwrite', (tx) => {
+    const store = tx.objectStore('bills');
+    for (const result of results) {
+      const request = store.get(result.id);
+      request.onsuccess = () => {
+        const bill = request.result as StoredBill | undefined;
+        if (!bill) return;
+        bill.state = result.status === 'refused' ? 'refused' : 'sent';
+        bill.reason = result.reason;
+        store.put(bill);
+      };
+    }
+  });
+}
+
+/** The server has these, so keep only a few days of them on the device. */
+async function clearOldBills() {
+  const old = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const ids = (await billsIn('sent')).filter((one) => one.bill.at < old).map((one) => one.id);
+  if (ids.length) {
+    await transact<void>('bills', 'readwrite', (tx) => {
+      for (const id of ids) tx.objectStore('bills').delete(id);
+    });
+  }
+}
+
+/**
+ * Sends waiting bills. A bill stays "waiting" until the server confirms it, so a
+ * lost reply only means it is sent again, and the server ignores repeats.
+ */
+export async function sendBills(me: Me): Promise<void> {
+  await navigator.locks.request('send bills', { ifAvailable: true }, async (lock) => {
+    if (!lock) return;
+    for (;;) {
+      const waiting = (await billsIn('waiting'))
+        .filter((one) => one.business_id === me.business_id)
+        .sort((a, b) => a.bill.at.localeCompare(b.bill.at)).slice(0, 50);
+      if (!waiting.length) break;
+      await settle(await post('bills', waiting.map((one) => one.bill)));
+    }
+    await clearOldBills();
+  });
+}
+
+/** Lets refused bills be tried again, for example after the owner fixed a setting. */
+export async function retryRefused(businessId: string) {
+  const refused = (await billsIn('refused')).filter((one) => one.business_id === businessId);
+  await transact<void>('bills', 'readwrite', (tx) => {
+    for (const one of refused) tx.objectStore('bills').put({ ...one, state: 'waiting', reason: undefined });
+  });
+}
+
+export const recentBills = async (businessId: string) =>
+  (await Promise.all([billsIn('waiting'), billsIn('refused'), billsIn('sent')])).flat()
+    .filter((one) => one.business_id === businessId)
+    .sort((a, b) => b.bill.at.localeCompare(a.bill.at)).slice(0, 10);

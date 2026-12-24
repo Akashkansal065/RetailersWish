@@ -1,0 +1,123 @@
+"""Loyalty points: earned on bills, used as money on later bills.
+
+GST stays on the full price of a bill, because points are treated as a way to pay and
+not as a discount.
+"""
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from app.core import Caller, every_store, lock, needs
+from app.fields import MAX_AMOUNT, Note
+
+router = APIRouter()
+
+
+class Points(BaseModel):
+    """Points that pay part of a bill."""
+
+    points: Annotated[int, Field(gt=0, le=1_000_000_000)]
+    amount: Annotated[int, Field(gt=0, le=MAX_AMOUNT)]
+
+
+def enter(caller: Caller, party_id: UUID, points: int, kind: str, **more) -> None:
+    values = {
+        "business_id": caller.business_id, "user_id": caller.user_id, "party_id": party_id,
+        "points": points, "kind": kind, **more,
+    }
+    caller.db.execute(
+        f"INSERT INTO point_entries ({', '.join(values)}) "
+        f"VALUES ({', '.join(['%s'] * len(values))})", list(values.values()),
+    )
+
+
+def balance(caller: Caller, party_id: UUID) -> int:
+    return caller.db.execute(
+        "SELECT coalesce(sum(points), 0)::bigint AS n FROM point_entries WHERE party_id = %s",
+        (party_id,),
+    ).fetchone()["n"]
+
+
+def points_problem(caller: Caller, bill) -> str:
+    """What the owner should look at. The bill is already printed, so it is saved anyway."""
+    if not bill.points:
+        return ""
+    lock(caller, f"points:{bill.party_id}")
+    if bill.points.points > balance(caller, bill.party_id):
+        return "The customer did not have this many points"
+    value = caller.db.execute("SELECT point_value AS n FROM businesses").fetchone()["n"]
+    if bill.points.amount > bill.points.points * value:
+        return "The value of a point differs from the current settings"
+    return ""
+
+
+def settle_points(caller: Caller, bill) -> None:
+    """Take off the points that paid for a bill, and add those that it earned."""
+    if not bill.party_id:
+        return
+    more = {"document_id": bill.id, "at": bill.at, "user_id": bill.user_id}
+    paid = 0
+    if bill.points:
+        paid = bill.points.amount
+        enter(caller, bill.party_id, -bill.points.points, "used", amount=paid, **more)
+    spend = caller.db.execute("SELECT point_spend AS n FROM businesses").fetchone()["n"]
+    if spend and (earned := (bill.total - paid) // spend):
+        enter(caller, bill.party_id, earned, "earned", **more)
+
+
+def take_back_points(caller: Caller, original: dict, document_id: UUID) -> None:
+    """After a return or credit note, a customer keeps points only for what they kept."""
+    if not original["party_id"] or not original["total"]:
+        return
+    with every_store(caller):
+        row = caller.db.execute(
+            "SELECT coalesce(sum(p.points) FILTER (WHERE p.kind = 'earned'), 0)::bigint AS earned, "
+            "       coalesce(sum(p.points), 0)::bigint AS left "
+            "FROM point_entries p JOIN documents d ON d.id = p.document_id "
+            "WHERE p.kind IN ('earned', 'returned') AND %(id)s IN (d.id, d.original_id)",
+            {"id": original["id"]},
+        ).fetchone()
+        gone = caller.db.execute(
+            "SELECT coalesce(sum(total), 0)::bigint AS n FROM documents "
+            "WHERE original_id = %s AND kind IN ('sale_return', 'sale_credit')", (original["id"],),
+        ).fetchone()["n"]
+    keep = max(0, original["total"] - gone) * row["earned"] // original["total"]
+    if row["left"] > keep:
+        enter(caller, original["party_id"], keep - row["left"], "returned", document_id=document_id)
+
+
+class PointChange(BaseModel):
+    points: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)]
+    note: Annotated[Note, Field(min_length=1)]
+    id: UUID
+
+
+@router.get("/api/customers/{party_id}/points")
+def points(party_id: UUID, caller: Annotated[Caller, needs("customers.list.view")]):
+    with every_store(caller):  # Points belong to the customer, not to a store.
+        return caller.db.execute(
+            "SELECT p.id, p.at, p.points, p.amount, p.kind, p.note, d.number, u.name AS by "
+            "FROM point_entries p JOIN users u ON u.id = p.user_id "
+            "LEFT JOIN documents d ON d.id = p.document_id "
+            "WHERE p.party_id = %s ORDER BY p.at DESC LIMIT 500", (party_id,),
+        ).fetchall()
+
+
+@router.post("/api/customers/{party_id}/points", status_code=204)
+def change_points(
+    party_id: UUID, body: PointChange, caller: Annotated[Caller, needs("customers.points.edit")]
+):
+    """Points brought from an old system, a gift, or a correction."""
+    lock(caller, f"points:{party_id}")
+    if caller.db.execute("SELECT 1 FROM point_entries WHERE id = %s", (body.id,)).fetchone():
+        return
+    if not caller.db.execute(
+        "SELECT 1 FROM parties WHERE id = %s AND kind = 'customer'", (party_id,)
+    ).fetchone():
+        raise HTTPException(404, "No such customer")
+    if not body.points or balance(caller, party_id) + body.points < 0:
+        raise HTTPException(422, "The customer does not have that many points")
+    enter(caller, party_id, body.points, "correction", id=body.id, note=body.note)

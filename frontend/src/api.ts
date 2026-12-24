@@ -1,0 +1,102 @@
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+/** The server could not be reached. */
+export class Offline extends Error {
+  constructor() { super('No connection to the server. Check the internet and try again.'); }
+}
+
+export interface Me {
+  id: string; username: string; name: string; role: string; business: string;
+  shop_code: string; business_id: string; permissions: string[];
+  store_id: string | null; // the only store this person works in, or null for every store
+  stores: StoreName[];
+}
+export interface StoreName { id: string; name: string }
+
+let chosenStore: string | null = null;
+/** From now on every request is about this store, or about all of them. */
+export const chooseStore = (id: string | null) => { chosenStore = id; };
+
+let signedOut = () => {};
+export const onSignedOut = (action: () => void) => { signedOut = action; };
+
+function problem(status: number, body: unknown): string {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail) && detail[0]) {
+    const field = String(detail[0].loc?.at(-1) ?? '').replaceAll('_', ' ');
+    return `Check ${field}: ${detail[0].msg}`;
+  }
+  return `The server could not do this (error ${status})`;
+}
+
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      method,
+      headers: {
+        ...(body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' }),
+        ...(chosenStore ? { 'X-Store': chosenStore } : {}),
+      },
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(body instanceof Blob ? 120_000 : 20_000),
+    });
+  } catch {
+    throw new Offline();
+  }
+  if (response.status === 204) return undefined as T;
+  if (response.ok && response.headers.get('Content-Type')?.includes('xml')) return await response.text() as T;
+  const json = await response.json().catch(() => null);
+  if (response.ok) return json as T;
+  if (response.status === 401 && path !== 'login') signedOut();
+  // The web server in front answers these itself while the app restarts.
+  if ([502, 503, 504].includes(response.status)) throw new Offline();
+  throw new ApiError(response.status, problem(response.status, json));
+}
+
+export const get = <T>(path: string) => request<T>('GET', path);
+export const post = <T = void>(path: string, body?: unknown) => request<T>('POST', path, body);
+export const patch = (path: string, body: unknown) => request<void>('PATCH', path, body);
+export const remove = (path: string) => request<void>('DELETE', path);
+
+export interface Item {
+  id: string; name: string; barcode: string | null; unit: string; hsn: string; gst_bp: number;
+  price: number; mrp: number | null; cost?: number | null; low_stock: number; active: boolean; stock?: number;
+  category: string; brand: string; style: string; size: string; colour: string;
+  wholesale_price: number | null; wholesale_qty: number | null;
+  tracks_batches: boolean; tracks_serials: boolean; warranty_months: number; is_service: boolean; online: boolean;
+}
+export interface Business {
+  name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
+  state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
+  upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
+  point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
+}
+export interface Customer { id: string; name: string; phone: string; gstin: string | null; wholesale?: boolean; credit_left?: number | null; points?: number }
+export interface Payment { method: string; amount: number }
+export interface Line {
+  item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number;
+  price: number; discount: number; batch_id?: string | null; serials?: string[];
+  warranty?: string | null; // The last day.
+}
+export interface Batch { id: string; item_id: string; number: string; expires: string | null; price: number | null; mrp: number | null; qty: number }
+export interface Delivery { address: string; phone: string; due: string | null }
+export interface OfferUsed { id?: string; name: string; amount: number }
+export interface Credit { code: string; amount: number }
+export type Kind = 'sale' | 'sale_return' | 'sale_credit' | 'sale_debit' | 'purchase' | 'purchase_return' | 'purchase_credit' | 'purchase_debit';
+/** A saved bill, purchase, return or note as the server sends it. */
+export interface Document {
+  id: string; kind: Kind; store: string; store_address: string;
+  number: string; at: string; made_by: string; party_id: string | null;
+  party_name: string; party_gstin: string | null; place: string; gst_scheme: Business['gst_scheme'];
+  original_number: string | null; supplier_ref: string | null; supplier_date: string | null;
+  discount: number; taxable: number; cgst: number; sgst: number; igst: number; round_off: number;
+  total: number; note: string; flags: string[]; payments: (Payment & { code?: string | null })[];
+  offers?: OfferUsed[]; points?: number; // Points earned with this bill.
+  party_phone: string; codes: { kind: 'einvoice' | 'eway'; number: string; ack: string; day: string | null; qr: string }[];
+  advance?: number; salesperson?: string | null; order_number?: string | null; delivery_address?: string | null;
+  changes: { id: string; kind: Kind; number: string; at: string; total: number }[];
+  lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number; batch?: string })[];
+}

@@ -1,0 +1,163 @@
+"""What every route shares: who is asking, what they may do, and saving once."""
+
+import hashlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Cookie, Depends, Header, HTTPException, Request
+from psycopg import Connection
+from pydantic import BaseModel
+
+from app.db import act_as, limit_to_store, transaction
+from app.permissions import ALL, WHOLE_BUSINESS
+from app.security import token_hash
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+@dataclass
+class Caller:
+    db: Connection
+    user_id: UUID
+    business_id: UUID
+    is_owner: bool
+    permissions: frozenset[str]
+    home: UUID | None  # the only store this person may work in, or None for every store
+    store: UUID | None  # the store this request is about, or None for every store
+
+    def can(self, permission: str) -> bool:
+        return permission in self.permissions
+
+
+def signed_in(
+    request: Request,
+    session: Annotated[str | None, Cookie()] = None,
+    x_store: Annotated[UUID | None, Header()] = None,
+):
+    if not session:
+        raise HTTPException(401, "Please sign in")
+    with transaction(request.app.state.pool) as db:
+        found = db.execute("SELECT * FROM find_session(%s)", (token_hash(session),)).fetchone()
+        if not found:
+            raise HTTPException(401, "Please sign in")
+        act_as(db, found["business_id"], found["user_id"])
+        # Read on every request, so a changed role takes effect at once.
+        role = db.execute(
+            "SELECT r.is_owner, r.permissions, u.store_id FROM users u "
+            "JOIN roles r ON r.id = u.role_id WHERE u.id = %s", (found["user_id"],)
+        ).fetchone()
+        home = role["store_id"]
+        if x_store and home and x_store != home:
+            raise HTTPException(403, "Your account is for another store. Reload the page.")
+        if x_store and not db.execute("SELECT 1 FROM stores WHERE id = %s", (x_store,)).fetchone():
+            raise HTTPException(404, "No such store")
+        store = x_store or home
+        limit_to_store(db, store)
+        permissions = held_by(role) - (WHOLE_BUSINESS if home else frozenset())
+        yield Caller(
+            db, found["user_id"], found["business_id"], role["is_owner"], permissions, home, store
+        )
+
+
+def held_by(role: dict) -> frozenset[str]:
+    return ALL if role["is_owner"] else ALL.intersection(role["permissions"])
+
+
+# scope="function" commits before the reply is sent, so a failed save is never
+# reported as a success.
+SignedIn = Annotated[Caller, Depends(signed_in, scope="function")]
+
+
+def needs(*permissions: str):
+    """Allow a route only to people whose role has one of these permissions."""
+    if not permissions or not ALL.issuperset(permissions):
+        raise ValueError(f"{permissions} is not in app/permissions.py")
+
+    def check(caller: SignedIn) -> Caller:
+        if not caller.permissions.intersection(permissions):
+            raise HTTPException(403, "Your role does not allow this")
+        return caller
+
+    check.permissions = frozenset(permissions)
+    return Depends(check, scope="function")
+
+
+def update(caller: Caller, table: str, row_id: UUID, body: BaseModel) -> None:
+    """Save the fields that were sent. Column names come from the model, not the request."""
+    values = body.model_dump(exclude_unset=True)
+    if not values:
+        return
+    columns = ", ".join(f"{name} = %s" for name in values)
+    done = caller.db.execute(
+        f"UPDATE {table} SET {columns} WHERE id = %s", (*values.values(), row_id)
+    )
+    if not done.rowcount:
+        raise HTTPException(404, "Not found")
+
+
+def one_store(caller: Caller) -> UUID:
+    """The store that a change belongs to. A business with one store never has to say."""
+    if caller.store:
+        return caller.store
+    stores = caller.db.execute("SELECT id FROM stores LIMIT 2").fetchall()
+    if len(stores) > 1:
+        raise HTTPException(422, "Choose one store at the top of the menu first")
+    return stores[0]["id"]
+
+
+@contextmanager
+def every_store(caller: Caller) -> Iterator[None]:
+    """For checks that must see the whole business, such as whether an ID was used before.
+
+    After an error the request ends, so the limit is only put back on success.
+    """
+    before, caller.store = caller.store, None
+    limit_to_store(caller.db, None)
+    yield
+    caller.store = before
+    limit_to_store(caller.db, before)
+
+
+def fingerprint(body: BaseModel) -> bytes:
+    """Tells a repeat of the same request from a different one with the same ID.
+
+    Leaves out defaults, so adding an optional field later does not make a bill that
+    is still waiting on a counter look different.
+    """
+    return hashlib.sha256(body.model_dump_json(exclude_defaults=True).encode()).digest()
+
+
+def lock(caller: Caller, name: object, shared: bool = False) -> None:
+    """Until this request ends, others that lock the same name wait. Shared locks do
+    not wait for each other, only for a full one."""
+    function = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    caller.db.execute(
+        f"SELECT {function}(hashtextextended(%s, 0))", (f"{caller.business_id}:{name}",)
+    )
+
+
+def financial_year(moment: datetime) -> str:
+    """Indian financial year, April to March: 24 Dec 2026 gives '2627'."""
+    local = moment.astimezone(IST)
+    start = local.year if local.month >= 4 else local.year - 1
+    return f"{start % 100:02d}{(start + 1) % 100:02d}"
+
+
+def today() -> date:
+    return datetime.now(IST).date()
+
+
+def day_start(day: date) -> datetime:
+    """Midnight in India, which is where a shop's day begins."""
+    return datetime(day.year, day.month, day.day, tzinfo=IST)
+
+
+def between(start: date, end: date) -> tuple[datetime, datetime]:
+    """From the start of one day to the end of another."""
+    if end < start or end - start > timedelta(days=400):
+        raise HTTPException(422, "Choose a period of up to 400 days, with the start first")
+    return day_start(start), day_start(end + timedelta(days=1))

@@ -1,7 +1,30 @@
 # RetailersWish
 
-An ERP for general retail shops in India: billing, purchases, stock, dues and a
-GST summary. It is in early development and not ready for a real shop.
+An ERP for general retail shops in India: billing that also works without
+internet, barcodes and labels, items, stock, purchases, customer and supplier
+dues, expenses, cash closing, accounts and reports. It handles several stores, sizes
+and colours, batches, serial numbers, offers, loyalty points, orders, deliveries and
+an online page where customers order. It makes files for GSTR-1, e-invoices, e-way
+bills and Tally. Every tab has its own permissions, set for each role.
 
-- `trials/offline-billing`: a rough trial of billing without internet. It has no
-  logins and must be removed before launch.
+It is ready to try in one pilot shop. It has not yet been used in a real shop,
+so check printed bills, the accounts and the government files with an accountant
+first.
+
+- `deploy`: how to put it on a live server, with HTTPS and nightly backups.
+- `backend`: the server (Python, FastAPI, PostgreSQL).
+- `frontend`: the screens (TypeScript, React).
+- `shared`: tax examples that the server and the screens must both get right.
+- `trials/offline-billing`: the first rough trial, kept for reference. It has no
+  logins, and the live server does not include it.
+
+## Try it on your own computer
+
+Start the server as described in `backend/README.md`, after building the screens:
+
+```sh
+cd frontend && npm install && npm run build
+```
+
+Then open http://localhost:8000. While changing the screens, `npm run dev` in
+`frontend` shows each change at once.

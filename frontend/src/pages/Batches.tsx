@@ -1,0 +1,65 @@
+import { useState } from 'react';
+import { patch, post, type Batch } from '../api';
+import { day, isoDay, quantity, rupees } from '../format';
+import { Amount, Confirm, Dialog, Field, Form, Loading, matches, Page, Pick, Table, Tag, Text, useLoad, useMe } from '../ui';
+
+export interface BatchRow extends Batch { item: string; unit: string; barcode: string | null; value?: number | null }
+
+export function BatchesPage() {
+  const { can, several } = useMe();
+  const { data, error, reload } = useLoad<BatchRow[]>('batches');
+  const [search, setSearch] = useState('');
+  const [show, setShow] = useState('');
+  const [open, setOpen] = useState<BatchRow>();
+  const [gone, setGone] = useState<BatchRow>();
+  let rows = data ?? [];
+  if (search) {
+    const found = new Set(matches(rows.map(({ id, item, number, barcode }) => ({ id, name: `${item} ${number}`, barcode })), search).map((row) => row.id));
+    rows = rows.filter((row) => found.has(row.id));
+  }
+  if (show) rows = rows.filter((row) => row.expires && row.expires < isoDay(Number(show)));
+  const expired = (row: BatchRow) => Boolean(row.expires && row.expires < isoDay());
+  return (
+    <Page title="Batches and expiry">
+      <div className="filters">
+        <input type="search" autoFocus aria-label="Search batches" placeholder="Scan or type a name or batch" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <Pick label="Show" value={show} onChange={setShow} options={[['', 'All batches in stock'], ['0', 'Expired'], ['30', 'Expired or within 30 days'], ['90', 'Expired or within 90 days']]} />
+      </div>
+      <p className="quiet">Counters sell what expires first, and refuse goods when only expired batches are left.</p>
+      {!data ? <Loading error={error} /> : (
+        <Table rows={rows} rowKey={(row) => row.id} name="Batches" total={can('items.cost.view')}
+          empty={data.length ? 'No batches match.' : 'No batches yet. Turn on expiry dates for an item, then enter the batch on the supplier bill.'} columns={[
+            { title: 'Item', get: (row) => row.item, show: (row) => (can('stock.batches.edit') ? <button className="plain link" onClick={() => setOpen(row)}>{row.item}</button> : row.item) },
+            { title: 'Batch', get: (row) => row.number },
+            { title: 'Expires', get: (row) => row.expires, show: (row) => (row.expires ? <>{day(row.expires)} {expired(row) ? <Tag tone="warn">Expired</Tag> : row.expires < isoDay(30) && <Tag tone="warn">Soon</Tag>}</> : '') },
+            { title: 'Stock', get: (row) => row.qty, kind: 'qty' },
+            { title: 'MRP', get: (row) => row.mrp, show: (row) => rupees(row.mrp) },
+            { title: 'Sells for', get: (row) => row.price, show: (row) => rupees(row.price) },
+            ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: BatchRow) => row.value, kind: 'money' as const }] : []),
+            ...(can('stock.adjustments.edit') && !several ? [{ title: ' ', get: () => '', show: (row: BatchRow) => expired(row) && row.qty > 0
+              && <button className="plain link" onClick={() => setGone(row)}>Take off stock</button> }] : []),
+          ]} />
+      )}
+      {open && <Dialog title={`${open.item}, batch ${open.number}`} onClose={() => setOpen(undefined)}>
+        <BatchForm batch={open} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} /></Dialog>}
+      {gone && <Confirm title="Take expired goods off stock?" label="Take off stock" onClose={() => setGone(undefined)}
+        text={`${quantity(gone.qty)} ${gone.unit} of ${gone.item}, batch ${gone.number}, will be removed as expired. To give them back to the supplier instead, open the purchase.`}
+        action={async () => { await post('stock/corrections', { id: crypto.randomUUID(), item_id: gone.item_id, batch_id: gone.id, counted: 0, reason: 'Expired' }); setGone(undefined); reload(); }} />}
+    </Page>
+  );
+}
+
+function BatchForm({ batch, onClose, onSaved }: { batch: BatchRow; onClose: () => void; onSaved: () => void }) {
+  const [number, setNumber] = useState(batch.number);
+  const [expires, setExpires] = useState(batch.expires ?? '');
+  const [price, setPrice] = useState(batch.price);
+  const [mrp, setMrp] = useState(batch.mrp);
+  return (
+    <Form onCancel={onClose} save={async () => { await patch(`batches/${batch.id}`, { number, expires: expires || null, price, mrp }); onSaved(); }}>
+      <Text label="Batch number" value={number} onChange={setNumber} required maxLength={60} />
+      <Field label="Expires"><input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} /></Field>
+      <Amount label="MRP" value={mrp} onChange={setMrp} />
+      <Amount label="Selling price (GST included)" value={price} onChange={setPrice} hint="Empty means the item's price" />
+    </Form>
+  );
+}

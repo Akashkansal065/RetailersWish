@@ -1,0 +1,478 @@
+// Printed bills, credit notes and barcode labels.
+import { useEffect, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
+import { get, type Business, type Document, type Me } from './api';
+import { bars } from './barcode';
+import { read, write, type CounterData, type StoredBill } from './device';
+import { day, METHODS, percent, quantity, rupees, STATES, when } from './format';
+import { Qr, upiLink } from './qr';
+import { inside, sum, times } from './taxes';
+
+// ---- Sending something to the printer ----
+
+const root = createRoot(document.getElementById('print')!);
+const pageRule = document.head.appendChild(document.createElement('style'));
+
+/** Prints the content on pages of this size in millimetres. No height means a till roll. */
+export function printOn(content: ReactNode, width: number, height?: number) {
+  const box = document.getElementById('print')!;
+  box.style.width = `${width}mm`;
+  flushSync(() => root.render(content));
+  const roll = Math.ceil((box.getBoundingClientRect().height * 25.4) / 96) + 2;
+  pageRule.textContent = `@page { size: ${width}mm ${height ?? roll}mm; margin: 0 }`;
+  window.print();
+}
+
+// ---- This device's printers ----
+
+export interface Printers { paper: '80' | '58' | 'A4'; auto: boolean; label: string }
+const DEFAULTS: Printers = { paper: '80', auto: true, label: 'roll-50x25' };
+
+export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
+  const [printers, set] = useState(DEFAULTS);
+  useEffect(() => { void read<Printers>('printers').then((saved) => saved && set({ ...DEFAULTS, ...saved })); }, []);
+  return [printers, (change) => {
+    const next = { ...printers, ...change };
+    set(next);
+    void write('printers', next);
+  }];
+}
+
+// ---- Bills ----
+
+export interface Shop { business: Business; store: { name: string; address: string } }
+type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_name' | 'party_gstin' | 'place'
+  | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
+  & { payments: Document['payments']; offers?: Document['offers']; points?: number;
+    advance?: number; delivery_address?: string | null; delivery?: { address: string } | null; heading?: string; until?: string;
+    codes?: Document['codes'];
+    lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
+
+export function fromCounter({ bill, cashier, earned }: StoredBill): Printable {
+  return {
+    ...bill, points: earned, payments: [...bill.payments, ...(bill.credits ?? []).map((one) => ({ ...one, method: 'credit' })),
+      ...(bill.points ? [{ method: 'points', amount: bill.points.amount }] : [])], kind: 'sale', made_by: cashier, original_number: null,
+    lines: bill.lines.map((line) => {
+      const total = times(line.price, line.qty) - line.discount;
+      return { ...line, ...inside(total, line.gst_bp, bill.interstate), total };
+    }),
+  };
+}
+
+/** The shop's name, and the address of the store that made this document. */
+export async function shopDetails(me: Me, doc: Pick<Document, 'store' | 'store_address'>): Promise<Shop> {
+  try {
+    return { business: await get<Business>('business'), store: { name: doc.store, address: doc.store_address } };
+  } catch (error) {
+    const saved = await read<CounterData>(`data:${me.business_id}`);
+    if (saved) return saved;
+    throw error;
+  }
+}
+
+function titleOf(doc: Printable): string {
+  if (doc.heading) return doc.heading;
+  if (doc.kind === 'sale_return' || doc.kind === 'sale_credit') return 'Credit Note';
+  if (doc.kind !== 'sale') return 'Debit Note';
+  if (doc.gst_scheme === 'unregistered') return 'Bill';
+  if (doc.gst_scheme === 'composition' || doc.lines.every((line) => !line.gst_bp)) return 'Bill of Supply';
+  return 'Tax Invoice';
+}
+
+function byRate(doc: Printable) {
+  const rates = [...new Set(doc.lines.map((line) => line.gst_bp))].sort((a, b) => a - b);
+  return rates.map((rate) => {
+    const lines = doc.lines.filter((line) => line.gst_bp === rate);
+    const add = (part: 'taxable' | 'cgst' | 'sgst' | 'igst') => sum(lines.map((line) => line[part]));
+    return { rate, taxable: add('taxable'), cgst: add('cgst'), sgst: add('sgst'), igst: add('igst') };
+  });
+}
+
+const money = (paise: number) => (paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 });
+
+function Head({ doc, shop }: { doc: Printable; shop: Shop }) {
+  return (
+    <>
+      <h1>{shop.business.name}</h1>
+      <p className="address">{shop.store.address}</p>
+      {shop.business.phone && <p>Phone {shop.business.phone}</p>}
+      {shop.business.gstin && <p>GSTIN {shop.business.gstin}</p>}
+      <h2>{titleOf(doc)}</h2>
+      {doc.gst_scheme === 'composition' && <p>Composition taxable person, not eligible to collect tax on supplies</p>}
+    </>
+  );
+}
+
+function Totals({ doc }: { doc: Printable }) {
+  const interstate = doc.lines.some((line) => line.igst);
+  const discount = sum(doc.lines.map((line) => line.discount));
+  const paid = sum(doc.payments.map((payment) => payment.amount));
+  const refund = doc.kind !== 'sale' && doc.kind !== 'sale_debit';
+  return (
+    <>
+      <table className="sums"><tbody>
+        {doc.offers?.map((offer, place) => <tr key={`offer${place}`}><td>{offer.name}</td><td>{money(offer.amount)}</td></tr>)}
+        {discount > 0 && <tr><td>{doc.offers?.length ? 'You saved' : 'Discount given'}</td><td>{money(discount)}</td></tr>}
+        {doc.round_off !== 0 && <tr><td>Round off</td><td>{money(doc.round_off)}</td></tr>}
+        <tr className="grand"><td>Total</td><td>{rupees(doc.total)}</td></tr>
+        {doc.payments.map((payment, place) => (
+          <tr key={place}><td>{refund ? 'Refunded by' : 'Paid by'} {METHODS[payment.method].toLowerCase().replace('upi', 'UPI')}</td><td>{money(payment.amount)}</td></tr>
+        ))}
+        {Boolean(doc.advance) && <tr><td>Paid in advance</td><td>{money(doc.advance!)}</td></tr>}
+        {!(doc.heading && !doc.advance) && paid + (doc.advance ?? 0) < doc.total && <tr><td>{refund ? 'Taken off dues' : 'Balance due'}</td><td>{money(doc.total - paid - (doc.advance ?? 0))}</td></tr>}
+      </tbody></table>
+      {doc.gst_scheme === 'regular' && (
+        <table className="taxes">
+          <thead><tr><th>GST</th><th>Taxable</th>{interstate ? <th>IGST</th> : <><th>CGST</th><th>SGST</th></>}</tr></thead>
+          <tbody>{byRate(doc).map((row) => (
+            <tr key={row.rate}><td>{percent(row.rate)}</td><td>{money(row.taxable)}</td>
+              {interstate ? <td>{money(row.igst)}</td> : <><td>{money(row.cgst)}</td><td>{money(row.sgst)}</td></>}</tr>
+          ))}</tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
+const Details = ({ doc }: { doc: Printable }) => (
+  <div className="details">
+    <p>No. <b>{doc.number}</b></p>
+    <p>{when(doc.at)}</p>
+    {doc.original_number && <p>Against {doc.original_number}</p>}
+    {doc.party_name && <p>To: <b>{doc.party_name}</b></p>}
+    {doc.party_gstin && <p>GSTIN {doc.party_gstin}</p>}
+    {doc.place && <p>Place of supply: {doc.place} {STATES[doc.place]}</p>}
+    {doc.until && <p>{doc.until}</p>}
+    {(doc.delivery_address ?? doc.delivery?.address) && <p>Deliver to: {doc.delivery_address ?? doc.delivery!.address}</p>}
+    {doc.made_by && <p>By {doc.made_by}</p>}
+  </div>
+);
+
+const Bars = ({ code }: { code: string }) => {
+  const pattern = bars(code)!;
+  return (
+    <svg className="bars" width={`${pattern.length * 0.25}mm`} height="10mm" viewBox={`0 0 ${pattern.length} 1`} preserveAspectRatio="none" shapeRendering="crispEdges">
+      {[...pattern.matchAll(/1+/g)].map((bar) => <rect key={bar.index} x={bar.index} width={bar[0].length} height={1} />)}
+    </svg>
+  );
+};
+
+/** Codes for others to scan: the government's for an e-invoice, and one to pay what is due. */
+function Scans({ doc, shop }: { doc: Printable; shop: Shop }) {
+  const invoice = doc.codes?.find((one) => one.kind === 'einvoice');
+  const eway = doc.codes?.find((one) => one.kind === 'eway');
+  const due = doc.kind === 'sale' && !doc.heading ? doc.total - (doc.advance ?? 0) - sum(doc.payments.map((one) => one.amount)) : 0;
+  return <>
+    {invoice && <div className="codes"><p className="irn">IRN {invoice.number}</p>{invoice.ack && <p>Ack. {invoice.ack}{invoice.day && `, ${day(invoice.day)}`}</p>}
+      {invoice.qr && <Qr text={invoice.qr} size="42mm" label="E-invoice" />}</div>}
+    {eway && <p>E-way bill {eway.number}</p>}
+    {due > 0 && shop.business.upi_id && <div className="codes"><p>Scan to pay {rupees(due)} by UPI</p>
+      <Qr text={upiLink(shop.business.upi_id, shop.business.name, due, doc.number)} size="30mm" label="Pay by UPI" /></div>}
+  </>;
+}
+
+/** The bill as a message. */
+export const billText = (doc: Printable, business: string, footer = '') => {
+  const due = doc.total - (doc.advance ?? 0) - sum(doc.payments.map((one) => one.amount));
+  return [
+    `${business}: ${titleOf(doc).toLowerCase()} ${doc.number}, ${day(doc.at)}`, '',
+    ...doc.lines.map((line) => `${line.name}${line.qty ? ` × ${quantity(line.qty)}` : ''}: ${rupees(line.total)}`), '',
+    `Total ${rupees(doc.total)}`, ...(due > 0 && doc.kind === 'sale' ? [`Still to pay ${rupees(due)}`] : []), footer || 'Thank you.',
+  ].join('\n');
+};
+
+/** A bill's number as a barcode finds it again for a return. Store credit has its own code to spend. */
+function Codes({ doc, narrow }: { doc: Printable; narrow: boolean }) {
+  if (doc.heading) return null;
+  const credit = doc.kind.startsWith('sale_') && doc.payments.find((payment) => payment.code);
+  if (credit) {
+    return <div className="codes"><p>Store credit {rupees(credit.amount)}. Show this code to spend what is left.</p><Bars code={credit.code!} /><p>{credit.code}</p></div>;
+  }
+  return doc.kind === 'sale' && !narrow ? <div className="codes"><Bars code={doc.number} /></div> : null;
+}
+
+export interface Voucher {
+  id: string; code: string; kind: 'credit' | 'gift'; party_name: string; expires: string | null; at: string; by: string; amount: number;
+  balance: number; cancelled: boolean; number: string | null;
+}
+
+export function printVoucher(voucher: Voucher, name: string, paper: Printers['paper']) {
+  const width = paper === 'A4' ? 80 : Number(paper);
+  printOn(
+    <div className={`receipt ${paper === '58' ? 'narrow' : ''}`}>
+      <h1>{name}</h1>
+      <h2>{voucher.kind === 'gift' ? 'Gift Voucher' : 'Store Credit'}</h2>
+      <p className="worth">{rupees(voucher.balance)}</p>
+      {voucher.party_name && <p>For {voucher.party_name}</p>}
+      <div className="codes"><Bars code={voucher.code} /><p>{voucher.code}</p></div>
+      <p>{voucher.expires ? `Use it before ${voucher.expires.split('-').reverse().join('-')}.` : 'It does not expire.'} It can be spent in parts.</p>
+    </div>, width);
+}
+
+/** Under an item's name: its serial numbers, and how long the warranty lasts. */
+const Pieces = ({ line }: { line: Printable['lines'][number] }) => (line.serials?.length || line.warranty ? (
+  <small> {line.serials?.length ? `Serial no. ${line.serials.join(', ')}.` : ''} {line.warranty && `Warranty until ${day(line.warranty)}`}</small>
+) : null);
+
+function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: boolean }) {
+  return (
+    <div className={`receipt ${narrow ? 'narrow' : ''}`}>
+      <Head doc={doc} shop={shop} />
+      <Details doc={doc} />
+      <table className="lines">
+        <thead><tr><th>Item</th><th>Qty × rate</th><th>Amount</th></tr></thead>
+        <tbody>{doc.lines.map((line, place) => (
+          <tr key={place}>
+            <td>{line.name}{doc.gst_scheme !== 'unregistered' && line.hsn && <small> HSN {line.hsn}</small>}<Pieces line={line} /></td>
+            <td>{line.qty > 0 ? `${quantity(line.qty)} × ${money(line.price)}` : 'Price change'}{line.discount > 0 && <small> less {money(line.discount)}</small>}</td>
+            <td>{money(line.total)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      <Totals doc={doc} />
+      {doc.note && <p>{doc.note}</p>}
+      {doc.points ? <p>Points earned: {doc.points}</p> : null}
+      <Scans doc={doc} shop={shop} />
+      <Codes doc={doc} narrow={narrow} />
+      <p className="footer">{shop.business.bill_footer || 'Thank you. Please visit again.'}</p>
+    </div>
+  );
+}
+
+function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
+  const taxed = doc.gst_scheme === 'regular';
+  return (
+    <div className="sheet">
+      <Head doc={doc} shop={shop} />
+      <Details doc={doc} />
+      <table className="lines">
+        <thead><tr><th>#</th><th>Item</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Discount</th>
+          {taxed && <><th>Taxable</th><th>GST</th><th>Tax</th></>}<th>Amount</th></tr></thead>
+        <tbody>{doc.lines.map((line, place) => (
+          <tr key={place}>
+            <td>{place + 1}</td><td>{line.name}<Pieces line={line} /></td><td>{line.hsn}</td><td>{line.qty > 0 ? `${quantity(line.qty)} ${line.unit}` : 'Price change'}</td>
+            <td>{line.qty > 0 && money(line.price)}</td><td>{line.discount ? money(line.discount) : ''}</td>
+            {taxed && <><td>{money(line.taxable)}</td><td>{percent(line.gst_bp)}</td><td>{money(line.cgst + line.sgst + line.igst)}</td></>}
+            <td>{money(line.total)}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+      <Totals doc={doc} />
+      {doc.note && <p>{doc.note}</p>}
+      {doc.points ? <p>Points earned: {doc.points}</p> : null}
+      <Scans doc={doc} shop={shop} />
+      <Codes doc={doc} narrow={false} />
+      <p className="footer">{shop.business.bill_footer}</p>
+      <p className="sign">For {shop.business.name}<br /><br /><br />Authorised signatory</p>
+    </div>
+  );
+}
+
+export function printDocument(doc: Printable, shop: Shop, paper: Printers['paper']) {
+  if (paper === 'A4') printOn(<Sheet doc={doc} shop={shop} />, 210, 297);
+  else printOn(<Receipt doc={doc} shop={shop} narrow={paper === '58'} />, Number(paper));
+}
+
+// ---- Delivery challan for a transfer ----
+
+export interface Transfer {
+  id: string; number: string; at: string; note: string; from_store: string; to_store: string; from_name: string; to_name: string;
+  sent_by: string; ended_at: string | null; ended_by: string | null; ended_note: string | null;
+  state: 'on_the_way' | 'received' | 'cancelled'; missing: number;
+}
+export interface TransferLine { line: number; item_id: string; name: string; hsn: string; unit: string; qty: number; received: number | null; cost?: number | null }
+
+export function printTransfer(doc: Transfer & { lines: TransferLine[] }, business: Business, addresses: Record<string, string>) {
+  const priced = doc.lines.every((line) => line.cost != null);
+  const place = (title: string, name: string, id: string) => <p>{title}: <b>{name}</b> {addresses[id]}</p>;
+  printOn(
+    <div className="sheet">
+      <h1>{business.name}</h1>
+      {business.gstin && <p>GSTIN {business.gstin}</p>}
+      <h2>Delivery Challan</h2>
+      <p>Stock transfer between our own stores. Not a sale.</p>
+      <div className="details">
+        <p>No. <b>{doc.number}</b></p><p>{when(doc.at)}</p>
+        {place('From', doc.from_name, doc.from_store)}{place('To', doc.to_name, doc.to_store)}
+      </div>
+      <table className="lines">
+        <thead><tr><th>#</th><th>Item</th><th>HSN</th><th>Qty</th>{priced && <><th>Rate</th><th>Value</th></>}</tr></thead>
+        <tbody>{doc.lines.map((line) => (
+          <tr key={line.line}><td>{line.line}</td><td>{line.name}</td><td>{line.hsn}</td><td>{quantity(line.qty)} {line.unit}</td>
+            {priced && <><td>{money(line.cost!)}</td><td>{money(times(line.cost!, line.qty))}</td></>}</tr>
+        ))}</tbody>
+      </table>
+      {priced && <table className="sums"><tbody><tr className="grand"><td>Total value</td>
+        <td>{rupees(sum(doc.lines.map((line) => times(line.cost!, line.qty))))}</td></tr></tbody></table>}
+      {doc.note && <p>{doc.note}</p>}
+      <p className="sign">Sent by {doc.sent_by}<br /><br /><br />Received by</p>
+    </div>, 210, 297);
+}
+
+// ---- Purchase orders ----
+
+export interface Order {
+  id: string; number: string; at: string; expected: string | null; note: string; supplier_id: string; supplier: string; store: string;
+  made_by: string; total: number | null; state: 'open' | 'partly' | 'received' | 'closed';
+}
+export interface WholeOrder extends Order {
+  phone: string; gstin: string | null; address: string; store_address: string;
+  lines: { line: number; item_id: string; name: string; unit: string; gst_bp: number; qty: number; price: number | null; received: number }[];
+  purchases: { id: string; number: string; at: string; total: number; supplier_ref: string }[];
+}
+
+export function printOrder(order: WholeOrder, business: Business) {
+  const priced = order.lines.some((line) => line.price != null);
+  printOn(
+    <div className="sheet">
+      <h1>{business.name}</h1>
+      <p className="address">{order.store_address}</p>
+      {business.phone && <p>Phone {business.phone}</p>}
+      {business.gstin && <p>GSTIN {business.gstin}</p>}
+      <h2>Purchase Order</h2>
+      <div className="details">
+        <p>No. <b>{order.number}</b></p><p>{when(order.at)}</p>
+        <p>To: <b>{order.supplier}</b> {order.address}</p>
+        {order.gstin && <p>GSTIN {order.gstin}</p>}
+        {order.expected && <p>Needed by {day(order.expected)}</p>}
+      </div>
+      <table className="lines">
+        <thead><tr><th>#</th><th>Item</th><th>Qty</th>{priced && <><th>Rate before GST</th><th>Amount</th></>}</tr></thead>
+        <tbody>{order.lines.map((line) => (
+          <tr key={line.line}><td>{line.line}</td><td>{line.name}</td><td>{quantity(line.qty)} {line.unit}</td>
+            {priced && <><td>{line.price != null && money(line.price)}</td><td>{line.price != null && money(times(line.price, line.qty))}</td></>}</tr>
+        ))}</tbody>
+      </table>
+      {priced && <table className="sums"><tbody><tr className="grand"><td>Total before GST</td><td>{rupees(order.total ?? 0)}</td></tr></tbody></table>}
+      {order.note && <p>{order.note}</p>}
+      <p className="sign">For {business.name}<br /><br /><br />Authorised signatory</p>
+    </div>, 210, 297);
+}
+
+/** The order as a message. */
+export const orderText = (order: WholeOrder, business: string) => [
+  `Order ${order.number} from ${business}`, ...(order.expected ? [`Needed by ${day(order.expected)}`] : []), '',
+  ...order.lines.map((line) => `${line.line}. ${line.name}: ${quantity(line.qty)} ${line.unit}`), ...(order.note ? ['', order.note] : []),
+].join('\n');
+
+// ---- Quotations and customer orders ----
+
+export interface SaleOrder {
+  id: string; kind: 'quote' | 'order'; number: string; at: string; party_id: string | null; party_name: string; phone: string; due: string | null;
+  address: string; note: string; total: number; advance: number; salesperson_id: string | null; store: string; made_by: string;
+  state: 'open' | 'partly' | 'billed' | 'closed';
+}
+export interface WholeSaleOrder extends SaleOrder {
+  store_address: string; refunded: boolean;
+  lines: { line: number; item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number; price: number; discount: number; billed: number }[];
+  bills: { id: string; number: string; at: string; total: number; advance: number }[];
+}
+
+export function printSaleOrder(order: WholeSaleOrder, shop: Shop, paper: Printers['paper']) {
+  const taxed = shop.business.gst_scheme === 'regular';
+  const lines = order.lines.map((line) => {
+    const total = times(line.price, line.qty) - line.discount;
+    const gst_bp = taxed ? line.gst_bp : 0;
+    return { ...line, gst_bp, total, ...inside(total, gst_bp, false) };
+  });
+  printDocument({
+    kind: 'sale', heading: order.kind === 'quote' ? 'Quotation' : 'Order', number: order.number, at: order.at, made_by: order.made_by,
+    party_name: order.party_name, party_gstin: null, place: '', gst_scheme: shop.business.gst_scheme, original_number: null,
+    until: order.due ? `${order.kind === 'quote' ? 'Valid until' : 'Ready by'} ${day(order.due)}` : undefined, delivery_address: order.address,
+    round_off: order.total - sum(lines.map((line) => line.total)), total: order.total, note: order.note, payments: [], advance: order.advance, lines,
+  }, shop, paper);
+}
+
+/** The same as a message. */
+export const saleOrderText = (order: WholeSaleOrder, business: string) => [
+  `${order.kind === 'quote' ? 'Quotation' : 'Order'} ${order.number} from ${business}`, '',
+  ...order.lines.map((line) => `${line.line}. ${line.name}: ${quantity(line.qty)} ${line.unit}, ${rupees(times(line.price, line.qty) - line.discount)}`), '',
+  `Total ${rupees(order.total)}`, ...(order.advance ? [`Advance received ${rupees(order.advance)}`] : []),
+  ...(order.due ? [`${order.kind === 'quote' ? 'Valid until' : 'Ready by'} ${day(order.due)}`] : []), ...(order.note ? [order.note] : []),
+].join('\n');
+
+// ---- Barcode labels ----
+
+/** Sizes in millimetres. */
+export interface LabelPaper {
+  name: string; page: [number, number]; label: [number, number]; across: number; down: number;
+  margin: [number, number]; gap: [number, number];
+}
+export const LABELS: Record<string, LabelPaper> = {
+  'roll-50x25': { name: 'Label printer, 50 × 25 mm', page: [50, 25], label: [50, 25], across: 1, down: 1, margin: [0, 0], gap: [0, 0] },
+  'roll-38x25x2': { name: 'Label printer, 38 × 25 mm, two across', page: [78, 25], label: [38, 25], across: 2, down: 1, margin: [0, 0], gap: [2, 0] },
+  'roll-50x25x2': { name: 'Label printer, 50 × 25 mm, two across', page: [102, 25], label: [50, 25], across: 2, down: 1, margin: [0, 0], gap: [2, 0] },
+  'roll-100x50': { name: 'Label printer, 100 × 50 mm', page: [100, 50], label: [100, 50], across: 1, down: 1, margin: [0, 0], gap: [0, 0] },
+  'a4-65': { name: 'A4 sheet, 65 labels (38.1 × 21.2 mm)', page: [210, 297], label: [38.1, 21.2], across: 5, down: 13, margin: [4.75, 10.7], gap: [2.5, 0] },
+  'a4-40': { name: 'A4 sheet, 40 labels (48.5 × 25.4 mm)', page: [210, 297], label: [48.5, 25.4], across: 4, down: 10, margin: [8, 21.5], gap: [0, 0] },
+  'a4-24': { name: 'A4 sheet, 24 labels (64 × 34 mm)', page: [210, 297], label: [64, 34], across: 3, down: 8, margin: [6.5, 12.5], gap: [2.5, 0] },
+};
+
+export interface LabelItem { id: string; name: string; barcode: string | null; price: number; mrp: number | null }
+export interface LabelOptions { shop: string; showMrp: boolean; showPrice: boolean }
+
+// Bars that are a whole number of printer dots wide print sharp. Label printers have
+// 8 dots in a millimetre, and the office printers used for A4 sheets have 600 in an inch.
+const dotOf = (paper: LabelPaper) => (paper.down > 1 ? 25.4 / 600 : 0.125);
+const THINNEST = 0.249, WIDEST = 0.5; // Common scanners read bars from about 0.25 mm.
+const QUIET = 20; // blank modules the scanner needs around the bars, both sides together
+
+/** The width of one bar module in millimetres, or null when the code cannot fit. */
+export function barWidth(code: string, paper: LabelPaper): number | null {
+  const pattern = bars(code);
+  if (!pattern) return null;
+  const dot = dotOf(paper);
+  const width = Math.floor(Math.min(WIDEST, (paper.label[0] - 1) / (pattern.length + QUIET)) / dot) * dot;
+  return width >= THINNEST ? width : null;
+}
+
+export function Barcode({ code, paper, height }: { code: string; paper: LabelPaper; height: number }) {
+  const module = barWidth(code, paper);
+  if (!module) return null;
+  const pattern = bars(code)!;
+  return (
+    <svg width={`${pattern.length * module}mm`} height={`${height}mm`} viewBox={`0 0 ${pattern.length} 1`}
+      preserveAspectRatio="none" shapeRendering="crispEdges" role="img" aria-label={code}>
+      {[...pattern.matchAll(/1+/g)].map((bar) => (
+        <rect key={bar.index} x={bar.index} width={bar[0].length} height={1} />
+      ))}
+    </svg>
+  );
+}
+
+export function Label({ item, paper, options }: { item: LabelItem; paper: LabelPaper; options: LabelOptions }) {
+  const [width, height] = paper.label;
+  const text = Math.min(height / 9.5, width / 14); // mm
+  return (
+    <div className="label" style={{ width: `${width}mm`, height: `${height}mm`, fontSize: `${text}mm` }}>
+      {options.shop && <b className="one-line">{options.shop}</b>}
+      <span className="one-line">{item.name}</span>
+      <Barcode code={item.barcode ?? ''} paper={paper} height={height * 0.34} />
+      <span>{item.barcode}</span>
+      <span className="price">
+        {options.showMrp && item.mrp != null && <>MRP {rupees(item.mrp)} </>}
+        {options.showPrice && <b>{options.showMrp && item.mrp != null ? 'Our price ' : ''}{rupees(item.price)}</b>}
+      </span>
+    </div>
+  );
+}
+
+/** skip leaves out labels that were already used on the first A4 sheet. */
+export function LabelPages({ items, paper, options, skip }: {
+  items: LabelItem[]; paper: LabelPaper; options: LabelOptions; skip: number;
+}) {
+  const each = paper.across * paper.down;
+  const all = [...Array<null>(paper.down > 1 ? skip : 0).fill(null), ...items];
+  return Array.from({ length: Math.ceil(all.length / each) }, (_, page) => (
+    <div key={page} className="label-page" style={{ width: `${paper.page[0]}mm`, height: `${paper.page[1]}mm` }}>
+      {all.slice(page * each, (page + 1) * each).map((item, place) => item && (
+        <div key={place} style={{
+          position: 'absolute',
+          left: `${paper.margin[0] + (place % paper.across) * (paper.label[0] + paper.gap[0])}mm`,
+          top: `${paper.margin[1] + Math.floor(place / paper.across) * (paper.label[1] + paper.gap[1])}mm`,
+        }}><Label item={item} paper={paper} options={options} /></div>
+      ))}
+    </div>
+  ));
+}

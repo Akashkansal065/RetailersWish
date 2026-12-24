@@ -1,0 +1,172 @@
+"""What each role may do, down to the tab.
+
+A permission is "feature.tab.action". "view" opens the tab and its data, and
+"edit" also allows changes. To add a tab, list it here and use its permission on
+the routes behind it. Roles belong to each shop and are stored in the database.
+"""
+
+def _tab(label, *actions):
+    return {"label": label, "actions": actions}
+
+
+CATALOGUE = {
+    "billing": {
+        "label": "Billing",
+        "tabs": {
+            "counter": _tab("Make bills", "edit"),
+            "bills": _tab("Everyone's bills", "view"),
+            "orders": _tab("Quotations and customer orders", "view", "edit"),
+            "deliveries": _tab("Home deliveries", "view", "edit"),
+            "online": _tab("Orders from the online page", "view", "edit"),
+            "einvoices": _tab("E-invoices and e-way bills", "view", "edit"),
+            "offers": _tab("Offers and combos", "view", "edit"),
+            "discounts": _tab("Discounts above the limit", "edit"),
+            "returns": _tab("Customer returns, credit and debit notes", "view", "edit"),
+            "vouchers": _tab("Store credit and gift vouchers", "view", "edit"),
+        },
+    },
+    "items": {
+        "label": "Items",
+        "tabs": {
+            "list": _tab("Items and selling prices", "view", "edit"),
+            "cost": _tab("Cost price", "view"),
+        },
+    },
+    "stock": {
+        "label": "Stock",
+        "tabs": {
+            "levels": _tab("Stock on hand", "view"),
+            "adjustments": _tab("Stock movements and corrections", "view", "edit"),
+            "batches": _tab("Batches and expiry dates", "view", "edit"),
+            "serials": _tab("Serial numbers and warranty", "view", "edit"),
+            "counts": _tab("Stock counts", "view", "edit"),
+            "transfers": _tab("Transfers between stores", "view", "edit"),
+        },
+    },
+    "purchases": {
+        "label": "Purchases",
+        "tabs": {
+            "orders": _tab("Purchase orders", "view", "edit"),
+            "bills": _tab("Supplier bills, returns and corrections", "view", "edit"),
+        },
+    },
+    "customers": {
+        "label": "Customers",
+        "tabs": {
+            "list": _tab("Customers and dues", "view", "edit"),
+            "payments": _tab("Receive payments", "edit"),
+            "limits": _tab("Prices, credit limits, and credit above the limit", "edit"),
+            "points": _tab("Loyalty point corrections", "edit"),
+        },
+    },
+    "suppliers": {
+        "label": "Suppliers",
+        "tabs": {
+            "list": _tab("Suppliers and dues", "view", "edit"),
+            "payments": _tab("Pay suppliers", "edit"),
+        },
+    },
+    "money": {
+        "label": "Money",
+        "tabs": {
+            "expenses": _tab("Expenses", "view", "edit"),
+            "closing": _tab("Cash closing", "view", "edit"),
+            "daybook": _tab("Day book", "view"),
+            "accounts": _tab("Accounts and journal entries", "view", "edit"),
+            "bank": _tab("Matching with the bank statement", "view", "edit"),
+        },
+    },
+    "reports": {
+        "label": "Reports",
+        "tabs": {
+            "sales": _tab("Sales", "view"),
+            "profit": _tab("Gross profit", "view"),
+            "gst": _tab("GST summary", "view"),
+            "books": _tab("Profit and loss, balance sheet", "view"),
+            "tally": _tab("Tally export", "view"),
+            "commission": _tab("Sales and commission by salesperson", "view"),
+        },
+    },
+    "business": {"label": "Business", "tabs": {"details": _tab("Details", "view", "edit")}},
+    "stores": {"label": "Stores", "tabs": {"list": _tab("Store list", "view", "edit")}},
+    "staff": {
+        "label": "Staff",
+        "tabs": {
+            "people": _tab("People", "view", "edit"),
+            "salespeople": _tab("Salespeople", "view", "edit"),
+            "roles": _tab("Roles and permissions", "view", "edit"),
+        },
+    },
+    "history": {"label": "Change history", "tabs": {"changes": _tab("Changes", "view")}},
+}
+
+ALL = frozenset(
+    f"{feature}.{tab}.{action}"
+    for feature, entry in CATALOGUE.items()
+    for tab, details in entry["tabs"].items()
+    for action in details["actions"]
+)
+
+# These reach past one store, so people limited to a store never have them,
+# whatever their role says.
+WHOLE_BUSINESS = frozenset({
+    "business.details.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
+    "money.accounts.view", "money.accounts.edit", "money.bank.view", "money.bank.edit",
+    "reports.books.view", "reports.tally.view",
+    "history.changes.view",
+})
+
+# The change history shows old and new values, so each entry also needs the view
+# permission of every tab that its data belongs to. Ledger tables are not listed:
+# they are never edited, so they have no history.
+HISTORY_NEEDS = {
+    "businesses": {"business.details.view"},
+    "stores": {"stores.list.view"},
+    "users": {"staff.people.view"},
+    "roles": {"staff.roles.view"},
+    "items": {"items.list.view"},  # The cost is removed without items.cost.view.
+    "salespeople": {"staff.salespeople.view"},
+    "batches": {"stock.batches.view"},
+    "accounts": {"money.accounts.view"},
+    "offers": {"billing.offers.view"},
+    "parties": {"customers.list.view", "suppliers.list.view"},
+}
+
+_CASHIER = {
+    "billing.counter.edit", "items.list.view", "stock.levels.view", "customers.list.view",
+    "business.details.view", "stores.list.view", "stock.serials.view",
+    "billing.orders.view", "billing.orders.edit", "billing.deliveries.view",
+    "billing.deliveries.edit",
+}
+
+# Every new business starts with these. All except Owner can be changed.
+STARTER_ROLES = {
+    "Owner": ALL,
+    "Manager": _CASHIER | {
+        "billing.online.view", "billing.online.edit", "billing.einvoices.view", "billing.einvoices.edit",
+        "billing.bills.view", "billing.offers.view", "billing.offers.edit", "billing.discounts.edit", "billing.returns.view",
+        "billing.returns.edit", "billing.vouchers.view", "billing.vouchers.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
+        "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit", "stock.batches.view",
+        "stock.batches.edit", "stock.serials.view", "stock.serials.edit", "stock.counts.view",
+        "stock.counts.edit",
+        "purchases.orders.view",
+        "purchases.orders.edit", "purchases.bills.view", "purchases.bills.edit",
+        "customers.list.edit", "customers.payments.edit", "customers.limits.edit",
+        "customers.points.edit", "suppliers.list.view",
+        "suppliers.list.edit", "suppliers.payments.edit", "money.expenses.view",
+        "money.expenses.edit", "money.closing.view", "money.closing.edit", "money.daybook.view",
+        "reports.sales.view", "reports.profit.view", "reports.gst.view", "reports.commission.view",
+        "staff.salespeople.view", "staff.salespeople.edit", "stores.list.edit",
+        "staff.people.view", "staff.people.edit", "staff.roles.view",
+    },
+    "Cashier": _CASHIER,
+    "Accountant": {p for p in ALL if p.endswith(".view")} - {
+        "staff.people.view", "staff.roles.view", "staff.salespeople.view",
+    } | {"money.accounts.edit", "money.bank.edit"},
+}
+
+
+def complete(permissions: list[str]) -> list[str]:
+    """Editing a tab is useless without seeing it, so "edit" brings "view" where the tab has one."""
+    views = {p.removesuffix("edit") + "view" for p in permissions if p.endswith(".edit")}
+    return sorted((views & ALL).union(permissions))
