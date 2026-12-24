@@ -1,12 +1,12 @@
 // What a counter keeps on its own device so that it can bill without internet.
-import { get as fetchFrom, post, type Business, type Credit, type Customer, type Item, type Line, type Me, type OfferUsed, type Payment } from './api';
+import { get as fetchFrom, post, type Batch, type Business, type Credit, type Customer, type Item, type Line, type Me, type OfferUsed, type Payment } from './api';
 import { financialYear } from './format';
 import type { Offer } from './offers';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
 export interface CounterData {
   business: Business; store: { id: string; name: string; address: string }; items: Item[]; customers: Customer[];
-  offers?: Offer[];
+  offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
   last_seq: { year: string; seq: number };
 }
 export interface Counter { code: string; name: string; business_id: string }

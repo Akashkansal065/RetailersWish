@@ -16,6 +16,7 @@ from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, Valid
 
 from app.core import Caller, every_store, lock, needs, one_store, update
 from app.fields import Name, Note, Paise, Qty
+from app.stock import Move, enter
 
 router = APIRouter()
 
@@ -51,6 +52,9 @@ class NewItem(BaseModel):
     wholesale_price: Paise | None = None
     # Anyone buying this many gets the wholesale price, not only wholesale customers.
     wholesale_qty: Qty | None = None
+    tracks_batches: bool = False
+    tracks_serials: bool = False
+    warranty_months: Annotated[int, Field(ge=0, le=600)] = 0
     # Items that differ only in size or colour share a style.
     style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
     size: Label = ""
@@ -72,6 +76,9 @@ class ItemEdit(BaseModel):
     brand: Label = None
     wholesale_price: Paise | None = None
     wholesale_qty: Qty | None = None
+    tracks_batches: bool = None
+    tracks_serials: bool = None
+    warranty_months: Annotated[int, Field(ge=0, le=600)] = None
     style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = None
     size: Label = None
     colour: Label = None
@@ -92,6 +99,7 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
     return caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
         f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
+        "       i.tracks_batches, i.tracks_serials, i.warranty_months, "
         f"      i.active{extra} "
         "FROM items i LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_moves GROUP BY item_id"
@@ -116,16 +124,7 @@ def insert_item(caller: Caller, item: NewItem) -> None:
         list(values.values()),
     )
     if item.opening:
-        move(caller, one_store(caller), item.id, item.opening, "opening")
-
-
-def move(caller: Caller, store: UUID, item_id: UUID, qty: int, kind: str, note: str = "",
-         move_id: UUID | None = None) -> None:
-    caller.db.execute(
-        "INSERT INTO stock_moves (id, business_id, store_id, item_id, qty, kind, note, user_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-        (move_id or uuid4(), caller.business_id, store, item_id, qty, kind, note, caller.user_id),
-    )
+        enter(caller, one_store(caller), "opening", [Move(item.id, item.opening)])
 
 
 @router.post("/api/items", status_code=201)
@@ -403,7 +402,7 @@ def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
     show_cost = caller.can("items.cost.view")
     rows = caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.low_stock, i.cost, i.category, i.brand, "
-        "       i.style, i.size, i.colour, "
+        "       i.style, i.size, i.colour, i.tracks_batches, "
         "       coalesce(sum(m.qty), 0)::bigint AS stock, coalesce((" + ON_THE_WAY + "), 0)"
         "         ::bigint AS on_the_way "
         "FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id "
@@ -419,6 +418,7 @@ def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
 class Correction(BaseModel):
     id: UUID
     item_id: UUID
+    batch_id: UUID | None = None
     counted: Annotated[int, Field(ge=0, le=1_000_000_000)] | None = None
     change: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)] | None = None
     reason: Annotated[Note, Field(min_length=1)]
@@ -439,14 +439,21 @@ def correct_stock(
     store = one_store(caller)
     if not caller.db.execute("SELECT 1 FROM items WHERE id = %s", (body.item_id,)).fetchone():
         raise HTTPException(404, "No such item")
+    if body.batch_id and not caller.db.execute(
+        "SELECT 1 FROM batches WHERE id = %s AND item_id = %s", (body.batch_id, body.item_id)
+    ).fetchone():
+        raise HTTPException(404, "No such batch of this item")
     change = body.change
     if change is None:
         change = body.counted - caller.db.execute(
             "SELECT coalesce(sum(qty), 0)::bigint AS n FROM stock_moves WHERE item_id = %s "
-            "AND store_id = %s", (body.item_id, store),
+            "AND store_id = %s AND (%s::uuid IS NULL OR batch_id = %s)",
+            (body.item_id, store, body.batch_id, body.batch_id),
         ).fetchone()["n"]
     if change:
-        move(caller, store, body.item_id, change, "adjustment", body.reason, body.id)
+        enter(caller, store, "adjustment", [Move(body.item_id, change, body.batch_id, body.id)],
+              note=body.reason)
+
 
 
 @router.get("/api/stock/moves")
@@ -457,10 +464,11 @@ def stock_moves(
 ):
     return caller.db.execute(
         "SELECT m.id, m.at, i.name AS item, i.unit, m.qty, m.kind, m.note, "
+        "       coalesce(b.number, '') AS batch, "
         "       coalesce(d.number, t.number) AS number, u.name AS by, s.name AS store "
         "FROM stock_moves m JOIN items i ON i.id = m.item_id JOIN users u ON u.id = m.user_id "
         "JOIN stores s ON s.id = m.store_id LEFT JOIN documents d ON d.id = m.document_id "
-        "LEFT JOIN transfers t ON t.id = m.transfer_id "
+        "LEFT JOIN batches b ON b.id = m.batch_id LEFT JOIN transfers t ON t.id = m.transfer_id "
         "WHERE %(item)s::uuid IS NULL OR m.item_id = %(item)s "
         "ORDER BY m.at DESC LIMIT %(limit)s", {"item": item_id, "limit": limit},
     ).fetchall()

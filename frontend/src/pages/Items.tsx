@@ -31,6 +31,9 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   );
   const [wholesale, setWholesale] = useState<number | null>(item?.wholesale_price ?? null);
   const [bulk, setBulk] = useState<number | null>(item?.wholesale_qty ?? null);
+  const [batches, setBatches] = useState(item?.tracks_batches ?? false);
+  const [serials, setSerials] = useState(item?.tracks_serials ?? false);
+  const [warranty, setWarranty] = useState<number | null>(item?.warranty_months ?? 0);
   const [create, setCreate] = useState(false);
   const nameBox = useRef<HTMLInputElement>(null);
   const showCost = can('items.cost.view');
@@ -38,7 +41,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   async function save() {
     const body = {
       name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
-      wholesale_qty: bulk || null,
+      wholesale_qty: bulk || null, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -78,6 +81,11 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
         {showCost && <Amount label="Cost price" value={cost} onChange={setCost} hint="Before tax. Each purchase updates it." />}
         <Amount label="Warn when stock falls to" places={3} value={low} onChange={setLow} />
       </Field2>
+      <details open={batches || serials || Boolean(warranty)}><summary>Expiry dates, serial numbers and warranty</summary>
+        <label className="check"><input type="checkbox" checked={batches} onChange={(e) => setBatches(e.target.checked)} /> Comes in batches with an expiry date, or at more than one printed price</label>
+        <label className="check"><input type="checkbox" checked={serials} onChange={(e) => setSerials(e.target.checked)} /> Each piece has a serial number or IMEI</label>
+        <Amount label="Warranty (months)" places={0} value={warranty} onChange={setWarranty} />
+      </details>
       <details open={wholesale !== null}><summary>Wholesale price</summary>
         <Field2>
           <Amount label="Wholesale price (GST included)" value={wholesale} onChange={setWholesale} hint="Wholesale customers always get it" />

@@ -11,6 +11,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app import stock
 from app.core import Caller, between, every_store, fingerprint, lock, needs, one_store
 from app.documents import next_number
 from app.fields import Note, Qty
@@ -74,16 +75,10 @@ def transfer(transfer_id: UUID, caller: See):
 
 
 def move_all(caller: Caller, store: UUID, transfer_id: UUID, kind: str, moves: list) -> None:
-    with caller.db.cursor() as cursor:
-        cursor.executemany(
-            "INSERT INTO stock_moves "
-            "(business_id, store_id, item_id, qty, kind, transfer_id, user_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            [
-                (caller.business_id, store, item_id, qty, kind, transfer_id, caller.user_id)
-                for item_id, qty in moves if qty
-            ],
-        )
+    stock.enter(
+        caller, store, kind, [stock.Move(item_id, qty) for item_id, qty in moves if qty],
+        transfer_id if kind == "transfer_in" else None, transfer_id=transfer_id,
+    )
 
 
 @router.post("/api/transfers", status_code=201)

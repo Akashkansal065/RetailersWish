@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app import documents
+from app import documents, serials
 from app.core import (
     IST,
     Caller,
@@ -24,6 +24,8 @@ from app.fields import MAX_AMOUNT, Note, Paise, Qty
 from app.money import Payment, record
 from app.parties import add_entry, find_party
 from app.sales import ReturnLine
+from app.serials import Serials
+from app.stock import NewBatch, batch_for
 from app.taxes import divide, on_top, times
 
 router = APIRouter()
@@ -40,6 +42,8 @@ class PurchaseLine(BaseModel):
     gst_bp: Annotated[int, Field(ge=0, le=10000)]
     new_price: Paise | None = None  # also change the item's selling price
     new_mrp: Paise | None = None
+    batch: NewBatch | None = None
+    serials: Serials = []
 
 
 class Purchase(BaseModel):
@@ -91,7 +95,7 @@ def add_purchase(body: Purchase, caller: Edit):
     business = caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, name, hsn, unit, cost, price, mrp FROM items WHERE id = ANY(%s)",
+            "SELECT id, name, hsn, unit, cost, price, mrp, tracks_batches FROM items WHERE id = ANY(%s)",
             ([line.item_id for line in body.lines],),
         )
     }
@@ -106,9 +110,14 @@ def add_purchase(body: Purchase, caller: Edit):
         tax = on_top(gross - line.discount, line.gst_bp, body.interstate)
         # Only a regular GST shop gets the tax back. For others it is part of the cost.
         spent = tax.taxable if business["gst_scheme"] == "regular" else tax.total
+        batch = None
+        if item["tracks_batches"] and line.batch:
+            price = item["price"] if line.new_price is None else line.new_price
+            mrp = item["mrp"] if line.new_mrp is None else line.new_mrp
+            batch = batch_for(caller, line.item_id, line.batch, price, mrp)
         lines.append(Line(
             number, line.item_id, item["name"], item["hsn"], item["unit"], line.gst_bp, line.qty,
-            line.price, line.discount, tax, divide(spent * 1000, line.qty),
+            line.price, line.discount, tax, divide(spent * 1000, line.qty), batch,
         ))
     difference = body.total - sum(line.tax.total for line in lines)
     if abs(difference) > 1000:
@@ -131,6 +140,7 @@ def add_purchase(body: Purchase, caller: Edit):
         "supplier_ref": body.supplier_ref.strip(), "supplier_date": body.supplier_date,
         "round_off": difference, "note": body.note, "order_id": body.order_id, "request_hash": request_hash,
     }, lines)
+    serials.receive(caller, body.id, lines, [line.serials for line in body.lines])
     update_items(caller, body, lines, items)
     paid = sum(payment.amount for payment in body.payments)
     if paid > body.total:
@@ -209,6 +219,9 @@ def add_purchase_return(body: PurchaseReturn, caller: Edit):
         "original_id": original["id"], "supplier_ref": original["supplier_ref"],
         "round_off": rounding, "note": body.note, "request_hash": request_hash,
     }, lines)
+    serials.give_back(
+        caller, body.id, original["id"], lines, {one.line: one.serials for one in body.lines}, False
+    )
     if saved["total"]:
         add_entry(caller, original["party_id"], -saved["total"], "document", document_id=body.id)
     return saved

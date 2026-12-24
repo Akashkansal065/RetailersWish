@@ -49,11 +49,15 @@ export function PurchasesPage() {
   );
 }
 
-export interface DraftLine { item: Item; qty: number | null; price: number | null; discount: number | null; gst_bp: number | null; new_price: number | null; new_mrp: number | null }
+export interface DraftLine { key?: string; batch?: string; expires?: string; serials?: string; item: Item; qty: number | null; price: number | null; discount: number | null; gst_bp: number | null; new_price: number | null; new_mrp: number | null }
 export interface Draft {
   id: string; order?: { id: string; number: string }; supplier: Pick<Party, 'id' | 'name' | 'gstin'> | null; ref: string; date: string; interstate: boolean; lines: DraftLine[];
   total: number | null; paid: number | null; method: string; note: string;
 }
+const keyOf = (line: DraftLine) => line.key ?? line.item.id;
+/** Serial numbers may be scanned one after another, or pasted with commas. */
+export const serialsIn = (text = '') => text.split(/[\n,]+/).map((one) => one.trim()).filter(Boolean);
+
 export const blank = (): Draft => ({
   id: crypto.randomUUID(), supplier: null, ref: '', date: isoDay(), interstate: false, lines: [], total: null, paid: null, method: 'bank', note: '',
 });
@@ -77,13 +81,13 @@ export function NewPurchasePage() {
   if (several) return <Page title="Add supplier bill"><p>The goods go into one store. Choose that store at the top of the menu.</p></Page>;
   if (!draft || !items.data || !suppliers.data) return <Page title="Add supplier bill"><Loading error={items.error ?? suppliers.error} /></Page>;
   const set = (part: Partial<Draft>) => setDraft((old) => ({ ...old!, ...part }));
-  const change = (id: string, part: Partial<DraftLine>) =>
-    setDraft((old) => ({ ...old!, lines: old!.lines.map((line) => (line.item.id === id ? { ...line, ...part } : line)) }));
+  const change = (key: string, part: Partial<DraftLine>) =>
+    setDraft((old) => ({ ...old!, lines: old!.lines.map((line) => (keyOf(line) === key ? { ...line, ...part } : line)) }));
   const add = (item: Item) => setDraft((old) => {
-    const known = old!.lines.find((line) => line.item.id === item.id);
+    const known = old!.lines.findLast((line) => line.item.id === item.id);
     const lines = known
       ? old!.lines.map((line) => (line === known ? { ...line, qty: (line.qty ?? 0) + 1000 } : line))
-      : [...old!.lines, { item, qty: 1000, price: item.cost ?? null, discount: null, gst_bp: item.gst_bp, new_price: null, new_mrp: null }];
+      : [...old!.lines, { key: crypto.randomUUID(), item, qty: 1000, price: item.cost ?? null, discount: null, gst_bp: item.gst_bp, new_price: null, new_mrp: null }];
     return { ...old!, lines };
   });
   const unknown = (barcode: string) => { if (editPrices) setDialog({ barcode }); };
@@ -114,7 +118,11 @@ export function NewPurchasePage() {
         if (!draft.lines.length) throw new Error('Add at least one item');
         await post('purchases', {
           id: draft.id, supplier_id: draft.supplier.id, supplier_ref: draft.ref, supplier_date: draft.date, interstate: draft.interstate,
-          lines: draft.lines.map(({ item, discount, ...line }) => ({ ...line, item_id: item.id, discount: discount ?? 0 })),
+          lines: draft.lines.map(({ item, discount, key: _, batch, expires, serials, ...line }) => ({
+            ...line, item_id: item.id, discount: discount ?? 0,
+            batch: item.tracks_batches && batch?.trim() ? { number: batch, expires: expires || null } : null,
+            serials: item.tracks_serials ? serialsIn(serials) : [],
+          })),
           order_id: draft.order?.id ?? null, total, payments: draft.paid ? [{ method: draft.method, amount: draft.paid }] : [], note: draft.note,
         });
         await write(key, blank());
@@ -144,11 +152,19 @@ export function NewPurchasePage() {
             <tbody>{draft.lines.map((line, place) => {
               const box = (title: string, field: 'qty' | 'price' | 'discount' | 'gst_bp' | 'new_price' | 'new_mrp', more: { places?: number; required?: boolean; placeholder?: string } = {}) => (
                 <td><NumberInput places={2} aria-label={`${title} of ${line.item.name}`} value={line[field]} {...more}
-                  onChange={(value) => change(line.item.id, { [field]: value })} onEnter={boxEnter} /></td>
+                  onChange={(value) => change(keyOf(line), { [field]: value })} onEnter={boxEnter} /></td>
               );
               return (
-                <tr key={line.item.id}>
-                  <td>{line.item.name}<small>{line.item.unit}</small></td>
+                <tr key={keyOf(line)}>
+                  <td>{line.item.name}<small>{line.item.unit}</small>
+                    {line.item.tracks_batches && <div className="batch">
+                      <input aria-label={`Batch of ${line.item.name}`} placeholder="Batch number" maxLength={60} value={line.batch ?? ''} onChange={(e) => change(keyOf(line), { batch: e.target.value })} />
+                      <label><small>Expires</small><input type="date" aria-label={`Expiry of ${line.item.name}`} value={line.expires ?? ''} required={Boolean(line.expires)} onChange={(e) => change(keyOf(line), { expires: e.target.value })} /></label>
+                      <button type="button" className="plain link" onClick={() => setDraft((old) => ({ ...old!, lines: old!.lines.flatMap((one) => (keyOf(one) === keyOf(line)
+                        ? [one, { ...one, key: crypto.randomUUID(), qty: null, batch: '', expires: '', serials: '' }] : [one])) }))}>Another batch</button></div>}
+                    {line.item.tracks_serials && <textarea rows={2} aria-label={`Serial numbers of ${line.item.name}`} placeholder="Scan each serial number"
+                      value={line.serials ?? ''} onChange={(e) => change(keyOf(line), { serials: e.target.value, qty: serialsIn(e.target.value).length * 1000 || null })} />}
+                  </td>
                   {box('Quantity', 'qty', { places: 3, required: true })}
                   {box('Rate', 'price', { required: true })}
                   {box('Discount', 'discount')}

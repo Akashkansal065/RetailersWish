@@ -284,7 +284,7 @@ export function matches<T extends Findable>(list: T[], text: string): T[] {
  * Enter, so Enter first looks for an exact barcode, then takes the marked result.
  */
 export function Finder<T extends Findable>({ list, onPick, onUnknown, placeholder, label, inputRef, autoFocus }: {
-  list: T[]; onPick: (one: T) => void; onUnknown?: (text: string) => void; placeholder: string;
+  list: T[]; onPick: (one: T) => void; onUnknown?: (text: string) => boolean | void; placeholder: string;
   label: string; inputRef?: React.RefObject<HTMLInputElement | null>; autoFocus?: boolean;
 }) {
   const [text, setText] = useState('');
@@ -301,8 +301,7 @@ export function Finder<T extends Findable>({ list, onPick, onUnknown, placeholde
     const one = exact ?? (looksScanned && !found[marked]?.phone ? undefined : found[marked]);
     if (one) return pick(one);
     setText('');
-    setMissing(typed);
-    onUnknown?.(typed);
+    if (!onUnknown?.(typed)) setMissing(typed); // True means that it was something else we know.
   };
   return (
     <div className="finder">

@@ -85,7 +85,8 @@ export function DocumentDialog({ path, onClose, extra }: {
           <div key={one.id}>{TITLES[one.kind]} {one.number}, {rupees(one.total)}, {when(one.at)}</div>))}</dd></>}
       </dl>
       <Table rows={doc.lines} rowKey={(line) => String(line.line)} columns={[
-        { title: 'Item', get: (line) => line.name, show: (line) => <>{line.name}{line.returned > 0 && <Tag>{quantity(line.returned)} returned</Tag>}</> },
+        { title: 'Item', get: (line) => line.name, show: (line) => <>{line.name}{line.returned > 0 && <Tag>{quantity(line.returned)} returned</Tag>}
+          {line.batch && <small>Batch {line.batch}</small>}{Boolean(line.serials?.length) && <small>Serial no. {line.serials!.join(', ')}</small>}</> },
         { title: 'Quantity', get: (line) => line.qty || null, kind: 'qty' },
         { title: bought ? 'Rate before tax' : 'Price', get: (line) => (line.qty ? line.price : null), kind: 'money' },
         { title: 'Discount', get: (line) => line.discount || null, kind: 'money' },
@@ -143,9 +144,14 @@ export const asRefund = (how: string, amount: number, code: string) => ({
 /** Which goods come back, and what the server says they are worth. */
 export function useReturn(doc: Document, priced: boolean) {
   const [qty, setQty] = useState<Record<number, number | null>>({});
+  const [serials, setSerials] = useState<Record<number, string[]>>({});
   const [total, setTotal] = useState<number>();
   const [error, setError] = useState('');
-  const lines = doc.lines.filter((line) => qty[line.line]).map((line) => ({ line: line.line, qty: qty[line.line]! }));
+  const lines = doc.lines.filter((line) => qty[line.line]).map((line) => ({ line: line.line, qty: qty[line.line]!, serials: serials[line.line] ?? [] }));
+  const pick = (line: number, chosen: string[]) => {
+    setSerials((old) => ({ ...old, [line]: chosen }));
+    setQty((old) => ({ ...old, [line]: chosen.length * 1000 }));
+  };
   const asked = JSON.stringify(lines);
   useEffect(() => {
     setTotal(undefined);
@@ -164,11 +170,18 @@ export function useReturn(doc: Document, priced: boolean) {
         <tbody>{doc.lines.filter((line) => line.returned < line.qty).map((line) => (
           <tr key={line.line}>
             <td>{line.name}</td><td className="number">{quantity(line.qty - line.returned)}</td>
-            <td><NumberInput places={3} aria-label={`Returning ${line.name}`} value={qty[line.line] ?? null}
-              onChange={(value) => setQty((old) => ({ ...old, [line.line]: value }))} /></td>
+            <td>{line.serials?.length ? line.serials.map((one) => {
+              const chosen = serials[line.line] ?? [];
+              return <label className="check" key={one}><input type="checkbox" checked={chosen.includes(one)}
+                onChange={(e) => pick(line.line, e.target.checked ? [...chosen, one] : chosen.filter((other) => other !== one))} /> {one}</label>;
+            }) : <NumberInput places={3} aria-label={`Returning ${line.name}`} value={qty[line.line] ?? null}
+              onChange={(value) => setQty((old) => ({ ...old, [line.line]: value }))} />}</td>
           </tr>
         ))}</tbody></table>
-      <button type="button" className="plain link" onClick={() => setQty(Object.fromEntries(doc.lines.map((line) => [line.line, line.qty - line.returned])))}>Everything</button>
+      <button type="button" className="plain link" onClick={() => {
+        setQty(Object.fromEntries(doc.lines.map((line) => [line.line, line.qty - line.returned])));
+        setSerials(Object.fromEntries(doc.lines.map((line) => [line.line, line.serials ?? []])));
+      }}>Everything</button>
     </>
   );
   return { lines, total, error, boxes };

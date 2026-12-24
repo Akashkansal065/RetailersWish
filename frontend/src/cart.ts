@@ -1,10 +1,22 @@
 // The sums behind the counter screen.
-import type { Credit, Item, Line, OfferUsed, Payment } from './api';
+import type { Batch, Credit, Item, Line, OfferUsed, Payment } from './api';
 import { parseDecimal } from './format';
 import { bestOffers, wholesaleFor, type Offer } from './offers';
 import { share, sum, times } from './taxes';
 
-export interface CartLine { item: Item; qty: number | null; discount: string }
+export interface CartLine {
+  item: Item; qty: number | null; discount: string;
+  batch?: Batch; // Chosen by the cashier. Without it, the first to expire is sold.
+  serials?: string[];
+}
+export const keyOf = (line: CartLine) => line.item.id + (line.batch?.id ?? '');
+/** The last day of a warranty that starts today. */
+export function warrantyEnd(months: number, from = new Date()): string {
+  const last = new Date(Date.UTC(from.getFullYear(), from.getMonth() + months, 1));
+  const days = new Date(Date.UTC(last.getUTCFullYear(), last.getUTCMonth() + 1, 0)).getUTCDate();
+  last.setUTCDate(Math.min(from.getDate(), days));
+  return last.toISOString().slice(0, 10);
+}
 export type PayBy = 'cash' | 'upi' | 'card' | 'split';
 
 /** Reads "25" as rupees and "10%" as a share of the amount. Null when it makes no sense. */
@@ -21,9 +33,9 @@ export function discountOf(text: string, amount: number): number | null {
 /** The price of each line, and what the offers of the day take off it. */
 export interface Priced { price: number; wholesale: boolean; gross: number; off: number; offers: [string, number][] }
 export function priceCart(cart: CartLine[], offers: Offer[] = [], wholesale = false): Priced[] {
-  const lines = cart.map(({ item, qty }) => {
+  const lines = cart.map(({ item, qty, batch }) => {
     const cheap = wholesaleFor(item, qty ?? 0, wholesale);
-    return { item, qty: qty ?? 0, wholesale: cheap, price: cheap ? item.wholesale_price! : item.price };
+    return { item, qty: qty ?? 0, wholesale: cheap, price: cheap ? item.wholesale_price! : batch?.price ?? item.price };
   });
   const found = bestOffers(lines, offers);
   return lines.map((line, i) => ({
@@ -49,12 +61,14 @@ export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean
   const extra = discountOf(billDiscount, net);
   if (extra === null) return null;
   let upTo = 0;
-  return cart.map(({ item, qty }, place) => {
+  return cart.map(({ item, qty, batch, serials }, place) => {
     const before = share(extra, upTo, net);
     upTo += nets[place];
     return {
       item_id: item.id, name: item.name, hsn: item.hsn, unit: item.unit, gst_bp: taxed ? item.gst_bp : 0,
       qty: qty!, price: priced[place].price, discount: priced[place].off + own[place]! + share(extra, upTo, net) - before,
+      ...(batch ? { batch_id: batch.id } : {}), ...(serials?.length ? { serials } : {}),
+      ...(item.warranty_months ? { warranty: warrantyEnd(item.warranty_months) } : {}),
     };
   });
 }

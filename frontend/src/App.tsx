@@ -1,8 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, chooseStore, get, Offline, onSignedOut, post, type Me, type StoreName } from './api';
 import { forget, read, unsent, write } from './device';
+import { BatchesPage } from './pages/Batches';
 import { BillsPage, ReturnsPage } from './pages/Bills';
 import { CounterPage } from './pages/Counter';
+import { CountsPage } from './pages/Counts';
 import { ItemsPage } from './pages/Items';
 import { LabelsPage } from './pages/Labels';
 import { ClosingPage, DaybookPage, ExpensesPage } from './pages/Money';
@@ -14,6 +16,7 @@ import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
 import { VouchersPage } from './pages/Vouchers';
 import { StylesPage } from './pages/Styles';
+import { SerialsPage } from './pages/Serials';
 import { MovesPage, StockPage } from './pages/Stock';
 import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext, Text } from './ui';
@@ -33,6 +36,9 @@ const TABS: Tab[] = [
   { path: 'labels', label: 'Barcode labels', group: 'Goods', page: LabelsPage, needs: ['items.list.view'] },
   { path: 'stock', label: 'Stock on hand', group: 'Goods', page: StockPage, needs: ['stock.levels.view'] },
   { path: 'moves', label: 'Stock movements', group: 'Goods', page: MovesPage, needs: ['stock.adjustments.view'] },
+  { path: 'counts', label: 'Stock counts', group: 'Goods', page: CountsPage, needs: ['stock.counts.view'] },
+  { path: 'batches', label: 'Batches and expiry', group: 'Goods', page: BatchesPage, needs: ['stock.batches.view'] },
+  { path: 'serials', label: 'Serials and warranty', group: 'Goods', page: SerialsPage, needs: ['stock.serials.view'] },
   { path: 'transfers', label: 'Transfers', group: 'Goods', page: TransfersPage, needs: ['stock.transfers.view'], severalStores: true },
   { path: 'orders', label: 'Purchase orders', group: 'Goods', page: OrdersPage, needs: ['purchases.orders.view'] },
   { path: 'purchases', label: 'Purchases', group: 'Goods', page: PurchasesPage, needs: ['purchases.bills.view'] },

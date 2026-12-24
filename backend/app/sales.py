@@ -14,7 +14,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
-from app import documents
+from app import documents, serials
 from app.core import (
     Caller,
     between,
@@ -36,6 +36,8 @@ from app.money import Payment, record
 from app.notes import give_back, late_flags
 from app.offers import for_counter, offers_problem, wholesale_for
 from app.parties import add_entry
+from app.serials import Serials
+from app.stock import batches_in_stock
 from app.taxes import inside, round_off, times
 from app.vouchers import Credit, problem_with, spend
 
@@ -118,6 +120,8 @@ def counter_data(caller: Counter, code: str):
             "WHERE p.kind = 'customer' AND p.active ORDER BY p.name"
         ).fetchall(),
         "offers": for_counter(caller),
+        "batches": batches_in_stock(caller),
+        "serials": serials.for_counter(caller),
         "last_seq": {"year": year, "seq": int(last.rsplit("/", 1)[1]) if last else 0},
     }
 
@@ -134,6 +138,8 @@ class BillLine(BaseModel):
     qty: Qty
     price: Paise
     discount: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
+    batch_id: UUID | None = None  # The one that expires first, unless the cashier chose.
+    serials: Serials = []
 
 
 class OfferUsed(BaseModel):
@@ -187,7 +193,7 @@ def tax_lines(bill: Bill, items: dict[UUID, dict]) -> list[Line]:
         lines.append(Line(
             number, line.item_id, line.name, line.hsn, line.unit, line.gst_bp, line.qty,
             line.price, line.discount, inside(gross - line.discount, line.gst_bp, bill.interstate),
-            items[line.item_id]["cost"],
+            items[line.item_id]["cost"], line.batch_id,
         ))
     return lines
 
@@ -219,13 +225,19 @@ def things_to_check(
         "WHERE u.id = %s", (bill.user_id,),
     ).fetchone()
     allowed = held_by(role)
+    batches = {
+        row["id"]: row["price"] for row in caller.db.execute(
+            "SELECT id, price FROM batches WHERE price IS NOT NULL AND id = ANY(%s)",
+            ([line.batch_id for line in bill.lines if line.batch_id],),
+        )
+    }
     rows = []
     for line in bill.lines:
         item = items[line.item_id]
         cheap = wholesale_for(item, line.qty, bool(customer and customer["wholesale"]))
         rows.append({
             "item": item, "qty": line.qty, "price": line.price, "wholesale": cheap,
-            "expected": item["wholesale_price"] if cheap else item["price"],
+            "expected": item["wholesale_price"] if cheap else batches.get(line.batch_id, item["price"]),
         })
     if any(row["price"] != row["expected"] for row in rows):
         flags.append("Price differs from the item list")
@@ -278,6 +290,14 @@ def save_bill(caller: Caller, bill: Bill) -> str:
             ([line.item_id for line in bill.lines],),
         )
     }
+    known = {
+        (row["id"], row["item_id"]) for row in caller.db.execute(
+            "SELECT id, item_id FROM batches WHERE id = ANY(%s)",
+            ([line.batch_id for line in bill.lines if line.batch_id],),
+        )
+    }
+    if any(line.batch_id and (line.batch_id, line.item_id) not in known for line in bill.lines):
+        raise Refused("a batch on the bill does not belong to its item")
     lines = tax_lines(bill, items)
     check_sums(bill, lines)
     paid = bill.paid
@@ -305,7 +325,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "at": bill.at, "user_id": bill.user_id, "party_id": bill.party_id,
         "party_name": bill.party_name, "party_gstin": bill.party_gstin, "place": bill.place,
         "gst_scheme": bill.gst_scheme, "round_off": bill.round_off, "note": bill.note,
-        "flags": [*things_to_check(caller, bill, items, customer), *filter(None, problems)],
+        "flags": [*things_to_check(caller, bill, items, customer), *filter(None, problems),
+                  *serials.problems(caller, bill)],
         "request_hash": request_hash,
     }, lines)
     for payment in bill.payments:
@@ -321,6 +342,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
             (caller.business_id, bill.id, offer.id, offer.amount),
         )
     settle_points(caller, bill)
+    serials.sell(caller, bill)
     if paid < bill.total:
         add_entry(
             caller, bill.party_id, bill.total - paid, "document",
@@ -405,6 +427,7 @@ def bill(bill_id: UUID, caller: SeeBills):
 class ReturnLine(BaseModel):
     line: int
     qty: Qty
+    serials: Serials = []
 
 
 class Return(BaseModel):
@@ -491,6 +514,9 @@ def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.ed
         "round_off": rounding, "note": body.note, "flags": late_flags(original, lines),
         "request_hash": request_hash,
     }, lines)
+    serials.give_back(
+        caller, body.id, original["id"], lines, {one.line: one.serials for one in body.lines}, True
+    )
     give_back(caller, saved, original, body.refunds, body.credit)
     take_back_points(caller, original, body.id)
     return saved

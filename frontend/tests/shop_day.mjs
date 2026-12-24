@@ -119,7 +119,7 @@ await run('day', 8123, async ({ server, device, go, scan, save, total, picture, 
   // ---- The cashier bills ----
   const till = await device('ravi');
   const tabs = await till.getByRole('navigation').getByRole('link').allTextContents();
-  assert.deepEqual(tabs, ['Make bills', 'Bills', 'Items', 'Sizes and colours', 'Barcode labels', 'Stock on hand', 'Customers', 'Business details', 'Stores', 'Printing', 'My account']);
+  assert.deepEqual(tabs, ['Make bills', 'Bills', 'Items', 'Sizes and colours', 'Barcode labels', 'Stock on hand', 'Serials and warranty', 'Customers', 'Business details', 'Stores', 'Printing', 'My account']);
   done('a cashier sees only the tabs of the cashier role');
 
   await go(till, 'Make bills');

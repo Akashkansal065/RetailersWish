@@ -1,12 +1,13 @@
 """Saving bills, purchases and returns. All four are documents with lines, and each
 one moves stock."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
 from fastapi import HTTPException
 
+from app import serials, stock
 from app.core import Caller, every_store, financial_year, lock
 from app.fields import MAX_AMOUNT
 from app.taxes import Tax, divide, round_off
@@ -37,6 +38,8 @@ class Line:
     discount: int
     tax: Tax
     cost: int | None
+    batch: UUID | None = None
+    serials: list[str] = field(default_factory=list)
 
 
 def saved_before(caller: Caller, document_id: UUID, request_hash: bytes) -> dict | None:
@@ -97,17 +100,12 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
         )
         if document["kind"] not in STOCK:  # A note about the value only.
             return {key: document[key] for key in ("id", "number", "total")}
-        cursor.executemany(
-            "INSERT INTO stock_moves "
-            "(business_id, store_id, item_id, qty, kind, document_id, user_id, at) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-            [
-                (caller.business_id, document["store_id"], one.item_id,
-                 STOCK[document["kind"]] * one.qty, document["kind"], document["id"],
-                 document["user_id"], document["at"])
-                for one in lines
-            ],
-        )
+    stock.enter(
+        caller, document["store_id"], document["kind"],
+        [stock.Move(one.item_id, STOCK[document["kind"]] * one.qty, one.batch) for one in lines],
+        document.get("original_id"),
+        document_id=document["id"], user_id=document["user_id"], at=document["at"],
+    )
     return {"id": document["id"], "number": document["number"], "total": document["total"]}
 
 
@@ -127,11 +125,24 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
         "SELECT l.line, l.item_id, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.price, l.discount, "
         "  l.taxable, l.cgst, l.sgst, l.igst, l.total, l.cost, coalesce(("
         "    SELECT sum(r.qty) FROM document_lines r JOIN documents d ON d.id = r.document_id "
-        "    WHERE d.original_id = l.document_id AND r.line = l.line), 0)::bigint AS returned "
-        "FROM document_lines l WHERE l.document_id = %s ORDER BY l.line", (document_id,),
+        "    WHERE d.original_id = l.document_id AND r.line = l.line), 0)::bigint AS returned, "
+        "  CASE WHEN o.kind = 'sale' AND i.warranty_months > 0 THEN "
+        "    ((o.at AT TIME ZONE 'Asia/Kolkata') + make_interval(months => i.warranty_months))::date "
+        "  END AS warranty "
+        "FROM document_lines l JOIN documents o ON o.id = l.document_id "
+        "JOIN items i ON i.id = l.item_id WHERE l.document_id = %s ORDER BY l.line", (document_id,),
     ).fetchall()
-    if not caller.can("items.cost.view"):
-        for line in document["lines"]:
+    numbers = serials.on_document(caller, document_id)
+    batches = caller.db.execute(
+        "SELECT m.item_id, string_agg(DISTINCT b.number, ', ') AS numbers "
+        "FROM stock_moves m JOIN batches b ON b.id = m.batch_id WHERE m.document_id = %s "
+        "GROUP BY m.item_id", (document_id,),
+    ).fetchall()
+    batch_of = {row["item_id"]: row["numbers"] for row in batches}
+    for line in document["lines"]:
+        line["serials"] = numbers.get(line["line"], [])
+        line["batch"] = batch_of.get(line["item_id"], "")
+        if not caller.can("items.cost.view"):
             del line["cost"]
     document["payments"] = caller.db.execute(
         "SELECT method, abs(amount) AS amount, NULL AS code FROM money_entries "

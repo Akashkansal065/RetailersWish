@@ -177,6 +177,11 @@ export function printVoucher(voucher: Voucher, name: string, paper: Printers['pa
     </div>, width);
 }
 
+/** Under an item's name: its serial numbers, and how long the warranty lasts. */
+const Pieces = ({ line }: { line: Printable['lines'][number] }) => (line.serials?.length || line.warranty ? (
+  <small> {line.serials?.length ? `Serial no. ${line.serials.join(', ')}.` : ''} {line.warranty && `Warranty until ${day(line.warranty)}`}</small>
+) : null);
+
 function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: boolean }) {
   return (
     <div className={`receipt ${narrow ? 'narrow' : ''}`}>
@@ -186,7 +191,7 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
         <thead><tr><th>Item</th><th>Qty × rate</th><th>Amount</th></tr></thead>
         <tbody>{doc.lines.map((line, place) => (
           <tr key={place}>
-            <td>{line.name}{doc.gst_scheme !== 'unregistered' && line.hsn && <small> HSN {line.hsn}</small>}</td>
+            <td>{line.name}{doc.gst_scheme !== 'unregistered' && line.hsn && <small> HSN {line.hsn}</small>}<Pieces line={line} /></td>
             <td>{line.qty > 0 ? `${quantity(line.qty)} × ${money(line.price)}` : 'Price change'}{line.discount > 0 && <small> less {money(line.discount)}</small>}</td>
             <td>{money(line.total)}</td>
           </tr>
@@ -212,7 +217,7 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
           {taxed && <><th>Taxable</th><th>GST</th><th>Tax</th></>}<th>Amount</th></tr></thead>
         <tbody>{doc.lines.map((line, place) => (
           <tr key={place}>
-            <td>{place + 1}</td><td>{line.name}</td><td>{line.hsn}</td><td>{line.qty > 0 ? `${quantity(line.qty)} ${line.unit}` : 'Price change'}</td>
+            <td>{place + 1}</td><td>{line.name}<Pieces line={line} /></td><td>{line.hsn}</td><td>{line.qty > 0 ? `${quantity(line.qty)} ${line.unit}` : 'Price change'}</td>
             <td>{line.qty > 0 && money(line.price)}</td><td>{line.discount ? money(line.discount) : ''}</td>
             {taxed && <><td>{money(line.taxable)}</td><td>{percent(line.gst_bp)}</td><td>{money(line.cgst + line.sgst + line.igst)}</td></>}
             <td>{money(line.total)}</td>

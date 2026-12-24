@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { post } from '../api';
 import { quantity } from '../format';
+import type { BatchRow } from './Batches';
 import {
   Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, storeColumn, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
-interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; value?: number | null }
-interface Move { id: string; at: string; item: string; unit: string; qty: number; kind: string; note: string; number: string | null; by: string; store: string }
+interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; tracks_batches: boolean; value?: number | null }
+interface Move { id: string; at: string; item: string; unit: string; qty: number; kind: string; note: string; number: string | null; by: string; store: string; batch: string }
 
 const isLow = (row: Level) => row.stock < 0 || (row.low_stock > 0 && row.stock <= row.low_stock);
 
@@ -47,7 +48,11 @@ const REASONS = ['Stock count', 'Damaged', 'Expired', 'Lost or stolen', 'Used in
 
 /** Stays open, so a whole shelf can be counted by scanning one item after another. */
 function Correct({ levels, onClose }: { levels: Level[]; onClose: () => void }) {
+  const { can } = useMe();
   const [item, setItem] = useState<Level>();
+  const batches = useLoad<BatchRow[]>(item?.tracks_batches && can('stock.batches.view') ? 'batches' : null);
+  const mine = batches.data?.filter((one) => one.item_id === item?.id) ?? [];
+  const [batch, setBatch] = useState('');
   const [id, setId] = useState(() => crypto.randomUUID());
   const [mode, setMode] = useState('counted');
   const [qty, setQty] = useState<number | null>(null);
@@ -57,17 +62,19 @@ function Correct({ levels, onClose }: { levels: Level[]; onClose: () => void }) 
   return (
     <Dialog title="Count or correct stock" onClose={onClose}>
       {saved.length > 0 && <ul className="plain-list saved">{saved.slice(0, 5).map((one, place) => <li key={place}>{one}</li>)}</ul>}
-      {!item ? <Finder list={levels} autoFocus label="Item" placeholder="Scan or type an item" onPick={(one) => { setItem(one); setQty(null); }} /> : (
+      {!item ? <Finder list={levels} autoFocus label="Item" placeholder="Scan or type an item" onPick={(one) => { setItem(one); setQty(null); setBatch(''); }} /> : (
         <Form label="Save" onCancel={() => setItem(undefined)} save={async () => {
           const text = note.trim() ? `${reason}: ${note.trim()}` : reason;
           await post('stock/corrections', {
-            id, item_id: item.id, reason: text, ...(mode === 'counted' ? { counted: qty } : { change: mode === 'add' ? qty : -qty! }),
+            id, item_id: item.id, batch_id: batch || null, reason: text, ...(mode === 'counted' ? { counted: qty } : { change: mode === 'add' ? qty : -qty! }),
           });
           setSaved((old) => [`${item.name}: ${mode === 'counted' ? 'counted' : mode === 'add' ? 'added' : 'removed'} ${quantity(qty)} ${item.unit}`, ...old]);
           setId(crypto.randomUUID());
           setItem(undefined);
         }}>
           <p><b>{item.name}</b><br /><small>Stock was {quantity(item.stock)} {item.unit} when this screen opened</small></p>
+          {mine.length > 0 && <Pick label="Batch" value={batch} onChange={setBatch} options={[['', 'All batches together'],
+            ...mine.map((one): [string, string] => [one.id, `${one.number}, ${quantity(one.qty)} in stock`])]} />}
           <Pick label="What to do" value={mode} onChange={setMode} options={[['counted', 'Set to the quantity I counted'], ['add', 'Add'], ['remove', 'Remove']]} />
           <Amount label={`Quantity (${item.unit})`} places={3} value={qty} onChange={setQty} required autoFocus />
           <Pick label="Reason" value={reason} onChange={setReason} options={REASONS.map((one) => [one, one])} />
@@ -101,6 +108,7 @@ export function MovesPage() {
         <Table rows={data} rowKey={(row) => row.id} name="Stock movements" columns={[
           { title: 'Date', get: (row) => row.at, kind: 'time' },
           { title: 'Item', get: (row) => row.item },
+          ...(data.some((row) => row.batch) ? [{ title: 'Batch', get: (row: Move) => row.batch }] : []),
           { title: 'Change', get: (row) => row.qty, kind: 'qty', show: (row) => `${row.qty > 0 ? '+' : ''}${quantity(row.qty)} ${row.unit}` },
           { title: 'Why', get: (row) => `${KINDS[row.kind]}${row.number ? ` ${row.number}` : ''}${row.note ? ` (${row.note})` : ''}` },
           { title: 'By', get: (row) => row.by },

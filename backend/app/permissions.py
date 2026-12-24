@@ -33,6 +33,9 @@ CATALOGUE = {
         "tabs": {
             "levels": _tab("Stock on hand", "view"),
             "adjustments": _tab("Stock movements and corrections", "view", "edit"),
+            "batches": _tab("Batches and expiry dates", "view", "edit"),
+            "serials": _tab("Serial numbers and warranty", "view", "edit"),
+            "counts": _tab("Stock counts", "view", "edit"),
             "transfers": _tab("Transfers between stores", "view", "edit"),
         },
     },
@@ -110,13 +113,14 @@ HISTORY_NEEDS = {
     "users": {"staff.people.view"},
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
+    "batches": {"stock.batches.view"},
     "offers": {"billing.offers.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
 }
 
 _CASHIER = {
     "billing.counter.edit", "items.list.view", "stock.levels.view", "customers.list.view",
-    "business.details.view", "stores.list.view",
+    "business.details.view", "stores.list.view", "stock.serials.view",
 }
 
 # Every new business starts with these. All except Owner can be changed.
@@ -125,7 +129,9 @@ STARTER_ROLES = {
     "Manager": _CASHIER | {
         "billing.bills.view", "billing.offers.view", "billing.offers.edit", "billing.discounts.edit", "billing.returns.view",
         "billing.returns.edit", "billing.vouchers.view", "billing.vouchers.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
-        "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit",
+        "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit", "stock.batches.view",
+        "stock.batches.edit", "stock.serials.view", "stock.serials.edit", "stock.counts.view",
+        "stock.counts.edit",
         "purchases.orders.view",
         "purchases.orders.edit", "purchases.bills.view", "purchases.bills.edit",
         "customers.list.edit", "customers.payments.edit", "customers.limits.edit",

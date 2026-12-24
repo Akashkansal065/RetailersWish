@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, get, Offline, post, type Credit, type Customer, type Document, type Item, type Payment } from '../api';
-import { billLines, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy } from '../cart';
+import { ApiError, get, Offline, post, type Batch, type Credit, type Customer, type Document, type Item, type Payment } from '../api';
+import { billLines, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy } from '../cart';
 import {
   read, recentBills, refreshData, retryRefused, sendBills, storeBill, takeCounter, totals, unsent, write,
   type Counter, type CounterData, type StoredBill,
 } from '../device';
-import { isoDay, quantity, rupees, STATES, when } from '../format';
+import { day, isoDay, quantity, rupees, STATES, when } from '../format';
 import { runningOn } from '../offers';
 import { fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
 import { sum } from '../taxes';
@@ -109,6 +109,7 @@ function Billing({ counter, data, problem, onRefresh }: {
   const [online, setOnline] = useState(true);
   const [error, setError] = useState('');
   const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | 'credit' | 'exchange' | null>(null);
+  const [choosing, setChoosing] = useState<{ item: Item; batches: Batch[] }>();
   const [printers] = usePrinters();
   const scan = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
@@ -177,23 +178,50 @@ function Billing({ counter, data, problem, onRefresh }: {
 
   const stop = !lines.length ? 'Scan an item to start a bill.'
     : !bill ? 'Check the quantities and discounts.'
+      : lines.some((line) => line.item.tracks_serials && (line.serials?.length ?? 0) * 1000 !== line.qty) ? 'Scan the serial number of each piece.'
       : overLimit ? `Your discount limit is ${business.discount_limit}%.`
         : settled.error ?? (settled.due <= 0 ? '' : !customer ? 'Choose a customer to give credit.'
           : customer.credit_left != null && settled.due > customer.credit_left && !can('customers.limits.edit')
             ? `${customer.name} may only take ${rupees(Math.max(0, customer.credit_left))} more on credit.` : '');
 
+  /** Goods with several MRPs need a choice, and expired goods are stopped here. */
   function add(item: Item) {
+    if (item.tracks_batches) {
+      const mine = (data.batches ?? []).filter((one) => one.item_id === item.id);
+      const fresh = mine.filter((one) => !one.expires || one.expires >= isoDay());
+      if (mine.length && !fresh.length) return setError(`${item.name} expired on ${day(mine.at(-1)!.expires!)}. Do not sell it.`);
+      if (new Set(fresh.map((one) => `${one.price}/${one.mrp}`)).size > 1) return setChoosing({ item, batches: fresh });
+    }
+    put(item);
+  }
+  /** A serial number both finds the item and marks which piece is sold. */
+  function addSerial(text: string): boolean {
+    const found = data.serials?.find((one) => one.number.toLowerCase() === text.toLowerCase());
+    const item = found && items.get(found.item_id);
+    if (!item) return false;
+    if (cart.lines.some((line) => line.item.id === item.id && line.serials?.includes(found.number))) setError(`${found.number} is already on the bill`);
+    else put(item, undefined, found.number);
+    return true;
+  }
+  function put(item: Item, batch?: Batch, serial?: string) {
     setLast(undefined);
     setCart((old) => {
-      const place = old.lines.findIndex((line) => line.item.id === item.id);
-      if (place < 0) return { ...old, lines: [...old.lines, { item, qty: 1000, discount: '' }] };
+      const place = old.lines.findIndex((line) => line.item.id === item.id && line.batch?.id === batch?.id);
+      if (serial) {
+        const line = old.lines[place] ?? { item, qty: 0, discount: '' };
+        const serials = [...(line.serials ?? []), serial];
+        // Scanning the barcode first and then the number is still one piece.
+        const next = { ...line, serials, qty: Math.max(line.qty ?? 0, serials.length * 1000) };
+        return { ...old, lines: place < 0 ? [...old.lines, next] : old.lines.map((one, i) => (i === place ? next : one)) };
+      }
+      if (place < 0) return { ...old, lines: [...old.lines, { item, qty: 1000, discount: '', batch }] };
       return { ...old, lines: old.lines.map((line, i) => (i === place ? { ...line, qty: (line.qty ?? 0) + 1000 } : line)) };
     });
   }
-  const change = (id: string, part: Partial<CartLine>) =>
-    setCart((old) => ({ ...old, lines: old.lines.map((line) => (line.item.id === id ? { ...line, ...part } : line)) }));
-  const drop = (id: string) => {
-    setCart((old) => ({ ...old, lines: old.lines.filter((line) => line.item.id !== id) }));
+  const change = (key: string, part: Partial<CartLine>) =>
+    setCart((old) => ({ ...old, lines: old.lines.map((line) => (keyOf(line) === key ? { ...line, ...part } : line)) }));
+  const drop = (key: string) => {
+    setCart((old) => ({ ...old, lines: old.lines.filter((line) => keyOf(line) !== key) }));
     scan.current?.focus();
   };
   const pay = (part: Partial<Paying>) => setCart((old) => ({ ...old, paying: { ...old.paying, ...part } }));
@@ -204,7 +232,7 @@ function Billing({ counter, data, problem, onRefresh }: {
     if (!code) return;
     const found = data.items.find((item) => item.barcode === code);
     if (found) add(found);
-    else setError(`Nothing found for “${code}”`);
+    else if (!addSerial(code)) setError(`Nothing found for “${code}”`);
   }
 
   async function finish() {
@@ -255,7 +283,7 @@ function Billing({ counter, data, problem, onRefresh }: {
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
-    if (dialog) return;
+    if (dialog || choosing) return;
     const action = { F2: () => scan.current?.focus(), F4: hold, F9: () => void finish() }[event.key];
     if (action) {
       event.preventDefault();
@@ -286,7 +314,7 @@ function Billing({ counter, data, problem, onRefresh }: {
           </div>
         </header>
         <Problem text={problem} />
-        <Finder list={data.items} onPick={add} inputRef={scan} autoFocus label="Scan or search items"
+        <Finder list={data.items} onPick={add} onUnknown={addSerial} inputRef={scan} autoFocus label="Scan or search items"
           placeholder="Scan a barcode, or type an item name (F2)" />
         {last && (
           <div className="done" role="status">
@@ -302,30 +330,33 @@ function Billing({ counter, data, problem, onRefresh }: {
             <table className="cart">
               <thead><tr><th>Item</th><th className="number">Price</th><th>Quantity</th><th>Discount</th><th className="number">Amount</th><th /></tr></thead>
               <tbody>{lines.map((line, place) => (
-                <tr key={line.item.id}>
-                  <td>{line.item.name}<small>{line.item.mrp != null && `MRP ${rupees(line.item.mrp)}`}</small>
+                <tr key={keyOf(line)}>
+                  <td>{line.item.name}<small>{line.batch ? [`Batch ${line.batch.number}`, line.batch.mrp != null && `MRP ${rupees(line.batch.mrp)}`, line.batch.expires && `expires ${day(line.batch.expires)}`].filter(Boolean).join(', ')
+                    : line.item.mrp != null && `MRP ${rupees(line.item.mrp)}`}</small>
+                    {line.serials?.map((one) => <Tag key={one}>{one} <button className="plain" aria-label={`Remove ${one}`}
+                      onClick={() => change(keyOf(line), { serials: line.serials!.filter((other) => other !== one), qty: Math.max(0, line.qty! - 1000) || null })}>✕</button></Tag>)}
                     {priced[place].wholesale && <Tag>Wholesale</Tag>}
                     {priced[place].offers.map(([id, amount]) => <Tag key={id} tone="good">{offers.find((one) => one.id === id)!.name} {rupees(-amount)}</Tag>)}</td>
                   <td className="number">{rupees(priced[place].price)}</td>
                   <td className="qty">
                     <button className="plain" tabIndex={-1} aria-label={`One less ${line.item.name}`} disabled={(line.qty ?? 0) <= 1000}
-                      onClick={() => change(line.item.id, { qty: line.qty! - 1000 })}>−</button>
+                      onClick={() => change(keyOf(line), { qty: line.qty! - 1000 })}>−</button>
                     <NumberInput places={3} value={line.qty} aria-label={`Quantity of ${line.item.name}`}
-                      onChange={(qty) => change(line.item.id, { qty })} onEnter={boxEnter} />
+                      onChange={(qty) => change(keyOf(line), { qty })} onEnter={boxEnter} />
                     <button className="plain" tabIndex={-1} aria-label={`One more ${line.item.name}`}
-                      onClick={() => change(line.item.id, { qty: (line.qty ?? 0) + 1000 })}>+</button>
+                      onClick={() => change(keyOf(line), { qty: (line.qty ?? 0) + 1000 })}>+</button>
                     <small>{line.item.unit}</small>
                   </td>
                   <td><input className="discount" aria-label={`Discount on ${line.item.name}`} placeholder="₹ or %" value={line.discount}
-                    onChange={(event) => { typing.changed(event.target.value); change(line.item.id, { discount: event.target.value }); }}
+                    onChange={(event) => { typing.changed(event.target.value); change(keyOf(line), { discount: event.target.value }); }}
                     onKeyDown={(event) => {
                       if (event.key !== 'Enter') return;
                       const scan = typing.scanned(event.currentTarget.value);
-                      if (scan) change(line.item.id, { discount: scan.typed });
+                      if (scan) change(keyOf(line), { discount: scan.typed });
                       boxEnter(scan?.code);
                     }} /></td>
                   <td className="number">{rupees(priced[place].gross - priced[place].off)}</td>
-                  <td><button className="plain" aria-label={`Remove ${line.item.name}`} onClick={() => drop(line.item.id)}>✕</button></td>
+                  <td><button className="plain" aria-label={`Remove ${line.item.name}`} onClick={() => drop(keyOf(line))}>✕</button></td>
                 </tr>
               ))}</tbody>
             </table>
@@ -406,6 +437,17 @@ function Billing({ counter, data, problem, onRefresh }: {
         </div>
       </aside>
 
+      {choosing && (
+        <Dialog title={`Which ${choosing.item.name}?`} onClose={() => setChoosing(undefined)}>
+          <p>Look at the MRP on the pack.</p>
+          <div className="choices">{choosing.batches.map((one, place) => (
+            <button key={one.id} autoFocus={place === 0} onClick={() => { put(choosing.item, one); setChoosing(undefined); setTimeout(() => scan.current?.focus()); }}>
+              <b>{one.mrp != null ? `MRP ${rupees(one.mrp)}` : rupees(one.price ?? choosing.item.price)}</b>
+              <small>Sells for {rupees(one.price ?? choosing.item.price)}. Batch {one.number}{one.expires && `, expires ${day(one.expires)}`}. {quantity(one.qty)} in stock</small>
+            </button>
+          ))}</div>
+        </Dialog>
+      )}
       {dialog === 'bills' && <DeviceBills refused={refused} onClose={() => setDialog(null)} onSend={send}
         onPrint={(one) => printDocument(fromCounter(one), data, printers.paper)} />}
       {dialog === 'held' && (

@@ -65,6 +65,7 @@ export interface Item {
   price: number; mrp: number | null; cost?: number | null; low_stock: number; active: boolean; stock?: number;
   category: string; brand: string; style: string; size: string; colour: string;
   wholesale_price: number | null; wholesale_qty: number | null;
+  tracks_batches: boolean; tracks_serials: boolean; warranty_months: number;
 }
 export interface Business {
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
@@ -75,8 +76,10 @@ export interface Customer { id: string; name: string; phone: string; gstin: stri
 export interface Payment { method: string; amount: number }
 export interface Line {
   item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number;
-  price: number; discount: number;
+  price: number; discount: number; batch_id?: string | null; serials?: string[];
+  warranty?: string | null; // The last day.
 }
+export interface Batch { id: string; item_id: string; number: string; expires: string | null; price: number | null; mrp: number | null; qty: number }
 export interface OfferUsed { id?: string; name: string; amount: number }
 export interface Credit { code: string; amount: number }
 export type Kind = 'sale' | 'sale_return' | 'sale_credit' | 'sale_debit' | 'purchase' | 'purchase_return' | 'purchase_credit' | 'purchase_debit';
@@ -90,5 +93,5 @@ export interface Document {
   total: number; note: string; flags: string[]; payments: (Payment & { code?: string | null })[];
   offers?: OfferUsed[]; points?: number; // Points earned with this bill.
   changes: { id: string; kind: Kind; number: string; at: string; total: number }[];
-  lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number })[];
+  lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number; batch?: string })[];
 }
