@@ -29,6 +29,8 @@ StateCode = Annotated[str, StringConstraints(pattern=r"^([0-9]{2})?$")]
 # Paise, up to 10 crore rupees for one unit, and thousandths, up to 10 lakh units.
 Paise = Annotated[int, Field(ge=0, le=10_000_000_000)]
 Qty = Annotated[int, Field(gt=0, le=1_000_000_000)]
+Free = Annotated[int, Field(ge=0, le=1_000_000_000)]
+Licence = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
 # The largest amount for one document, 1,000 crore rupees. It keeps every sum exact
 # in the browser, where whole numbers are safe up to about 9,000 times this.
 MAX_AMOUNT = 1_000_000_000_000

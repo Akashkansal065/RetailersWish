@@ -1,11 +1,11 @@
 import { Fragment, useEffect, useState } from 'react';
 import { get, post, type Document, type Kind, type Payment } from '../api';
 import { voucherCode } from '../cart';
-import { day, isoDay, METHODS, percent, quantity, rupees, STATES, whatsapp, when } from '../format';
+import { day, isoDay, METHODS, monthOf, packs, percent, tablets, rupees, STATES, whatsapp, when } from '../format';
 import { billText, printDocument, shopDetails, usePrinters } from '../printing';
 import { EwayDialog } from './Government';
 import {
-  Dialog, Form, Loading, MONEY, NumberInput, Page, PeriodPick, Pick, Problem, query, storeColumn, Table, Tag, Text, thisMonth, today,
+  Dialog, Form, Loading, MONEY, NumberInput, Page, PeriodPick, Pick, Problem, QtyInput, query, storeColumn, Table, Tag, Text, thisMonth, today,
   useAction, useLoad, useMe,
 } from '../ui';
 
@@ -81,6 +81,9 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.place && <><dt>Place of supply</dt><dd>{STATES[doc.place]}</dd></>}
         {Boolean(doc.offers?.length) && <><dt>Offers</dt><dd>{doc.offers!.map((one) => `${one.name}, ${rupees(one.amount)}`).join('; ')}</dd></>}
         {Boolean(doc.points) && <><dt>Points earned</dt><dd>{doc.points}</dd></>}
+        {doc.due && <><dt>To be paid by</dt><dd>{day(doc.due)}</dd></>}
+        {doc.rx && <><dt>Patient</dt><dd>{[doc.rx.patient, doc.rx.patient_address, doc.rx.phone].filter(Boolean).join(', ')}</dd>
+          <dt>Doctor</dt><dd>{[doc.rx.doctor, doc.rx.doctor_reg, doc.rx.doctor_address].filter(Boolean).join(', ')}</dd></>}
         {doc.salesperson && <><dt>Sold by</dt><dd>{doc.salesperson}</dd></>}
         {doc.order_number && <><dt>Order</dt><dd>{doc.order_number}</dd></>}
         {doc.delivery_address && <><dt>Deliver to</dt><dd>{doc.delivery_address}</dd></>}
@@ -90,9 +93,9 @@ export function DocumentDialog({ path, onClose, extra }: {
           <div key={one.id}>{TITLES[one.kind]} {one.number}, {rupees(one.total)}, {when(one.at)}</div>))}</dd></>}
       </dl>
       <Table rows={doc.lines} rowKey={(line) => String(line.line)} columns={[
-        { title: 'Item', get: (line) => line.name, show: (line) => <>{line.name}{line.returned > 0 && <Tag>{quantity(line.returned)} returned</Tag>}
-          {line.batch && <small>Batch {line.batch}</small>}{Boolean(line.serials?.length) && <small>Serial no. {line.serials!.join(', ')}</small>}</> },
-        { title: 'Quantity', get: (line) => line.qty || null, kind: 'qty' },
+        { title: 'Item', get: (line) => line.name, show: (line) => <>{line.name}{line.schedule && <Tag>{line.schedule}</Tag>}{line.returned > 0 && <Tag>{packs(line.returned, line.pack)} returned</Tag>}
+          {line.batches?.map((one) => <small key={one.number}>Batch {one.number}{one.expires && `, expires ${monthOf(one.expires)}`}{line.batches!.length > 1 && `, ${packs(one.qty, line.pack)}`}</small>)}{Boolean(line.serials?.length) && <small>Serial no. {line.serials!.join(', ')}</small>}</> },
+        { title: 'Quantity', get: (line) => line.qty || null, kind: 'qty', show: (line) => <>{line.qty ? packs(line.qty, line.pack) : ''}{Boolean(line.free) && <small>+ {packs(line.free, line.pack)} free</small>}</> },
         { title: bought ? 'Rate before tax' : 'Price', get: (line) => (line.qty ? line.price : null), kind: 'money' },
         { title: 'Discount', get: (line) => line.discount || null, kind: 'money' },
         { title: 'GST %', get: (line) => line.gst_bp, kind: 'rate', show: (line) => percent(line.gst_bp) },
@@ -150,6 +153,12 @@ export const asRefund = (how: string, amount: number, code: string) => ({
   credit: how === 'credit' && amount ? { code, amount } : null,
 });
 
+/** The last tablets of a line are all that is left of it, whatever their fraction of a strip. */
+function whole({ qty, returned, pack = 1 }: Document['lines'][number], asked: number): number {
+  const left = qty - returned;
+  return pack > 1 && tablets(asked, pack) === tablets(left, pack) ? left : asked;
+}
+
 /** Which goods come back, and what the server says they are worth. */
 export function useReturn(doc: Document, priced: boolean) {
   const [qty, setQty] = useState<Record<number, number | null>>({});
@@ -176,15 +185,15 @@ export function useReturn(doc: Document, priced: boolean) {
   const boxes = (
     <>
       <table><thead><tr><th>Item</th><th className="number">Can return</th><th>Returning</th></tr></thead>
-        <tbody>{doc.lines.filter((line) => line.returned < line.qty).map((line) => (
+        <tbody>{doc.lines.filter((line) => tablets(line.qty - line.returned, (line.pack ?? 1) > 1 ? line.pack! : 1000) > 0).map((line) => (
           <tr key={line.line}>
-            <td>{line.name}</td><td className="number">{quantity(line.qty - line.returned)}</td>
+            <td>{line.name}{Boolean(line.free) && <small>Free goods come back in the same share</small>}</td><td className="number">{packs(line.qty - line.returned, line.pack)}</td>
             <td>{line.serials?.length ? line.serials.map((one) => {
               const chosen = serials[line.line] ?? [];
               return <label className="check" key={one}><input type="checkbox" checked={chosen.includes(one)}
                 onChange={(e) => pick(line.line, e.target.checked ? [...chosen, one] : chosen.filter((other) => other !== one))} /> {one}</label>;
-            }) : <NumberInput places={3} aria-label={`Returning ${line.name}`} value={qty[line.line] ?? null}
-              onChange={(value) => setQty((old) => ({ ...old, [line.line]: value }))} />}</td>
+            }) : <QtyInput pack={line.pack} label={`Returning ${line.name}`} value={qty[line.line] ?? null}
+              onChange={(value) => setQty((old) => ({ ...old, [line.line]: value && whole(line, value) }))} />}</td>
           </tr>
         ))}</tbody></table>
       <button type="button" className="plain link" onClick={() => {

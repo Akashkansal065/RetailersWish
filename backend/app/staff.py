@@ -13,6 +13,7 @@ from app.fields import (
     Address,
     City,
     Gstin,
+    Licence,
     Name,
     Note,
     Password,
@@ -21,7 +22,14 @@ from app.fields import (
     StateCode,
     Username,
 )
-from app.permissions import ALL, CATALOGUE, HISTORY_NEEDS, complete, without_tabs
+from app.permissions import (
+    ALL,
+    CATALOGUE,
+    FIELD_SALESPERSON,
+    HISTORY_NEEDS,
+    complete,
+    without_tabs,
+)
 from app.security import hash_password, token_hash
 
 router = APIRouter()
@@ -57,13 +65,17 @@ class BusinessEdit(BaseModel):
     upi_id: UpiId = None
     online: Literal["off", "chosen", "all"] = None
     online_note: Note = None
+    medical: bool = None
+    distributor: bool = None
+    rx_ask: Literal["all", "H1"] = None
 
 
 @router.get("/api/business")
 def business(caller: Annotated[Caller, needs("business.details.view")]):
     return caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-        "       credit_days, point_spend, point_value, upi_id, online, online_note "
+        "       credit_days, point_spend, point_value, upi_id, online, online_note, "
+        "       medical, distributor, rx_ask "
         "FROM businesses"
     ).fetchone()
 
@@ -72,12 +84,19 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
 def edit_business(body: BusinessEdit, caller: Annotated[Caller, needs("business.details.edit")]):
     if body.gstin:
         body.state_code = body.gstin[:2]
+    before = caller.db.execute("SELECT distributor FROM businesses").fetchone()
     try:
         update(caller, "businesses", caller.business_id, body)
     except CheckViolation:
         raise HTTPException(
             422, "A GST scheme needs a GSTIN, and the state must match its first two digits"
         ) from None
+    if body.distributor and not before["distributor"]:
+        # Ready to give to the people who take orders outside. The shop may change it.
+        caller.db.execute(
+            "INSERT INTO roles (business_id, name, permissions) VALUES (%s, 'Field salesperson', %s) "
+            "ON CONFLICT DO NOTHING", (caller.business_id, sorted(FIELD_SALESPERSON)),
+        )
 
 
 class NewStore(BaseModel):
@@ -85,6 +104,9 @@ class NewStore(BaseModel):
     address: Address = ""
     city: City = ""
     pincode: Pincode = ""
+    drug_licence: Licence = ""
+    pharmacist: Licence = ""
+    fssai: Licence = ""
 
 
 class StoreEdit(BaseModel):
@@ -92,11 +114,16 @@ class StoreEdit(BaseModel):
     address: Address = None
     city: City = None
     pincode: Pincode = None
+    drug_licence: Licence = None
+    pharmacist: Licence = None
+    fssai: Licence = None
 
 
 @router.get("/api/stores")
 def stores(caller: Annotated[Caller, needs("stores.list.view")]):
-    return caller.db.execute("SELECT id, name, address, city, pincode FROM stores ORDER BY name").fetchall()
+    return caller.db.execute(
+        "SELECT id, name, address, city, pincode, drug_licence, pharmacist, fssai FROM stores ORDER BY name"
+    ).fetchall()
 
 
 @router.post("/api/stores", status_code=201)
@@ -104,10 +131,10 @@ def add_store(body: NewStore, caller: Annotated[Caller, needs("stores.list.edit"
     lock_staff(caller)
     refuse_over_limit(caller, "stores")
     try:
+        values = body.model_dump() | {"business_id": caller.business_id}
         return caller.db.execute(
-            "INSERT INTO stores (business_id, name, address, city, pincode) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (caller.business_id, body.name, body.address, body.city, body.pincode),
+            f"INSERT INTO stores ({', '.join(values)}) "
+            f"VALUES ({', '.join(['%s'] * len(values))}) RETURNING id", list(values.values()),
         ).fetchone()
     except UniqueViolation:
         raise HTTPException(409, "Another store has this name") from None

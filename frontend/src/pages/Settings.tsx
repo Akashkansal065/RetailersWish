@@ -10,13 +10,13 @@ import {
 
 const SCHEMES: [string, string][] = [['regular', 'Regular (charges GST)'], ['composition', 'Composition'], ['unregistered', 'Not registered for GST']];
 
-export function BusinessPage() {
+export function BusinessPage({ onStores }: { onStores: () => void }) {
   const { can } = useMe();
   const { data, error, reload } = useLoad<Business & { code: string }>('business');
   return (
     <Page title="Business details">
       {!data ? <Loading error={error} /> : (
-        <div className="card narrow"><BusinessForm business={data} edit={can('business.details.edit')} onSaved={reload} /></div>
+        <div className="card narrow"><BusinessForm business={data} edit={can('business.details.edit')} onSaved={() => { reload(); onStores(); }} /></div>
       )}
     </Page>
   );
@@ -30,6 +30,11 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
     <fieldset disabled={!edit}>
       <p>Shop code for signing in: <b>{business.code}</b></p>
       <Text label="Business name" value={form.name} onChange={(name) => set({ name })} required maxLength={120} />
+      <div className="kinds" role="group" aria-label="Kind of shop"><span>What the shop also is</span>
+        <label className="check"><input type="checkbox" checked={form.medical} onChange={(e) => set({ medical: e.target.checked })} /> Medical store: prescriptions, loose tablets, medicine register, refill reminders</label>
+        <label className="check"><input type="checkbox" checked={form.distributor} onChange={(e) => set({ distributor: e.target.checked })} /> Distributor: beats, field orders, free goods, price lists, loading sheets</label></div>
+      {form.medical && <Pick label="Ask for the doctor and patient on" value={form.rx_ask} onChange={(value) => set({ rx_ask: value as Business['rx_ask'] })}
+        options={[['all', 'Every Schedule H, H1 and X medicine (what the law asks)'], ['H1', 'Only Schedule H1 and X']]} />}
       <Pick label="GST scheme" value={form.gst_scheme} onChange={(value) => set({ gst_scheme: value as Business['gst_scheme'] })} options={SCHEMES} />
       {form.gst_scheme !== 'unregistered' && <Text label="GSTIN" value={form.gstin} onChange={(gstin) => set({ gstin: gstin.toUpperCase() })} required maxLength={15} />}
       {form.gst_scheme === 'unregistered' && <Pick label="State" value={form.state_code} onChange={(state_code) => set({ state_code })}
@@ -58,9 +63,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask });
       setSaved(true);
       onSaved();
     }}>
@@ -70,7 +75,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   );
 }
 
-interface Store { id: string; name: string; address: string; city: string; pincode: string }
+interface Store { id: string; name: string; address: string; city: string; pincode: string; drug_licence: string; pharmacist: string; fssai: string }
 
 export function StorePage({ onStores }: { onStores: () => void }) {
   const [adding, setAdding] = useState(false);
@@ -90,6 +95,11 @@ export function StorePage({ onStores }: { onStores: () => void }) {
 }
 
 function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onSaved: () => void }) {
+  const { me } = useMe();
+  const [licences, setLicences] = useState({ drug_licence: store?.drug_licence ?? '', pharmacist: store?.pharmacist ?? '', fssai: store?.fssai ?? '' });
+  const licence = (label: string, field: keyof typeof licences, hint?: string) => (
+    <Text label={label} value={licences[field]} onChange={(value) => setLicences({ ...licences, [field]: value })} maxLength={120} hint={hint} />
+  );
   const [name, setName] = useState(store?.name ?? '');
   const [address, setAddress] = useState(store?.address ?? '');
   const [city, setCity] = useState(store?.city ?? '');
@@ -101,11 +111,13 @@ function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onS
       <Field label="Address on bills"><textarea value={address} maxLength={500} rows={4} onChange={(e) => setAddress(e.target.value)} /></Field>
       <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} hint="For e-way bills" />
         <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" /></div>
+      {(me.medical || licences.drug_licence) && <>{licence('Drug licence numbers', 'drug_licence', 'Printed on every bill, such as 20B-12345, 21B-12346')}{licence('Registered pharmacist', 'pharmacist', 'Name and registration number')}</>}
+      {licence('FSSAI licence number', 'fssai', 'For shops that sell food. Printed on bills.')}
     </fieldset>
   );
   if (!edit) return fields;
   return <Form save={async () => {
-    await (store ? patch(`stores/${store.id}`, { name, address, city, pincode }) : post('stores', { name, address, city, pincode }));
+    await (store ? patch(`stores/${store.id}`, { name, address, city, pincode, ...licences }) : post('stores', { name, address, city, pincode, ...licences }));
     setSaved(true);
     onSaved();
   }}>{fields}{saved && <p className="good" role="status">Saved.</p>}</Form>;

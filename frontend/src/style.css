@@ -158,3 +158,16 @@ label.button.primary { cursor: pointer; }
 .goods li { display: grid; grid-template-columns: 1fr auto auto; gap: .8rem; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .7rem .9rem; }
 .goods small, .goods s { display: block; } .goods s { color: var(--quiet); font-size: .85em; } .goods .price { text-align: right; } .goods .step { display: flex; align-items: center; gap: .5rem; }
 .shop > footer { position: fixed; inset: auto 0 0; display: flex; justify-content: center; align-items: center; gap: 1.5rem; background: var(--card); border-top: 1px solid var(--line); padding: .8rem; }
+/* ---- Medical stores and distributors ---- */
+.strips { display: inline-flex; align-items: center; gap: .25rem; } .cart td.qty .strips input { width: 3.7rem; min-width: 0; } .strips input::placeholder { font-size: .8em; }
+.under { display: flex; gap: .8rem; font-size: .88em; } .block { display: block; } .kinds { display: grid; gap: .4rem; } .kinds > span { font-weight: 550; } .kinds .check { align-items: start; } .kinds input { margin-top: .15rem; }
+.cart input.short { min-width: 0; width: 4rem; } .cart td.qty .case { display: block; margin-left: 2rem; } .batch input.month { width: 5rem; }
+.days { display: flex; flex-wrap: wrap; gap: .5rem .9rem; }
+.beat { max-width: 44rem; padding-bottom: 5rem; } .beat .visits { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+.beat .visits button { width: 100%; display: flex; justify-content: space-between; gap: 1rem; text-align: left; padding: .75rem .9rem; border-color: var(--line); border-radius: 8px; white-space: normal; } .beat .visits small { display: block; } .beat .visits .right { text-align: right; flex: none; }
+.beat .goods { grid-template-columns: minmax(0, 1fr); } .beat .goods input { width: 4.2rem; } .beat .goods .step button { font-size: 1.25rem; line-height: 1; min-width: 2.5rem; min-height: 2.5rem; } .beat .goods .step button.case { font-size: 1rem; } .beat .goods + .card { margin-top: 1rem; }
+.beat .big-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin: 1rem 0; } .beat .big-actions button { padding: .8rem; }
+.beat > footer { position: fixed; inset: auto 0 0; display: flex; justify-content: center; align-items: center; gap: 1.5rem; background: var(--card); border-top: 1px solid var(--line); padding: .8rem; z-index: 4; }
+@media (max-width: 480px) { .beat .goods li { grid-template-columns: minmax(0, 1fr) auto; gap: .4rem .8rem; } .beat .goods li > :first-child { grid-column: 1 / 3; } .beat .goods .price { text-align: left; } }
+#print .sheet.full { padding: 10mm; font-size: 2.9mm; } #print .sheet.wide { padding: 10mm; font-size: 3mm; } #print .next-page { break-before: page; }
+#print .sheet .register td, #print .sheet .register th { text-align: left; } #print .sheet .lines td small { white-space: normal; } #print .tall td { padding-block: 1em; }

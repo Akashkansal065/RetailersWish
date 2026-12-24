@@ -5,8 +5,9 @@ import { createRoot } from 'react-dom/client';
 import { get, type Business, type Document, type Me } from './api';
 import { bars } from './barcode';
 import { read, write, type CounterData, type StoredBill } from './device';
-import { day, METHODS, percent, quantity, rupees, STATES, when } from './format';
+import { day, METHODS, monthOf, packs, percent, quantity, rupees, STATES, when } from './format';
 import { Qr, upiLink } from './qr';
+import type { Entry } from './pages/Medical';
 import { inside, sum, times } from './taxes';
 
 // ---- Sending something to the printer ----
@@ -41,21 +42,22 @@ export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
 
 // ---- Bills ----
 
-export interface Shop { business: Business; store: { name: string; address: string } }
+export interface Shop { business: Business; store: { name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string } }
 type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_name' | 'party_gstin' | 'place'
   | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
+  & Pick<Partial<Document>, 'rx' | 'due' | 'drug_licence' | 'pharmacist' | 'fssai' | 'party_address' | 'party_licence'>
   & { payments: Document['payments']; offers?: Document['offers']; points?: number;
     advance?: number; delivery_address?: string | null; delivery?: { address: string } | null; heading?: string; until?: string;
     codes?: Document['codes'];
     lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
 
-export function fromCounter({ bill, cashier, earned }: StoredBill): Printable {
+export function fromCounter({ bill, cashier, earned, print }: StoredBill): Printable {
   return {
-    ...bill, points: earned, payments: [...bill.payments, ...(bill.credits ?? []).map((one) => ({ ...one, method: 'credit' })),
+    ...bill, due: print?.due, party_address: print?.address, party_licence: print?.licence, points: earned, payments: [...bill.payments, ...(bill.credits ?? []).map((one) => ({ ...one, method: 'credit' })),
       ...(bill.points ? [{ method: 'points', amount: bill.points.amount }] : [])], kind: 'sale', made_by: cashier, original_number: null,
-    lines: bill.lines.map((line) => {
+    lines: bill.lines.map((line, place) => {
       const total = times(line.price, line.qty) - line.discount;
-      return { ...line, ...inside(total, line.gst_bp, bill.interstate), total };
+      return { ...line, ...print?.goods[place], ...inside(total, line.gst_bp, bill.interstate), total };
     }),
   };
 }
@@ -92,12 +94,15 @@ function byRate(doc: Printable) {
 const money = (paise: number) => (paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 });
 
 function Head({ doc, shop }: { doc: Printable; shop: Shop }) {
+  const licence = doc.drug_licence ?? shop.store.drug_licence, fssai = doc.fssai ?? shop.store.fssai;
   return (
     <>
       <h1>{shop.business.name}</h1>
       <p className="address">{shop.store.address}</p>
       {shop.business.phone && <p>Phone {shop.business.phone}</p>}
       {shop.business.gstin && <p>GSTIN {shop.business.gstin}</p>}
+      {licence && <p>Drug licence {licence}</p>}
+      {fssai && <p>FSSAI {fssai}</p>}
       <h2>{titleOf(doc)}</h2>
       {doc.gst_scheme === 'composition' && <p>Composition taxable person, not eligible to collect tax on supplies</p>}
     </>
@@ -135,19 +140,26 @@ function Totals({ doc }: { doc: Printable }) {
   );
 }
 
-const Details = ({ doc }: { doc: Printable }) => (
-  <div className="details">
+const Details = ({ doc }: { doc: Printable }) => {
+  // Other businesses need their address and licence on the bill.
+  const trade = Boolean(doc.party_gstin || doc.party_licence || doc.due);
+  return <div className="details">
     <p>No. <b>{doc.number}</b></p>
     <p>{when(doc.at)}</p>
     {doc.original_number && <p>Against {doc.original_number}</p>}
     {doc.party_name && <p>To: <b>{doc.party_name}</b></p>}
+    {trade && doc.party_address && <p className="address">{doc.party_address}</p>}
     {doc.party_gstin && <p>GSTIN {doc.party_gstin}</p>}
+    {trade && doc.party_licence && <p>Drug licence {doc.party_licence}</p>}
+    {doc.due && <p>Pay by <b>{day(doc.due)}</b></p>}
+    {doc.rx && <p>Patient: <b>{doc.rx.patient}</b> {doc.rx.patient_address}</p>}
+    {doc.rx && <p>Doctor: <b>{doc.rx.doctor}</b> {[doc.rx.doctor_reg && `Reg. ${doc.rx.doctor_reg}`, doc.rx.doctor_address].filter(Boolean).join(', ')}</p>}
     {doc.place && <p>Place of supply: {doc.place} {STATES[doc.place]}</p>}
     {doc.until && <p>{doc.until}</p>}
     {(doc.delivery_address ?? doc.delivery?.address) && <p>Deliver to: {doc.delivery_address ?? doc.delivery!.address}</p>}
     {doc.made_by && <p>By {doc.made_by}</p>}
-  </div>
-);
+  </div>;
+};
 
 const Bars = ({ code }: { code: string }) => {
   const pattern = bars(code)!;
@@ -177,8 +189,8 @@ export const billText = (doc: Printable, business: string, footer = '') => {
   const due = doc.total - (doc.advance ?? 0) - sum(doc.payments.map((one) => one.amount));
   return [
     `${business}: ${titleOf(doc).toLowerCase()} ${doc.number}, ${day(doc.at)}`, '',
-    ...doc.lines.map((line) => `${line.name}${line.qty ? ` × ${quantity(line.qty)}` : ''}: ${rupees(line.total)}`), '',
-    `Total ${rupees(doc.total)}`, ...(due > 0 && doc.kind === 'sale' ? [`Still to pay ${rupees(due)}`] : []), footer || 'Thank you.',
+    ...doc.lines.map((line) => `${line.name}${line.qty ? ` × ${packs(line.qty, line.pack)}${line.free ? ` and ${packs(line.free, line.pack)} free` : ''}` : ''}: ${rupees(line.total)}`), '',
+    `Total ${rupees(doc.total)}`, ...(due > 0 && doc.kind === 'sale' ? [`Still to pay ${rupees(due)}${doc.due ? ` by ${day(doc.due)}` : ''}`] : []), footer || 'Thank you.',
   ].join('\n');
 };
 
@@ -211,9 +223,16 @@ export function printVoucher(voucher: Voucher, name: string, paper: Printers['pa
 }
 
 /** Under an item's name: its serial numbers, and how long the warranty lasts. */
-const Pieces = ({ line }: { line: Printable['lines'][number] }) => (line.serials?.length || line.warranty ? (
-  <small> {line.serials?.length ? `Serial no. ${line.serials.join(', ')}.` : ''} {line.warranty && `Warranty until ${day(line.warranty)}`}</small>
-) : null);
+const Pieces = ({ line, batch = true }: { line: Printable['lines'][number]; batch?: boolean }) => <>
+  {batch && line.batches?.map((one) => <small key={one.number}> {[line.brand, `Batch ${one.number}`, one.expires && `Exp ${monthOf(one.expires)}`,
+    one.mrp != null && `MRP ${money(one.mrp)}`, line.schedule && `Sch. ${line.schedule}`].filter(Boolean).join(', ')}</small>)}
+  {line.serials?.length || line.warranty ? <small> {line.serials?.length ? `Serial no. ${line.serials.join(', ')}.` : ''} {line.warranty && `Warranty until ${day(line.warranty)}`}</small> : null}
+</>;
+
+const Pharmacist = ({ doc, shop }: { doc: Printable; shop: Shop }) => {
+  const name = doc.pharmacist ?? shop.store.pharmacist;
+  return name && doc.lines.some((line) => line.schedule) ? <p className="sign"><br />Pharmacist: {name}</p> : null;
+};
 
 function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: boolean }) {
   return (
@@ -225,7 +244,7 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
         <tbody>{doc.lines.map((line, place) => (
           <tr key={place}>
             <td>{line.name}{doc.gst_scheme !== 'unregistered' && line.hsn && <small> HSN {line.hsn}</small>}<Pieces line={line} /></td>
-            <td>{line.qty > 0 ? `${quantity(line.qty)} × ${money(line.price)}` : 'Price change'}{line.discount > 0 && <small> less {money(line.discount)}</small>}</td>
+            <td>{line.qty > 0 ? `${packs(line.qty, line.pack)} × ${money(line.price)}` : 'Price change'}{Boolean(line.free) && <small> + {packs(line.free, line.pack)} free</small>}{line.discount > 0 && <small> less {money(line.discount)}</small>}</td>
             <td>{money(line.total)}</td>
           </tr>
         ))}</tbody>
@@ -233,6 +252,7 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
       {doc.points ? <p>Points earned: {doc.points}</p> : null}
+      <Pharmacist doc={doc} shop={shop} />
       <Scans doc={doc} shop={shop} />
       <Codes doc={doc} narrow={narrow} />
       <p className="footer">{shop.business.bill_footer || 'Thank you. Please visit again.'}</p>
@@ -242,17 +262,22 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
 
 function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
   const taxed = doc.gst_scheme === 'regular';
+  const batches = doc.lines.some((line) => line.batches?.length), free = doc.lines.some((line) => line.free);
+  const net = taxed && Boolean(shop.business.distributor); // Dealers compare rates before GST.
   return (
-    <div className="sheet">
+    <div className={`sheet ${batches || free || net ? 'full' : ''}`}>
       <Head doc={doc} shop={shop} />
       <Details doc={doc} />
       <table className="lines">
-        <thead><tr><th>#</th><th>Item</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Discount</th>
+        <thead><tr><th>#</th><th>Item</th><th>HSN</th>{batches && <><th>Batch</th><th>Exp</th><th>MRP</th></>}<th>Qty</th>{free && <th>Free</th>}<th>Rate</th><th>Discount</th>{net && <th>Net rate before GST</th>}
           {taxed && <><th>Taxable</th><th>GST</th><th>Tax</th></>}<th>Amount</th></tr></thead>
         <tbody>{doc.lines.map((line, place) => (
           <tr key={place}>
-            <td>{place + 1}</td><td>{line.name}<Pieces line={line} /></td><td>{line.hsn}</td><td>{line.qty > 0 ? `${quantity(line.qty)} ${line.unit}` : 'Price change'}</td>
-            <td>{line.qty > 0 && money(line.price)}</td><td>{line.discount ? money(line.discount) : ''}</td>
+            <td>{place + 1}</td><td>{line.name}<small> {batches && [line.brand, line.schedule && `Sch. ${line.schedule}`].filter(Boolean).join(', ')}</small><Pieces line={line} batch={false} /></td><td>{line.hsn}</td>
+            {batches && <>{(['number', 'expires', 'mrp'] as const).map((key) => <td key={key}>{line.batches?.map((one) => <div key={one.number}>{key === 'number'
+              ? line.batches!.length > 1 ? `${one.number} (${packs(one.qty, line.pack)})` : one.number : key === 'expires' ? one.expires && monthOf(one.expires) : one.mrp != null && money(one.mrp)}</div>)}</td>)}</>}
+            <td>{line.qty > 0 ? `${packs(line.qty, line.pack, line.unit)}` : 'Price change'}</td>{free && <td>{line.free ? packs(line.free, line.pack) : ''}</td>}
+            <td>{line.qty > 0 && money(line.price)}</td><td>{line.discount ? money(line.discount) : ''}</td>{net && <td>{line.qty > 0 && money(Math.round((line.taxable * 1000) / line.qty))}</td>}
             {taxed && <><td>{money(line.taxable)}</td><td>{percent(line.gst_bp)}</td><td>{money(line.cgst + line.sgst + line.igst)}</td></>}
             <td>{money(line.total)}</td>
           </tr>
@@ -261,6 +286,7 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
       {doc.points ? <p>Points earned: {doc.points}</p> : null}
+      <Pharmacist doc={doc} shop={shop} />
       <Scans doc={doc} shop={shop} />
       <Codes doc={doc} narrow={false} />
       <p className="footer">{shop.business.bill_footer}</p>
@@ -402,11 +428,11 @@ export const orderText = (order: WholeOrder, business: string) => [
 export interface SaleOrder {
   id: string; kind: 'quote' | 'order'; number: string; at: string; party_id: string | null; party_name: string; phone: string; due: string | null;
   address: string; note: string; total: number; advance: number; salesperson_id: string | null; store: string; made_by: string;
-  state: 'open' | 'partly' | 'billed' | 'closed';
+  state: 'open' | 'partly' | 'billed' | 'closed'; beat: string;
 }
 export interface WholeSaleOrder extends SaleOrder {
   store_address: string; refunded: boolean;
-  lines: { line: number; item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number; price: number; discount: number; billed: number }[];
+  lines: { line: number; item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number; free: number; price: number; discount: number; billed: number }[];
   bills: { id: string; number: string; at: string; total: number; advance: number }[];
 }
 
@@ -428,10 +454,68 @@ export function printSaleOrder(order: WholeSaleOrder, shop: Shop, paper: Printer
 /** The same as a message. */
 export const saleOrderText = (order: WholeSaleOrder, business: string) => [
   `${order.kind === 'quote' ? 'Quotation' : 'Order'} ${order.number} from ${business}`, '',
-  ...order.lines.map((line) => `${line.line}. ${line.name}: ${quantity(line.qty)} ${line.unit}, ${rupees(times(line.price, line.qty) - line.discount)}`), '',
+  ...order.lines.map((line) => `${line.line}. ${line.name}: ${quantity(line.qty)} ${line.unit}${line.free ? ` and ${quantity(line.free)} free` : ''}, ${rupees(times(line.price, line.qty) - line.discount)}`), '',
   `Total ${rupees(order.total)}`, ...(order.advance ? [`Advance received ${rupees(order.advance)}`] : []),
   ...(order.due ? [`${order.kind === 'quote' ? 'Valid until' : 'Ready by'} ${day(order.due)}`] : []), ...(order.note ? [order.note] : []),
 ].join('\n');
+
+// ---- Loading sheets ----
+
+export interface Trip {
+  id: string; number: string; at: string; vehicle: string; driver: string; note: string; store: string; store_address: string; made_by: string;
+  bills: { id: string; number: string; party_id: string | null; party_name: string; address: string; phone: string; total: number; to_collect: number;
+    state: 'waiting' | 'sent' | 'delivered' | 'came_back'; note: string | null }[];
+  goods: { name: string; unit: string; rack: string; case_size: number; pack: number; batch: string; qty: number }[];
+}
+/** "3 cases + 4" for goods that come in cases. */
+export const cases = (qty: number, size: number) => {
+  const whole = size > 1 ? Math.floor(qty / (size * 1000)) : 0;
+  const rest = qty - whole * size * 1000;
+  return whole ? `${whole} ${whole === 1 ? 'case' : 'cases'}${rest ? ` + ${quantity(rest)}` : ''}` : '';
+};
+
+/** What to put in the vehicle, and then where to take it. */
+export function printTrip(trip: Trip, business: string) {
+  const racks = trip.goods.some((one) => one.rack), boxes = trip.goods.some((one) => one.case_size > 1), batches = trip.goods.some((one) => one.batch);
+  const head = (title: string) => <>
+    <h1>{business}</h1><p className="address">{trip.store_address}</p><h2>{title}</h2>
+    <div className="details"><p>No. <b>{trip.number}</b></p><p>{when(trip.at)}</p><p>Driver: <b>{trip.driver}</b> {trip.vehicle}</p>{trip.note && <p>{trip.note}</p>}</div></>;
+  printOn(<>
+    <div className="sheet">
+      {head('Loading Sheet')}
+      <table className="lines"><thead><tr><th>#</th><th>Item</th>{racks && <th>Rack</th>}{batches && <th>Batch</th>}{boxes && <th>Cases</th>}<th>Qty</th><th>Loaded</th></tr></thead>
+        <tbody>{trip.goods.map((one, place) => (
+          <tr key={place}><td>{place + 1}</td><td>{one.name}</td>{racks && <td>{one.rack}</td>}{batches && <td>{one.batch}</td>}{boxes && <td>{cases(one.qty, one.case_size)}</td>}
+            <td>{packs(one.qty, one.pack, one.unit)}</td><td>☐</td></tr>))}</tbody></table>
+      <p className="sign">Loaded by<br /><br /><br />Driver</p>
+    </div>
+    <div className="sheet next-page">
+      {head('Delivery List')}
+      <table className="lines"><thead><tr><th>#</th><th>Customer</th><th>Bill</th><th>To collect</th><th>Received</th><th>Signature</th></tr></thead>
+        <tbody>{trip.bills.map((one, place) => (
+          <tr key={one.id} className="tall"><td>{place + 1}</td><td>{one.party_name}<small> {one.address} {one.phone}</small></td><td>{one.number}</td><td>{money(one.to_collect)}</td><td>________</td><td>________________</td></tr>))}</tbody></table>
+      <table className="sums"><tbody><tr className="grand"><td>To collect</td><td>{rupees(sum(trip.bills.map((one) => one.to_collect)))}</td></tr></tbody></table>
+    </div></>, 210, 297);
+}
+
+// ---- The register of prescription medicines ----
+
+export function printRegister(title: string, period: { start: string; end: string }, rows: Entry[], business: string, store?: { name: string; address: string; drug_licence: string }) {
+  printOn(
+    <div className="sheet wide">
+      <h1>{business}</h1>
+      {store && <p className="address">{store.address}</p>}
+      {store?.drug_licence && <p>Drug licence {store.drug_licence}</p>}
+      <h2>{title}</h2>
+      <p>{day(period.start)} to {day(period.end)}</p>
+      <table className="lines register"><thead><tr><th>Date and bill</th><th>Patient</th><th>Prescribed by</th><th>Medicine</th><th>Maker</th><th>Batch</th><th>Expiry</th><th>Qty</th></tr></thead>
+        <tbody>{rows.map((row) => (
+          <tr key={`${row.id}${row.line}`}><td>{day(row.at)}<small> {row.number}</small></td><td>{row.patient || row.party_name}<small> {row.patient_address || (row.licence && `Drug licence ${row.licence}`)}</small></td>
+            <td>{row.doctor}<small> {[row.doctor_reg, row.doctor_address].filter(Boolean).join(', ')}</small></td><td>{row.name}</td><td>{row.brand}</td><td>{row.batches}</td>
+            <td>{row.expires && monthOf(row.expires)}</td><td>{packs(row.qty, row.pack, row.unit)}{row.returned > 0 && <small> {packs(row.returned, row.pack)} returned</small>}</td></tr>))}</tbody></table>
+      <p className="sign"><br /><br />Signature of the registered pharmacist</p>
+    </div>, 297, 210);
+}
 
 // ---- Barcode labels ----
 

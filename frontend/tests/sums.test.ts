@@ -5,9 +5,9 @@ import {
 import { expect, test } from 'vitest';
 import type { Item } from '../src/api';
 import { bars, isEan13 } from '../src/barcode';
-import { billLines, discountOf, settleUp } from '../src/cart';
-import { csvCell, financialYear, parseDecimal } from '../src/format';
-import { bestOffers } from '../src/offers';
+import { addQty, billLines, discountOf, settleUp } from '../src/cart';
+import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecimal, tablets } from '../src/format';
+import { bestOffers, freeFor, priceFor } from '../src/offers';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
 test('the tax sums match the server', () => {
@@ -30,6 +30,34 @@ test('offers match the server', () => {
   const cases = JSON.parse(readFileSync(process.env.OFFER_CASES ?? '../shared/offer_cases.json', 'utf8'));
   expect(cases.length).toBeGreaterThan(50);
   for (const one of cases) expect(bestOffers(one.lines, one.offers)).toEqual(one.expected);
+});
+
+test('price lists and schemes match the server', () => {
+  const cases = JSON.parse(readFileSync('../shared/price_cases.json', 'utf8'));
+  expect(cases.length).toBeGreaterThan(5);
+  for (const one of cases) {
+    expect([...priceFor(one.item, one.qty, one.usual, one.wholesale, one.price_list), freeFor(one.item, one.qty)]).toEqual(one.expected);
+  }
+});
+
+test('loose tablets', () => {
+  for (const pack of [2, 3, 7, 10, 15, 30, 100]) {
+    for (let count = 0; count <= 3 * pack; count++) {
+      const qty = ofTablets(count, pack);
+      expect(tablets(qty, pack)).toBe(count);
+      expect(times(9999, qty)).toBeLessThanOrEqual(Math.ceil((9999 * count) / pack)); // Never above the MRP.
+    }
+  }
+  expect(addQty({ pack: 15 }, 1933, 66)).toBe(2000); // The fifteenth tablet makes it whole again.
+  expect(addQty({ pack: 1 }, 1000, -5000)).toBe(0);
+  expect([2333, 333, 2000, 999, -333].map((qty) => packs(qty, 15))).toEqual(['2 + 5 loose', '5 loose', '2', '1', '-5 loose']);
+  expect(packs(1500)).toBe('1.5');
+});
+
+test('expiry as packs print it', () => {
+  expect(['02/28', '2-2028', '0228', '2/28'].map(monthEnd)).toEqual(Array(4).fill('2028-02-29'));
+  for (const bad of ['', '13/27', '00/27', '3', 'mar 27']) expect(monthEnd(bad)).toBeNull();
+  expect(monthOf('2028-02-29')).toBe('02/28');
 });
 
 const item = (price: number, gst_bp = 1800) => ({ id: `${price}`, name: 'x', price, gst_bp, unit: 'PCS', hsn: '' }) as Item;

@@ -1,8 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import { patch, post, request, type Item } from '../api';
-import { downloadCsv, percent, plain } from '../format';
+import { downloadCsv, packs, percent, plain } from '../format';
 import {
-  Amount, Dialog, Form, Loading, matches, Page, Problem, Table, Tag, Text, useAction, useLoad, useMe,
+  Amount, Dialog, Form, Loading, matches, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
 } from '../ui';
 import { toLabels } from './Labels';
 
@@ -12,7 +12,7 @@ const RATES = ['0', '3', '5', '18', '40'];
 export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, onClose }: {
   item?: Item; barcode?: string; name?: string; onSaved: (item: Item) => void; onClose: () => void;
 }) {
-  const { can } = useMe();
+  const { me, can } = useMe();
   const [id] = useState(() => item?.id ?? crypto.randomUUID());
   const [name, setName] = useState(item?.name ?? givenName);
   const [code, setCode] = useState(item?.barcode ?? barcode);
@@ -31,9 +31,16 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   );
   const [wholesale, setWholesale] = useState<number | null>(item?.wholesale_price ?? null);
   const [bulk, setBulk] = useState<number | null>(item?.wholesale_qty ?? null);
-  const [batches, setBatches] = useState(item?.tracks_batches ?? false);
+  const [batches, setBatches] = useState(item?.tracks_batches ?? me.medical);
   const [serials, setSerials] = useState(item?.tracks_serials ?? false);
   const [warranty, setWarranty] = useState<number | null>(item?.warranty_months ?? 0);
+  const [salt, setSalt] = useState(item?.salt ?? '');
+  const [schedule, setSchedule] = useState<Item['schedule']>(item?.schedule ?? '');
+  const [pack, setPack] = useState<number | null>(item?.pack ?? 1);
+  const [rack, setRack] = useState(item?.rack ?? '');
+  const [size, setSize] = useState<number | null>(item?.case_size ?? 1);
+  const [buy, setBuy] = useState<number | null>(item?.scheme_buy || null);
+  const [free, setFree] = useState<number | null>(item?.scheme_free || null);
   const [create, setCreate] = useState(false);
   const nameBox = useRef<HTMLInputElement>(null);
   const showCost = can('items.cost.view');
@@ -42,9 +49,11 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   const [service, setService] = useState(item?.is_service ?? false);
 
   async function save() {
+    if (Boolean(buy) !== Boolean(free)) throw new Error('Enter both parts of the scheme, such as 10 and 1');
     const body = {
       name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
       wholesale_qty: bulk || null, is_service: service, online, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
+      salt, schedule, pack: pack || 1, rack, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -74,6 +83,14 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
         <Amount label="Selling price (GST included)" value={price} onChange={setPrice} required />
         <Amount label="MRP" value={mrp} onChange={setMrp} />
       </Field2>
+      {(me.medical || salt || schedule || (pack ?? 1) > 1) && <>
+        <Text label="Salt and strength" value={salt} onChange={setSalt} maxLength={200} placeholder="Paracetamol 650 mg" hint="Finds the medicine by its salt, and other brands of it" />
+        <Field2>
+          <Text label="Company" value={more.brand} onChange={(brand) => setMore({ ...more, brand })} maxLength={60} />
+          <Pick label="Schedule" value={schedule} onChange={(value) => setSchedule(value as Item['schedule'])} options={[['', 'None'], ['H', 'Schedule H'], ['H1', 'Schedule H1'], ['X', 'Schedule X']]} />
+        </Field2>
+        <Amount label="Tablets in a strip" places={0} value={pack} onChange={setPack} min={1} max={100} hint={(pack ?? 1) > 1 ? 'Prices and stock are for a whole strip. The counter also sells loose tablets.' : '1 means it is never sold loose, such as a syrup'} />
+      </>}
       {price !== null && mrp !== null && price > mrp && <Problem text="The selling price is above the MRP." />}
       <Field2>
         <Amount label="GST %" value={rate} onChange={setRate} list="rates" required max={100} />
@@ -91,14 +108,21 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
         <label className="check"><input type="checkbox" checked={serials} onChange={(e) => setSerials(e.target.checked)} /> Each piece has a serial number or IMEI</label>
         <Amount label="Warranty (months)" places={0} value={warranty} onChange={setWarranty} />
       </details>
+      {(me.distributor || Boolean(buy)) && !serials && <details open={Boolean(buy) || (size ?? 1) > 1}><summary>Free goods and cases</summary>
+        <Field2>
+          <Amount label="Buy" places={0} value={buy} onChange={setBuy} max={1000} />
+          <Amount label="Get free" places={0} value={free} onChange={setFree} max={1000} hint={buy && free ? `${buy} + ${free} on every bill and order` : 'Such as 10 and 1'} />
+        </Field2>
+        <Amount label="Pieces in a case" places={0} value={size} onChange={setSize} />
+      </details>}
       <details open={wholesale !== null}><summary>Wholesale price</summary>
         <Field2>
           <Amount label="Wholesale price (GST included)" value={wholesale} onChange={setWholesale} hint="Wholesale customers always get it" />
           <Amount label="Everyone gets it from this quantity" places={3} value={bulk} onChange={setBulk} hint="Empty means only wholesale customers" />
         </Field2>
       </details>
-      <details open={Boolean(more.style)}><summary>Category, brand, size and colour</summary>
-        <Field2>{extra('Category', 'category')}{extra('Brand', 'brand')}</Field2>
+      <details open={Boolean(more.style)}><summary>Category, brand, size, colour and rack</summary>
+        <Field2>{extra('Category', 'category')}{!me.medical && extra('Brand', 'brand')}<Text label="Rack or shelf" value={rack} onChange={setRack} maxLength={30} /></Field2>
         {extra('Style (the name shared by all its sizes)', 'style')}
         <Field2>{extra('Size', 'size')}{extra('Colour', 'colour')}</Field2>
       </details>
@@ -110,7 +134,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
 export const Field2 = ({ children }: { children: React.ReactNode }) => <div className="two">{children}</div>;
 
 export function ItemsPage() {
-  const { can } = useMe();
+  const { me, can } = useMe();
   const { data, error, reload } = useLoad<Item[]>('items');
   const [search, setSearch] = useState('');
   const [old, setOld] = useState(false);
@@ -180,6 +204,7 @@ export function ItemsPage() {
             <span className="item-name">
               <input type="checkbox" aria-label={`Choose ${row.name}`} checked={chosen.has(row.id)} onChange={(e) => toggle([row.id], e.target.checked)} />
               {edit ? <button className="plain link" onClick={() => setOpen(row)}>{row.name}</button> : row.name}
+              {row.schedule && <Tag tone="warn">{row.schedule}</Tag>}
               {!row.active && <Tag>Not on sale</Tag>}
             </span>) },
           { title: 'Barcode', get: (row) => row.barcode, show: (row) => row.barcode ?? <small>None</small> },
@@ -189,9 +214,12 @@ export function ItemsPage() {
           { title: 'GST %', get: (row) => row.gst_bp, kind: 'rate', show: (row) => percent(row.gst_bp) },
           { title: 'HSN', get: (row) => row.hsn },
           { title: 'Unit', get: (row) => row.unit },
+          ...(rows.some((row) => row.salt) ? [{ title: 'Salt', get: (row: Item) => row.salt }, { title: 'In a strip', get: (row: Item) => (row.pack > 1 ? row.pack : null), kind: 'count' as const }] : []),
+          ...(rows.some((row) => row.rack) ? [{ title: 'Rack', get: (row: Item) => row.rack }] : []),
+          ...(rows.some((row) => row.scheme_buy) ? [{ title: 'Scheme', get: (row: Item) => (row.scheme_buy ? `${row.scheme_buy} + ${row.scheme_free}` : '') }] : []),
           ...(rows.some((row) => row.category) ? [{ title: 'Category', get: (row: Item) => row.category }] : []),
-          ...(rows.some((row) => row.brand) ? [{ title: 'Brand', get: (row: Item) => row.brand }] : []),
-          ...(can('stock.levels.view') ? [{ title: 'Stock', get: (row: Item) => row.stock, kind: 'qty' as const }] : []),
+          ...(rows.some((row) => row.brand) ? [{ title: me.medical ? 'Company' : 'Brand', get: (row: Item) => row.brand }] : []),
+          ...(can('stock.levels.view') ? [{ title: 'Stock', get: (row: Item) => row.stock, kind: 'qty' as const, show: (row: Item) => packs(row.stock, row.pack) }] : []),
         ]} />
       </>}
       {open === 'import' && <ImportItems onClose={close} onSaved={() => { close(); reload(); }} />}
@@ -218,7 +246,7 @@ const ItemCard = ({ item }: { item: Item }) => (
 interface Checked { new: number; changed: number; errors: { row: number; problem: string }[]; saved: boolean }
 
 function ImportItems({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
-  const { can } = useMe();
+  const { me, can } = useMe();
   const [file, setFile] = useState<File>();
   const [result, setResult] = useState<Checked>();
   const { busy, error, run } = useAction();
@@ -227,7 +255,8 @@ function ImportItems({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
     if (answer.saved) onSaved();
     else setResult(answer);
   });
-  const columns = ['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour', 'Wholesale price', 'Wholesale from',
+  const columns = ['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour', 'Wholesale price', 'Wholesale from', 'Rack',
+    ...(me.medical ? ['Salt', 'Schedule', 'Tablets in a strip'] : []), ...(me.distributor ? ['Units in a case', 'Scheme buy', 'Scheme free'] : []),
     ...(can('items.cost.view') ? ['Cost price'] : [])];
   return (
     <Dialog title="Import items" onClose={onClose}>

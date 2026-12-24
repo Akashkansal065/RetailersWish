@@ -21,7 +21,8 @@ See = Annotated[Caller, needs("billing.online.view")]
 Edit = Annotated[Caller, needs("billing.online.edit")]
 # Enough for a busy shop, and a limit on how much a prankster can send.
 PER_SHOP, PER_PHONE = 100, 5  # in an hour
-SOLD = "i.active AND i.price > 0 AND (i.online OR b.online = 'all')"
+# Medicines that need a prescription are never sold here.
+SOLD = "i.schedule = '' AND i.active AND i.price > 0 AND (i.online OR b.online = 'all')"
 
 
 def enter_shop(db: Connection, code: str) -> UUID:

@@ -9,7 +9,9 @@
     "test:day": "node tests/shop_day.mjs",
     "test:more": "node tests/more.mjs",
     "test:payroll": "node tests/payroll.mjs",
-    "test:panel": "node tests/panel.mjs"
+    "test:panel": "node tests/panel.mjs",
+    "test:medical": "node tests/medical.mjs",
+    "test:distributor": "node tests/distributor.mjs"
   },
   "dependencies": {
     "qrcode-generator": "^2.0.4",

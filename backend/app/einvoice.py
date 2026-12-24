@@ -40,7 +40,7 @@ DOCUMENTS = (
 # Notes that change a value have no quantity.
 LINES = (
     "SELECT l.document_id, l.line, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.taxable, l.cgst, l.sgst, "
-    "  l.igst, l.total FROM document_lines l WHERE l.document_id = ANY(%s) ORDER BY l.document_id, l.line"
+    "  l.igst, l.total, l.free FROM document_lines l WHERE l.document_id = ANY(%s) ORDER BY l.document_id, l.line"
 )
 
 
@@ -111,7 +111,7 @@ def goods(place: int, line: dict) -> dict:
     qty = line["qty"] or 1000  # A note about the value only still needs a quantity.
     return {
         "SlNo": str(place), "PrdDesc": tidy(line["name"], 300), "IsServc": "Y" if line["hsn"].startswith("99") else "N",
-        "HsnCd": line["hsn"], "Qty": qty / 1000, "Unit": unit_code(line["unit"]),
+        "HsnCd": line["hsn"], "Qty": qty / 1000, "FreeQty": line["free"] / 1000, "Unit": unit_code(line["unit"]),
         "UnitPrice": round(line["taxable"] * 10 / qty, 3), "TotAmt": rupees(line["taxable"]), "Discount": 0,
         "AssAmt": rupees(line["taxable"]), "GstRt": percent(line), "IgstAmt": rupees(line["igst"]),
         "CgstAmt": rupees(line["cgst"]), "SgstAmt": rupees(line["sgst"]), "TotItemVal": rupees(line["total"]),

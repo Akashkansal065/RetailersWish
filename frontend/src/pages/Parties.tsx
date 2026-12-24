@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { get, patch, post, type Customer } from '../api';
+import { get, patch, post, type Customer, type PriceList } from '../api';
 import { downloadCsv, METHODS, rupees, whatsapp, when } from '../format';
 import {
   Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
 export type Kind = 'customer' | 'supplier';
-export interface Party extends Customer { address: string; city: string; pincode: string; active: boolean; balance: number; credit_limit?: number | null }
+export interface Party extends Customer { address: string; city: string; pincode: string; active: boolean; balance: number; credit_limit?: number | null; beat_id?: string | null }
 interface Entry {
   id: string; at: string; kind: string; amount: number; note: string; by: string; number: string | null;
   document_kind: string | null; document_total: number | null; method: string | null; cancelled: boolean;
@@ -15,7 +15,7 @@ interface Entry {
 export function PartyForm({ kind, party, onSaved, onClose }: {
   kind: Kind; party?: Party; onSaved: (party: Customer) => void; onClose: () => void;
 }) {
-  const { can } = useMe();
+  const { me, can } = useMe();
   const [id] = useState(() => party?.id ?? crypto.randomUUID());
   const [name, setName] = useState(party?.name ?? '');
   const [phone, setPhone] = useState(party?.phone ?? '');
@@ -27,13 +27,21 @@ export function PartyForm({ kind, party, onSaved, onClose }: {
   const [opening, setOpening] = useState<number | null>(null);
   const [wholesale, setWholesale] = useState(party?.wholesale ?? false);
   const [limit, setLimit] = useState<number | null>(party?.credit_limit ?? null);
+  const [licence, setLicence] = useState(party?.drug_licence ?? '');
+  const [days, setDays] = useState<number | null>(party?.credit_days ?? null);
+  const [list, setList] = useState(party?.price_list_id ?? '');
+  const [beat, setBeat] = useState(party?.beat_id ?? '');
   const terms = kind === 'customer' && can('customers.limits.edit');
+  const trade = kind === 'customer' && me.distributor;
+  const lists = useLoad<PriceList[]>(terms && me.distributor ? 'price-lists' : null);
+  const beats = useLoad<{ id: string; name: string; active: boolean }[]>(trade ? 'beats' : null);
   return (
     <Form onCancel={onClose} save={async () => {
-      const body = { name, phone, gstin: gstin.trim() || null, address, city, pincode, ...(terms ? { wholesale, credit_limit: limit } : {}) };
+      const body = { name, phone, gstin: gstin.trim() || null, address, city, pincode, ...(me.medical ? { drug_licence: licence } : {}), ...(trade && beats.data ? { beat_id: beat || null } : {}),
+        ...(terms ? { wholesale, credit_limit: limit, credit_days: days, ...(lists.data ? { price_list_id: list || null } : {}) } : {}) };
       if (party) await patch(`${kind}s/${id}`, { ...body, active });
       else await post(`${kind}s`, { ...body, id, opening: opening ?? 0 });
-      onSaved({ id, name: name.trim(), phone: phone.trim(), gstin: gstin.trim().toUpperCase() || null, wholesale, points: party?.points ?? 0, credit_left: limit === null ? null : limit - (party?.balance ?? opening ?? 0) });
+      onSaved({ id, name: name.trim(), phone: phone.trim(), gstin: gstin.trim().toUpperCase() || null, wholesale, address: address.trim(), drug_licence: licence.trim(), credit_days: days, price_list_id: list || null, points: party?.points ?? 0, credit_left: limit === null ? null : limit - (party?.balance ?? opening ?? 0) });
     }}>
       <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus />
       <Text label="Phone" value={phone} onChange={setPhone} type="tel" pattern="[0-9+ \-]{0,20}" />
@@ -41,8 +49,12 @@ export function PartyForm({ kind, party, onSaved, onClose }: {
       <Field label="Address"><textarea value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} /></Field>
       <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} />
         <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" /></div>
+      {me.medical && <Text label="Drug licence number" value={licence} onChange={setLicence} maxLength={120} hint="For chemists, hospitals and distributors. It is printed on their bills." />}
+      {trade && <Pick label="Beat" value={beat} onChange={setBeat} options={[['', 'None'], ...(beats.data ?? []).filter((one) => one.active || one.id === beat).map((one): [string, string] => [one.id, one.name])]} />}
       {terms && <>
-        <Amount label="Credit limit" value={limit} onChange={setLimit} hint="The most this customer may owe. Empty means no limit." />
+        <div className="two"><Amount label="Credit limit" value={limit} onChange={setLimit} hint="The most this customer may owe. Empty means no limit." />
+          <Amount label="Pays within (days)" places={0} value={days} onChange={setDays} max={3650} hint="Bills print the due date. Empty means not agreed." /></div>
+        {me.distributor && <Pick label="Price list" value={list} onChange={setList} options={[['', 'Ordinary prices'], ...(lists.data ?? []).filter((one) => one.active || one.id === list).map((one): [string, string] => [one.id, one.name])]} />}
         <label className="check"><input type="checkbox" checked={wholesale} onChange={(e) => setWholesale(e.target.checked)} /> Wholesale customer: gets wholesale prices</label>
       </>}
       {party ? <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> In use</label>
@@ -116,7 +128,8 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
     <Dialog title={data.name} onClose={onClose} wide>
       <div className="summary">
         <div><p>{[data.phone, data.gstin].filter(Boolean).join(' · ')}</p><p>{[data.address, data.city, data.pincode].filter(Boolean).join(', ')}</p>
-          {kind === 'customer' && <p>{data.wholesale && <Tag>Wholesale</Tag>} {data.credit_limit != null && `Credit limit ${rupees(data.credit_limit)}`}</p>}</div>
+          {kind === 'customer' && <p>{data.wholesale && <Tag>Wholesale</Tag>} {data.credit_limit != null && `Credit limit ${rupees(data.credit_limit)}`} {data.credit_days != null && `Pays within ${data.credit_days} days`}</p>}
+          {data.drug_licence && <p>Drug licence {data.drug_licence}</p>}</div>
         <div><small>{data.balance < 0 ? 'Advance' : kind === 'customer' ? 'Owes the shop' : 'Shop owes'}</small><strong>{rupees(Math.abs(data.balance))}</strong></div>
       </div>
       <div className="actions">

@@ -61,8 +61,7 @@ def test_no_route_was_left_without_a_permission():
 
 def test_every_permission_guards_something():
     # These change what a route shows or records, and have their own tests.
-    inside_routes = {"items.cost.view", "billing.discounts.edit", "customers.limits.edit",
-                     "help.requests.view"}
+    inside_routes = {"items.cost.view", "billing.discounts.edit", "help.requests.view"}
     assert frozenset().union(*(needed for _, _, needed in GUARDED)) == ALL - inside_routes
 
 

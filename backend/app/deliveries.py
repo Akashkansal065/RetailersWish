@@ -63,6 +63,10 @@ class Step(BaseModel):
 
 @router.post("/api/deliveries/{document_id}/steps", status_code=204)
 def add_step(document_id: UUID, body: Step, caller: Edit):
+    take_step(caller, document_id, body)
+
+
+def take_step(caller: Caller, document_id: UUID, body: Step) -> None:
     lock(caller, document_id)
     found = caller.db.execute(
         f"SELECT y.*, d.store_id FROM ({LISTING}) y JOIN documents d ON d.id = y.id "

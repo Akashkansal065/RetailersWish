@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, chooseStore, get, Offline, onSignedOut, post, type Me, type StoreName } from './api';
-import { forget, read, sendBills, unsent, write } from './device';
+import { forget, queued, read, sendBills, unsent, write } from './device';
 import { day } from './format';
 import { AdminPage, HelpPage, SignInsPage } from './pages/Admin';
 import { BatchesPage } from './pages/Batches';
@@ -12,10 +12,14 @@ import { LabelsPage } from './pages/Labels';
 import { ClosingPage, DaybookPage, ExpensesPage } from './pages/Money';
 import { AdvancesPage, AttendancePage, EmployeesPage, MyPayPage, SalariesPage } from './pages/Payroll';
 import { PartiesPage } from './pages/Parties';
+import { MedicineRegisterPage, RefillsPage } from './pages/Medical';
+import { BeatsPage, CollectionsPage, FieldPage } from './pages/Field';
+import { PriceListsPage } from './pages/PriceLists';
+import { TripsPage } from './pages/Trips';
 import { OffersPage } from './pages/Offers';
 import { OrdersPage } from './pages/Orders';
 import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
-import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
+import { DuesPage, GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
 import { NewPasswordPage, SignUp, type Terms } from './pages/SignUp';
 import { SubscriptionPage } from './pages/Subscription';
@@ -34,7 +38,10 @@ import { MovesPage, StockPage } from './pages/Stock';
 import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext, Text } from './ui';
 
-interface Tab { path: string; label: string; group: string; page: (props: { onStores: () => void }) => ReactNode; needs?: string[]; hidden?: boolean; severalStores?: boolean; onPayroll?: boolean }
+interface Tab {
+  path: string; label: string; group: string; page: (props: { onStores: () => void }) => ReactNode; needs?: string[];
+  hidden?: boolean; severalStores?: boolean; onPayroll?: boolean; only?: 'medical' | 'distributor';
+}
 
 // Hiding a tab is only a convenience. The server checks the same permissions on every request.
 const TABS: Tab[] = [
@@ -46,7 +53,13 @@ const TABS: Tab[] = [
   { path: 'online-orders', label: 'Online orders', group: 'Billing', page: OnlineOrdersPage, needs: ['billing.online.view'] },
   { path: 'returns', label: 'Returns and notes', group: 'Billing', page: ReturnsPage, needs: ['billing.returns.view'] },
   { path: 'vouchers', label: 'Credit and vouchers', group: 'Billing', page: VouchersPage, needs: ['billing.vouchers.view'] },
+  { path: 'refills', label: 'Refill reminders', group: 'Billing', page: RefillsPage, needs: ['medical.refills.view'], only: 'medical' },
   { path: 'offers', label: 'Offers', group: 'Billing', page: OffersPage, needs: ['billing.offers.view'] },
+  { path: 'field', label: 'Take orders', group: 'Distribution', page: FieldPage, needs: ['field.orders.edit'], only: 'distributor' },
+  { path: 'beats', label: 'Beats and visits', group: 'Distribution', page: BeatsPage, needs: ['field.beats.view'], only: 'distributor' },
+  { path: 'collections', label: 'Collections', group: 'Distribution', page: CollectionsPage, needs: ['field.collections.view'], only: 'distributor' },
+  { path: 'trips', label: 'Loading sheets', group: 'Distribution', page: TripsPage, needs: ['field.trips.view'], only: 'distributor' },
+  { path: 'price-lists', label: 'Price lists', group: 'Distribution', page: PriceListsPage, needs: ['customers.prices.view'], only: 'distributor' },
   { path: 'items', label: 'Items', group: 'Goods', page: ItemsPage, needs: ['items.list.view'] },
   { path: 'styles', label: 'Sizes and colours', group: 'Goods', page: StylesPage, needs: ['items.list.view'] },
   { path: 'labels', label: 'Barcode labels', group: 'Goods', page: LabelsPage, needs: ['items.list.view'] },
@@ -73,6 +86,8 @@ const TABS: Tab[] = [
   { path: 'journals', label: 'Journal entries', group: 'Money', page: JournalsPage, needs: ['money.accounts.view'] },
   { path: 'bank', label: 'Bank matching', group: 'Money', page: BankPage, needs: ['money.bank.view'] },
   { path: 'sales', label: 'Sales', group: 'Reports', page: SalesPage, needs: ['reports.sales.view'] },
+  { path: 'dues', label: 'Dues by age', group: 'Reports', page: DuesPage, needs: ['reports.dues.view'] },
+  { path: 'register', label: 'Medicine register', group: 'Reports', page: MedicineRegisterPage, needs: ['medical.register.view'], only: 'medical' },
   { path: 'profit', label: 'Gross profit', group: 'Reports', page: ProfitPage, needs: ['reports.profit.view'] },
   { path: 'books', label: 'Profit and balance', group: 'Reports', page: BooksPage, needs: ['reports.books.view'] },
   { path: 'tally', label: 'Tally export', group: 'Reports', page: TallyPage, needs: ['reports.tally.view'] },
@@ -204,10 +219,11 @@ function Shell({ me, store, onStore, onStores, onOut }: {
   me: Me; store: StoreName | null; onStore: (id: string | null) => void; onStores: () => void; onOut: () => void;
 }) {
   const tabs = TABS.filter((tab) => (!tab.needs || tab.needs.some((one) => me.permissions.includes(one)))
-    && (!tab.severalStores || me.stores.length > 1) && (!tab.onPayroll || me.on_payroll));
+    && (!tab.severalStores || me.stores.length > 1) && (!tab.onPayroll || me.on_payroll) && (!tab.only || me[tab.only]));
   const [path, setPath] = useState(here);
   const [menu, setMenu] = useState(false);
   const [leaving, setLeaving] = useState<number>();
+  const [field, setField] = useState(0);
   useEffect(() => {
     const move = () => { setPath(here()); setMenu(false); window.scrollTo(0, 0); };
     window.addEventListener('hashchange', move);
@@ -237,7 +253,7 @@ function Shell({ me, store, onStore, onStores, onOut }: {
           </div>
         ))}
         <div className="who"><b>{me.name}</b><small>{me.role}</small>
-          <button onClick={() => void unsent(me.business_id).then((bills) => setLeaving(bills.length))}>Sign out</button></div>
+          <button onClick={() => void Promise.all([unsent(me.business_id), queued(me)]).then(([bills, orders]) => { setField(orders.length); setLeaving(bills.length); })}>Sign out</button></div>
       </nav>
       <main><Notices me={me} /><Current key={`${tab.path} ${store?.id}`} onStores={onStores} /></main>
       {leaving !== undefined && (
@@ -245,6 +261,8 @@ function Shell({ me, store, onStore, onStores, onOut }: {
           <Form label="Sign out" onCancel={() => setLeaving(undefined)} save={async () => { await post('logout'); onOut(); }}>
             {leaving > 0 && <div className="warning"><b>{leaving} {leaving === 1 ? 'bill has' : 'bills have'} not reached the server.</b> They stay on
               this device, and are sent when someone from this shop opens “Make bills” here again. Do not clear this browser's data.</div>}
+            {field > 0 && <div className="warning"><b>{field} of your orders, visits or collections {field === 1 ? 'has' : 'have'} not reached the server.</b> They stay on
+              this device, and are sent when you open “Take orders” here again.</div>}
             <p>You need the internet and your password to sign in again.</p>
           </Form>
         </Dialog>

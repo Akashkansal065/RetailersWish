@@ -1,25 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, get, Offline, post, type Batch, type Me, type Credit, type Customer, type Delivery, type Document, type Item, type Payment } from '../api';
-import { billLines, discountOf, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy, type Priced } from '../cart';
+import { ApiError, get, Offline, post, type Batch, type Me, type Credit, type Customer, type Delivery, type Document, type Item, type Payment, type Prescription } from '../api';
+import { addQty, billLines, discountOf, freeOf, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy, type Priced } from '../cart';
 import {
   read, recentBills, refreshData, retryRefused, sendBills, storeBill, takeCounter, totals, unsent, write,
   type Counter, type CounterData, type StoredBill,
 } from '../device';
-import { day, isoDay, quantity, rupees, STATES, whatsapp, when } from '../format';
+import { day, isoDay, monthOf, packs, quantity, rupees, STATES, whatsapp, when } from '../format';
 import { runningOn } from '../offers';
 import { billText, fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
 import { sum } from '../taxes';
-import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, Tag, Text, useMe, useTyping } from '../ui';
+import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, QtyInput, Tag, Text, useMe, useTyping } from '../ui';
 import { Qr, upiLink } from '../qr';
 import { asRefund, MoneyBack, useReturn } from './Bills';
 import { DeliveryForm } from './Deliveries';
+import { PrescriptionForm, SameSalt } from './Medical';
 import { PartyForm } from './Parties';
 import { OrderForm } from './SaleOrders';
 
 interface Cart {
   lines: CartLine[]; customer: Customer | null; discount: string; place: string; note: string; paying: Paying;
   credits: Credit[]; exchange: Exchange | null; points: number | null;
-  order: { id: string; number: string; advance: number } | null; salesperson: string; delivery: Delivery | null;
+  order: { id: string; number: string; advance: number } | null; salesperson: string; delivery: Delivery | null; rx: Prescription | null;
 }
 /** Old goods coming back while this bill sells their replacement. */
 interface Exchange { id: string; code: string; bill_id: string; number: string; lines: { line: number; qty: number }[]; total: number; dues: boolean; how: string }
@@ -30,7 +31,7 @@ function lineTotal(line: CartLine, { gross, off }: Priced): number {
 const EMPTY: Cart = {
   lines: [], customer: null, discount: '', place: '', note: '',
   paying: { by: 'cash', cash: null, upi: null, card: null },
-  credits: [], exchange: null, points: null, order: null, salesperson: '', delivery: null,
+  credits: [], exchange: null, points: null, order: null, salesperson: '', delivery: null, rx: null,
 };
 interface Held { at: string; cart: Cart }
 
@@ -125,8 +126,9 @@ function Billing({ counter, data, problem, onRefresh }: {
   const [waiting, setWaiting] = useState<StoredBill[]>([]);
   const [online, setOnline] = useState(true);
   const [error, setError] = useState('');
-  const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | 'credit' | 'exchange' | 'order' | 'delivery' | null>(null);
-  const [choosing, setChoosing] = useState<{ item: Item; batches: Batch[] }>();
+  const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | 'credit' | 'exchange' | 'order' | 'delivery' | 'rx' | null>(null);
+  const [choosing, setChoosing] = useState<{ item: Item; batches: Batch[]; line?: string }>();
+  const [swapping, setSwapping] = useState<CartLine>();
   const [printers] = usePrinters();
   const scan = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
@@ -177,7 +179,8 @@ function Billing({ counter, data, problem, onRefresh }: {
   // Points and prices may have changed since the customer was chosen.
   const customer = cart.customer && (data.customers.find((one) => one.id === cart.customer!.id) ?? cart.customer);
   const offers = runningOn(data.offers ?? [], isoDay());
-  const priced = priceCart(lines, offers, customer?.wholesale);
+  const list = data.price_lists?.find((one) => one.id === customer?.price_list_id) ?? null;
+  const priced = priceCart(lines, offers, customer?.wholesale, list);
   const given = offersUsed(priced, offers);
   const bill = billLines(lines, cart.discount, business.gst_scheme === 'regular', priced);
   const sums = totals(bill ?? [], interstate);
@@ -196,13 +199,24 @@ function Billing({ counter, data, problem, onRefresh }: {
   const overLimit = (sums.discount - sum(given.map((one) => one.amount))) * 100 > gross * business.discount_limit && !can('billing.discounts.edit');
   const refused = waiting.filter((one) => one.state === 'refused');
 
+  const batchesOf = (item: Item) => (data.batches ?? []).filter((one) => one.item_id === item.id && (!one.expires || one.expires >= isoDay()));
+  /** Free goods come out of the same batch. */
+  const short = (line: CartLine) => Boolean(line.batch) && (line.qty ?? 0) + freeOf(line) > line.batch!.qty;
+  // Another chemist buys on a licence. Everyone else needs a prescription.
+  const controlled = business.medical && !customer?.wholesale && lines.some((line) => line.item.schedule
+    && (business.rx_ask !== 'H1' || line.item.schedule !== 'H'));
+  const unlicensed = business.medical && customer?.wholesale && !customer.drug_licence && lines.some((line) => line.item.schedule);
+  const withFree = business.distributor || lines.some((line) => line.item.scheme_buy || line.free);
+
   const stop = !lines.length ? 'Scan an item to start a bill.'
     : !bill ? 'Check the quantities and discounts.'
       : lines.some((line) => line.item.tracks_serials && (line.serials?.length ?? 0) * 1000 !== line.qty) ? 'Scan the serial number of each piece.'
+      : controlled && !cart.rx ? 'Enter the doctor and patient for the prescription medicines.'
       : overLimit ? `Your discount limit is ${business.discount_limit}%.`
         : settled.error ?? (settled.due <= 0 ? '' : !customer ? 'Choose a customer to give credit.'
           : customer.credit_left != null && settled.due + advance > customer.credit_left && !can('customers.limits.edit')
-            ? `${customer.name} may only take ${rupees(Math.max(0, customer.credit_left))} more on credit.` : '');
+            ? `${customer.name} may only take ${rupees(Math.max(0, customer.credit_left))} more on credit.`
+            : (customer.overdue ?? 0) > 0 && !can('customers.limits.edit') ? `${customer.name} has ${rupees(customer.overdue)} overdue. Take a payment first.` : '');
 
   /** Goods with several MRPs need a choice, and expired goods are stopped here. */
   function add(item: Item) {
@@ -211,6 +225,11 @@ function Billing({ counter, data, problem, onRefresh }: {
       const fresh = mine.filter((one) => !one.expires || one.expires >= isoDay());
       if (mine.length && !fresh.length) return setError(`${item.name} expired on ${day(mine.at(-1)!.expires!)}. Do not sell it.`);
       if (new Set(fresh.map((one) => `${one.price}/${one.mrp}`)).size > 1) return setChoosing({ item, batches: fresh });
+      // The bill must name the batch, also when it is printed without internet.
+      if (business.medical && fresh.length) {
+        const free = fresh.filter((one) => sum(cart.lines.filter((line) => line.batch?.id === one.id).map((line) => line.qty ?? 0)) < one.qty);
+        return put(item, free[0] ?? fresh[0]);
+      }
     }
     put(item);
   }
@@ -235,11 +254,17 @@ function Billing({ counter, data, problem, onRefresh }: {
         return { ...old, lines: place < 0 ? [...old.lines, next] : old.lines.map((one, i) => (i === place ? next : one)) };
       }
       if (place < 0) return { ...old, lines: [...old.lines, { item, qty: 1000, discount: '', batch }] };
-      return { ...old, lines: old.lines.map((line, i) => (i === place ? { ...line, qty: (line.qty ?? 0) + 1000 } : line)) };
+      return { ...old, lines: old.lines.map((line, i) => (i === place ? { ...line, qty: addQty(item, line.qty ?? 0, 1000) } : line)) };
     });
+  }
+  /** Sells what this batch has, and takes the rest from the next to expire. */
+  function split(line: CartLine, next: Batch) {
+    setCart((old) => ({ ...old, lines: old.lines.flatMap((one) => (keyOf(one) === keyOf(line)
+      ? [{ ...one, qty: one.batch!.qty, free: undefined }, { ...one, batch: next, qty: addQty(one.item, one.qty ?? 0, -one.batch!.qty), free: undefined }] : [one])) }));
   }
   const change = (key: string, part: Partial<CartLine>) =>
     setCart((old) => ({ ...old, lines: old.lines.map((line) => (keyOf(line) === key ? { ...line, ...part } : line)) }));
+  const nextBatch = (line: CartLine) => batchesOf(line.item).find((one) => !cart.lines.some((other) => other.batch?.id === one.id));
   const drop = (key: string) => {
     setCart((old) => ({ ...old, lines: old.lines.filter((line) => keyOf(line) !== key) }));
     scan.current?.focus();
@@ -270,7 +295,9 @@ function Billing({ counter, data, problem, onRefresh }: {
         paidWith = [...(back ? [{ code, amount: back }] : []), ...credits];
       }
       const stored = await storeBill(
-        { lines: bill!, order: cart.order, advance, salesperson: cart.salesperson, delivery: cart.delivery, offers: given, points: points ? { points, amount: points * worth } : null, customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
+        { lines: bill!, order: cart.order, advance, salesperson: cart.salesperson, delivery: cart.delivery, rx: cart.rx,
+          goods: lines.map(({ item, batch, qty }) => ({ brand: item.brand, pack: item.pack, schedule: item.schedule,
+            batches: batch ? [{ number: batch.number, expires: batch.expires, mrp: batch.mrp, qty: qty! }] : [] })), offers: given, points: points ? { points, amount: points * worth } : null, customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
         counter, business, me,
       );
       setLast({ stored, returned: cart.exchange?.id, kept: cart.exchange?.how === 'credit' ? spare : 0, change: settled.change + (cart.exchange && !['dues', 'credit'].includes(cart.exchange.how) ? spare : 0) });
@@ -303,7 +330,7 @@ function Billing({ counter, data, problem, onRefresh }: {
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
-    if (dialog || choosing) return;
+    if (dialog || choosing || swapping) return;
     const action = { F2: () => scan.current?.focus(), F4: hold, F9: () => void finish() }[event.key];
     if (action) {
       event.preventDefault();
@@ -335,7 +362,7 @@ function Billing({ counter, data, problem, onRefresh }: {
         </header>
         <Problem text={problem} />
         <Finder list={data.items} onPick={add} onUnknown={addSerial} inputRef={scan} autoFocus label="Scan or search items"
-          placeholder="Scan a barcode, or type an item name (F2)" />
+          placeholder={business.medical ? 'Scan a barcode, or type a medicine or its salt (F2)' : 'Scan a barcode, or type an item name (F2)'} />
         {last && (
           <div className="done" role="status">
             <div><b>{last.stored.bill.number}</b> saved, {rupees(last.stored.bill.total)}</div>
@@ -349,25 +376,37 @@ function Billing({ counter, data, problem, onRefresh }: {
         {lines.length > 0 && (
           <div className="table-box">
             <table className="cart">
-              <thead><tr><th>Item</th><th className="number">Price</th><th>Quantity</th><th>Discount</th><th className="number">Amount</th><th /></tr></thead>
+              <thead><tr><th>Item</th><th className="number">Price</th><th>Quantity</th>{withFree && <th>Free</th>}<th>Discount</th><th className="number">Amount</th><th /></tr></thead>
               <tbody>{lines.map((line, place) => (
                 <tr key={keyOf(line)}>
-                  <td>{line.item.name}<small>{line.batch ? [`Batch ${line.batch.number}`, line.batch.mrp != null && `MRP ${rupees(line.batch.mrp)}`, line.batch.expires && `expires ${day(line.batch.expires)}`].filter(Boolean).join(', ')
+                  <td>{line.item.name}<small>{line.batch ? [`Batch ${line.batch.number}`, line.batch.mrp != null && `MRP ${rupees(line.batch.mrp)}`, line.batch.expires && `expires ${business.medical ? monthOf(line.batch.expires) : day(line.batch.expires)}`].filter(Boolean).join(', ')
                     : line.item.mrp != null && `MRP ${rupees(line.item.mrp)}`}</small>
                     {line.serials?.map((one) => <Tag key={one}>{one} <button className="plain" aria-label={`Remove ${one}`}
                       onClick={() => change(keyOf(line), { serials: line.serials!.filter((other) => other !== one), qty: Math.max(0, line.qty! - 1000) || null })}>✕</button></Tag>)}
-                    {priced[place].wholesale && <Tag>Wholesale</Tag>}
+                    {line.item.schedule && business.medical && <Tag tone="warn">Schedule {line.item.schedule}</Tag>}
+                    {short(line) && <Tag tone="warn">Only {packs(line.batch!.qty, line.item.pack)} in this batch</Tag>}
+                    {short(line) && nextBatch(line) && line.batch!.qty > 0 && (line.qty ?? 0) > line.batch!.qty && <button className="plain link" onClick={() => split(line, nextBatch(line)!)}>Take the rest from batch {nextBatch(line)!.number}</button>}
+                    {business.medical && <div className="under">
+                      {line.batch && batchesOf(line.item).length > 1 && <button className="plain link" tabIndex={-1} onClick={() => setChoosing({ item: line.item, line: keyOf(line),
+                        batches: batchesOf(line.item).filter((one) => one.id === line.batch!.id || !cart.lines.some((other) => other.batch?.id === one.id)) })}>Other batch</button>}
+                      {line.item.salt && <button className="plain link" tabIndex={-1} onClick={() => setSwapping(line)}>Same salt</button>}
+                    </div>}
+                    {priced[place].wholesale && <Tag>{list?.name ?? 'Wholesale'}</Tag>}
                     {priced[place].offers.map(([id, amount]) => <Tag key={id} tone="good">{offers.find((one) => one.id === id)!.name} {rupees(-amount)}</Tag>)}</td>
                   <td className="number">{rupees(priced[place].price)}</td>
                   <td className="qty">
                     <button className="plain" tabIndex={-1} aria-label={`One less ${line.item.name}`} disabled={(line.qty ?? 0) <= 1000}
-                      onClick={() => change(keyOf(line), { qty: line.qty! - 1000 })}>−</button>
-                    <NumberInput places={3} value={line.qty} aria-label={`Quantity of ${line.item.name}`}
+                      onClick={() => change(keyOf(line), { qty: addQty(line.item, line.qty!, -1000) })}>−</button>
+                    <QtyInput pack={line.item.pack} value={line.qty} label={`Quantity of ${line.item.name}`}
                       onChange={(qty) => change(keyOf(line), { qty })} onEnter={boxEnter} />
                     <button className="plain" tabIndex={-1} aria-label={`One more ${line.item.name}`}
-                      onClick={() => change(keyOf(line), { qty: (line.qty ?? 0) + 1000 })}>+</button>
+                      onClick={() => change(keyOf(line), { qty: addQty(line.item, line.qty ?? 0, 1000) })}>+</button>
                     <small>{line.item.unit}</small>
+                    {business.distributor && line.item.case_size > 1 && <button className="plain link case" tabIndex={-1} title={`${line.item.case_size} in a case`}
+                      onClick={() => change(keyOf(line), { qty: addQty(line.item, line.qty ?? 0, line.item.case_size * 1000) })}>+1 case</button>}
                   </td>
+                  {withFree && <td><NumberInput className="short" places={3} aria-label={`Free ${line.item.name}`} value={freeOf(line) || null}
+                    onChange={(free) => change(keyOf(line), { free: free ?? 0 })} onEnter={boxEnter} /></td>}
                   <td><input className="discount" aria-label={`Discount on ${line.item.name}`} placeholder="₹ or %" value={line.discount}
                     onChange={(event) => { typing.changed(event.target.value); change(keyOf(line), { discount: event.target.value }); }}
                     onKeyDown={(event) => {
@@ -389,7 +428,8 @@ function Billing({ counter, data, problem, onRefresh }: {
         {customer ? (
           <div className="customer">
             <div><b>{customer.name}</b><small>{[customer.phone, customer.gstin, customer.wholesale && 'Wholesale',
-              worth > 0 && `${customer.points ?? 0} points`, customer.credit_left != null && `Credit left ${rupees(customer.credit_left)}`].filter(Boolean).join(' · ')}</small></div>
+              worth > 0 && `${customer.points ?? 0} points`, customer.credit_left != null && `Credit left ${rupees(customer.credit_left)}`, list?.name].filter(Boolean).join(' · ')}</small>
+              {(customer.overdue ?? 0) > 0 && <Tag tone="warn">Overdue {rupees(customer.overdue)}</Tag>}</div>
             <button className="plain" onClick={() => setCart((old) => ({ ...old, customer: null, points: null, order: null }))}>Remove</button>
           </div>
         ) : (
@@ -403,6 +443,12 @@ function Billing({ counter, data, problem, onRefresh }: {
           options={[['', 'Nobody'], ...data.salespeople!.map((one): [string, string] => [one.id, one.name])]} />}
         {cart.order && <div className="pay-line off"><span>For {cart.order.number}</span>
           <button className="plain" aria-label="Remove the order" onClick={() => setCart((old) => ({ ...old, order: null, lines: old.lines.map((line) => ({ ...line, agreed: undefined })) }))}>✕</button></div>}
+        {unlicensed && <div className="warning">Enter {customer!.name}'s drug licence number on the Customers screen. It must be on this bill.</div>}
+        {business.medical && !customer?.wholesale && (cart.rx ? (
+          <div className="pay-line off"><span>For {cart.rx.patient}<small className="block">Dr {cart.rx.doctor.replace(/^dr\.?\s+/i, '')}</small></span>
+            <button className="plain link" onClick={() => setDialog('rx')}>Change</button>
+            <button className="plain" aria-label="Remove the prescription" onClick={() => setCart((old) => ({ ...old, rx: null }))}>✕</button></div>
+        ) : <button className={controlled ? 'primary' : ''} onClick={() => setDialog('rx')}>Doctor and patient</button>)}
         {cart.delivery && <div className="pay-line off"><span>Deliver to {cart.delivery.address}</span>
           <button className="plain" aria-label="Remove the delivery" onClick={() => setCart((old) => ({ ...old, delivery: null }))}>✕</button></div>}
         <Text label="Discount on the whole bill" placeholder="₹ or %" value={cart.discount}
@@ -475,13 +521,19 @@ function Billing({ counter, data, problem, onRefresh }: {
         <Dialog title={`Which ${choosing.item.name}?`} onClose={() => setChoosing(undefined)}>
           <p>Look at the MRP on the pack.</p>
           <div className="choices">{choosing.batches.map((one, place) => (
-            <button key={one.id} autoFocus={place === 0} onClick={() => { put(choosing.item, one); setChoosing(undefined); setTimeout(() => scan.current?.focus()); }}>
+            <button key={one.id} autoFocus={place === 0} onClick={() => {
+              if (choosing.line) change(choosing.line, { batch: one }); else put(choosing.item, one);
+              setChoosing(undefined); setTimeout(() => scan.current?.focus()); }}>
               <b>{one.mrp != null ? `MRP ${rupees(one.mrp)}` : rupees(one.price ?? choosing.item.price)}</b>
-              <small>Sells for {rupees(one.price ?? choosing.item.price)}. Batch {one.number}{one.expires && `, expires ${day(one.expires)}`}. {quantity(one.qty)} in stock</small>
+              <small>Sells for {rupees(one.price ?? choosing.item.price)}. Batch {one.number}{one.expires && `, expires ${day(one.expires)}`}. {packs(one.qty, choosing.item.pack)} in stock</small>
             </button>
           ))}</div>
         </Dialog>
       )}
+      {swapping && <SameSalt item={swapping.item} items={data.items} onClose={() => setSwapping(undefined)}
+        onPick={(item) => { drop(keyOf(swapping)); setSwapping(undefined); add(item); }} />}
+      {dialog === 'rx' && <PrescriptionForm rx={cart.rx} doctors={data.doctors ?? []} customer={customer} onClose={() => setDialog(null)}
+        onSaved={(rx) => { setCart((old) => ({ ...old, rx })); setDialog(null); setTimeout(() => scan.current?.focus()); }} />}
       {dialog === 'bills' && <DeviceBills refused={refused} onClose={() => setDialog(null)} onSend={send}
         onPrint={(one) => printDocument(fromCounter(one), data, printers.paper)} />}
       {dialog === 'held' && (

@@ -5,13 +5,16 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from psycopg.errors import ForeignKeyViolation
 from pydantic import BaseModel, Field
 
 from app.core import Caller, every_store, lock, needs, one_store, update
-from app.fields import Address, City, Gstin, Name, Note, Phone, Pincode
+from app.fields import Address, City, Gstin, Licence, Name, Note, Phone, Pincode
 from app.money import Payment, record, reverse_money
 
 router = APIRouter()
+
+CreditDays = Annotated[int, Field(ge=0, le=3650)]
 
 
 class NewParty(BaseModel):
@@ -22,6 +25,7 @@ class NewParty(BaseModel):
     address: Address = ""
     city: City = ""
     pincode: Pincode = ""
+    drug_licence: Licence = ""
     # What was already owed when the shop started. Negative means an advance.
     opening: Annotated[int, Field(ge=-1_000_000_000_000, le=1_000_000_000_000)] = 0
 
@@ -29,6 +33,9 @@ class NewParty(BaseModel):
 class NewCustomer(NewParty):
     wholesale: bool = False
     credit_limit: Annotated[int, Field(ge=0, le=1_000_000_000_000)] | None = None
+    credit_days: CreditDays | None = None
+    price_list_id: UUID | None = None
+    beat_id: UUID | None = None
 
 
 class PartyEdit(BaseModel):
@@ -38,12 +45,16 @@ class PartyEdit(BaseModel):
     address: Address = None
     city: City = None
     pincode: Pincode = None
+    drug_licence: Licence = None
     active: bool = None
 
 
 class CustomerEdit(PartyEdit):
     wholesale: bool = None
     credit_limit: Annotated[int, Field(ge=0, le=1_000_000_000_000)] | None = None
+    credit_days: CreditDays | None = None
+    price_list_id: UUID | None = None
+    beat_id: UUID | None = None
 
 
 class PartyPayment(Payment):
@@ -64,7 +75,8 @@ def add_entry(caller: Caller, party_id: UUID, amount: int, kind: str, **more) ->
 
 def find_party(caller: Caller, party_id: UUID, kind: str) -> dict:
     party = caller.db.execute(
-        "SELECT id, name, phone, gstin, address, city, pincode, active, wholesale, credit_limit FROM parties WHERE id = %s AND kind = %s",
+        "SELECT id, name, phone, gstin, address, city, pincode, active, wholesale, "
+        "  credit_limit, drug_licence, credit_days, price_list_id, beat_id FROM parties WHERE id = %s AND kind = %s",
         (party_id, kind),
     ).fetchone()
     if not party:
@@ -88,9 +100,9 @@ def ledger_entries(caller: Caller, party_id: UUID, before: datetime | None) -> l
 
 def check_terms(caller: Caller, body: BaseModel, now: dict | None = None) -> None:
     """Wholesale prices and credit limits are for people who may decide them."""
-    now = now or {"wholesale": False, "credit_limit": None}
+    now = now or {"wholesale": False, "credit_limit": None, "credit_days": None, "price_list_id": None}
     changed = {
-        field for field in ("wholesale", "credit_limit")
+        field for field in ("wholesale", "credit_limit", "credit_days", "price_list_id")
         if field in body.model_fields_set and getattr(body, field) != now[field]
     }
     if changed and not caller.can("customers.limits.edit"):
@@ -136,7 +148,8 @@ def add_routes(kind: str) -> None:
     def listing(caller: view):
         return caller.db.execute(
             "SELECT p.id, p.name, p.phone, p.gstin, p.address, p.city, p.pincode, p.active, p.wholesale, "
-            "       p.credit_limit, coalesce(e.balance, 0)::bigint AS balance, "
+            "       p.credit_limit, p.drug_licence, p.credit_days, p.price_list_id, p.beat_id, "
+            "       coalesce(e.balance, 0)::bigint AS balance, "
             "       coalesce(q.points, 0)::bigint AS points "
             "FROM parties p LEFT JOIN ("
             "  SELECT party_id, sum(amount) AS balance FROM party_entries GROUP BY party_id"
@@ -151,13 +164,14 @@ def add_routes(kind: str) -> None:
         lock(caller, body.id)
         if caller.db.execute("SELECT 1 FROM parties WHERE id = %s", (body.id,)).fetchone():
             return {"id": body.id}
-        caller.db.execute(
-            "INSERT INTO parties (id, business_id, kind, name, phone, gstin, address, city, pincode, wholesale, "
-            "credit_limit) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (body.id, caller.business_id, kind, body.name, body.phone, body.gstin, body.address,
-             body.city, body.pincode,
-             getattr(body, "wholesale", False), getattr(body, "credit_limit", None)),
-        )
+        values = body.model_dump(exclude={"opening"}) | {"business_id": caller.business_id, "kind": kind}
+        try:
+            caller.db.execute(
+                f"INSERT INTO parties ({', '.join(values)}) "
+                f"VALUES ({', '.join(['%s'] * len(values))})", list(values.values()),
+            )
+        except ForeignKeyViolation:
+            raise HTTPException(404, "No such beat or price list") from None
         if body.opening:
             add_entry(caller, body.id, body.opening, "opening")
         return {"id": body.id}
@@ -165,7 +179,10 @@ def add_routes(kind: str) -> None:
     @router.patch(path + "/{party_id}", status_code=204, name=f"edit {kind}")
     def change(party_id: UUID, body: change_of, caller: edit):
         check_terms(caller, body, find_party(caller, party_id, kind))
-        update(caller, "parties", party_id, body)
+        try:
+            update(caller, "parties", party_id, body)
+        except ForeignKeyViolation:
+            raise HTTPException(404, "No such beat or price list") from None
 
     @router.get(path + "/{party_id}", name=f"{kind} ledger")
     def ledger(party_id: UUID, caller: view, before: datetime | None = None):

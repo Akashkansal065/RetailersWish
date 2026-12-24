@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { patch, post, type Batch } from '../api';
-import { day, isoDay, quantity, rupees } from '../format';
+import { day, isoDay, packs, rupees } from '../format';
+import { DocumentDialog } from './Bills';
 import { Amount, Confirm, Dialog, Field, Form, Loading, matches, Page, Pick, Table, Tag, Text, useLoad, useMe } from '../ui';
 
-export interface BatchRow extends Batch { item: string; unit: string; barcode: string | null; value?: number | null }
+export interface BatchRow extends Batch { item: string; unit: string; barcode: string | null; value?: number | null; pack: number; supplier?: string; purchase_id?: string | null; purchase?: string | null }
 
 export function BatchesPage() {
   const { can, several } = useMe();
@@ -11,10 +12,11 @@ export function BatchesPage() {
   const [search, setSearch] = useState('');
   const [show, setShow] = useState('');
   const [open, setOpen] = useState<BatchRow>();
+  const [purchase, setPurchase] = useState<string>();
   const [gone, setGone] = useState<BatchRow>();
   let rows = data ?? [];
   if (search) {
-    const found = new Set(matches(rows.map(({ id, item, number, barcode }) => ({ id, name: `${item} ${number}`, barcode })), search).map((row) => row.id));
+    const found = new Set(matches(rows.map(({ id, item, number, barcode, supplier }) => ({ id, name: `${item} ${number} ${supplier ?? ''}`, barcode })), search).map((row) => row.id));
     rows = rows.filter((row) => found.has(row.id));
   }
   if (show) rows = rows.filter((row) => row.expires && row.expires < isoDay(Number(show)));
@@ -25,25 +27,28 @@ export function BatchesPage() {
         <input type="search" autoFocus aria-label="Search batches" placeholder="Scan or type a name or batch" value={search} onChange={(e) => setSearch(e.target.value)} />
         <Pick label="Show" value={show} onChange={setShow} options={[['', 'All batches in stock'], ['0', 'Expired'], ['30', 'Expired or within 30 days'], ['90', 'Expired or within 90 days']]} />
       </div>
-      <p className="quiet">Counters sell what expires first, and refuse goods when only expired batches are left.</p>
+      <p className="quiet">Counters sell what expires first, and refuse goods when only expired batches are left. To give old goods back, open the supplier's bill and press “Send goods back”.</p>
       {!data ? <Loading error={error} /> : (
         <Table rows={rows} rowKey={(row) => row.id} name="Batches" total={can('items.cost.view')}
           empty={data.length ? 'No batches match.' : 'No batches yet. Turn on expiry dates for an item, then enter the batch on the supplier bill.'} columns={[
             { title: 'Item', get: (row) => row.item, show: (row) => (can('stock.batches.edit') ? <button className="plain link" onClick={() => setOpen(row)}>{row.item}</button> : row.item) },
             { title: 'Batch', get: (row) => row.number },
             { title: 'Expires', get: (row) => row.expires, show: (row) => (row.expires ? <>{day(row.expires)} {expired(row) ? <Tag tone="warn">Expired</Tag> : row.expires < isoDay(30) && <Tag tone="warn">Soon</Tag>}</> : '') },
-            { title: 'Stock', get: (row) => row.qty, kind: 'qty' },
+            { title: 'Stock', get: (row) => row.qty, kind: 'qty', show: (row) => packs(row.qty, row.pack) },
             { title: 'MRP', get: (row) => row.mrp, show: (row) => rupees(row.mrp) },
             { title: 'Sells for', get: (row) => row.price, show: (row) => rupees(row.price) },
+            ...(rows.some((row) => row.supplier) ? [{ title: 'Bought from', get: (row: BatchRow) => row.supplier, show: (row: BatchRow) => (row.purchase_id ? <>{row.supplier}
+              <button className="plain link block" onClick={() => setPurchase(row.purchase_id!)}>{row.purchase}</button></> : '') }] : []),
             ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: BatchRow) => row.value, kind: 'money' as const }] : []),
             ...(can('stock.adjustments.edit') && !several ? [{ title: ' ', get: () => '', show: (row: BatchRow) => expired(row) && row.qty > 0
               && <button className="plain link" onClick={() => setGone(row)}>Take off stock</button> }] : []),
           ]} />
       )}
+      {purchase && <DocumentDialog path={`purchases/${purchase}`} onClose={() => { setPurchase(undefined); reload(); }} />}
       {open && <Dialog title={`${open.item}, batch ${open.number}`} onClose={() => setOpen(undefined)}>
         <BatchForm batch={open} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} /></Dialog>}
       {gone && <Confirm title="Take expired goods off stock?" label="Take off stock" onClose={() => setGone(undefined)}
-        text={`${quantity(gone.qty)} ${gone.unit} of ${gone.item}, batch ${gone.number}, will be removed as expired. To give them back to the supplier instead, open the purchase.`}
+        text={`${packs(gone.qty, gone.pack, gone.unit)} of ${gone.item}, batch ${gone.number}, will be removed as expired. To give them back to the supplier instead, open the purchase.`}
         action={async () => { await post('stock/corrections', { id: crypto.randomUUID(), item_id: gone.item_id, batch_id: gone.id, counted: 0, reason: 'Expired' }); setGone(undefined); reload(); }} />}
     </Page>
   );

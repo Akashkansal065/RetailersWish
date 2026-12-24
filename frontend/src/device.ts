@@ -1,12 +1,13 @@
 // What a counter keeps on its own device so that it can bill without internet.
-import { get as fetchFrom, post, type Batch, type Business, type Credit, type Customer, type Delivery, type Item, type Line, type Me, type OfferUsed, type Payment } from './api';
-import { financialYear } from './format';
+import { ApiError, get as fetchFrom, post, type Batch, type Business, type Credit, type Customer, type Delivery, type Doctor, type Goods, type Item, type Line, type Me, type OfferUsed, type Payment, type Prescription, type PriceList } from './api';
+import { financialYear, isoDay } from './format';
 import type { Offer } from './offers';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
 export interface CounterData {
-  business: Business; store: { id: string; name: string; address: string }; items: Item[]; customers: Customer[];
+  business: Business; store: { id: string; name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string }; items: Item[]; customers: Customer[];
   salespeople?: { id: string; name: string }[]; offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
+  price_lists?: PriceList[]; doctors?: Doctor[];
   last_seq: { year: string; seq: number };
 }
 export interface Counter { code: string; name: string; business_id: string }
@@ -15,12 +16,13 @@ export interface Bill {
   party_id: string | null; party_name: string; party_gstin: string | null; place: string;
   interstate: boolean; gst_scheme: Business['gst_scheme']; lines: Line[]; round_off: number;
   total: number; payments: Payment[]; credits?: Credit[]; points?: Points | null; offers?: OfferUsed[]; note: string;
-  order_id?: string | null; advance?: number; salesperson_id?: string | null; delivery?: Delivery | null;
+  order_id?: string | null; advance?: number; salesperson_id?: string | null; delivery?: Delivery | null; rx?: Prescription | null;
 }
 export interface Points { points: number; amount: number }
 export interface StoredBill {
   id: string; business_id: string; cashier: string; state: 'waiting' | 'sent' | 'refused';
   reason?: string; bill: Bill; earned?: number;
+  print?: { address?: string; licence?: string; due: string | null; goods: Goods[] }; // Only for printing it from here.
 }
 
 let opening: Promise<IDBDatabase> | undefined;
@@ -111,6 +113,7 @@ export async function refreshData(counter: Counter): Promise<CounterData> {
 export interface Draft {
   lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; points: Points | null; offers: OfferUsed[]; note: string;
   order: { id: string } | null; advance: number; salesperson: string; delivery: Delivery | null;
+  rx?: Prescription | null; goods?: Goods[];
 }
 
 export function totals(lines: Line[], interstate: boolean) {
@@ -136,6 +139,9 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
   const year = financialYear(now);
   const interstate = Boolean(draft.place && draft.place !== business.state_code);
   const { round_off, total } = totals(draft.lines, interstate);
+  const { customer } = draft;
+  const paid = sum([...draft.payments, ...draft.credits].map((one) => one.amount)) + (draft.points?.amount ?? 0) + draft.advance;
+  const due = customer?.credit_days != null && paid < total ? isoDay(customer.credit_days) : null;
   return transact(['sequences', 'bills'], 'readwrite', (tx, done) => {
     const sequences = tx.objectStore('sequences');
     const key = `${counter.business_id}/${counter.code}/${year}`;
@@ -145,6 +151,7 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
       const stored: StoredBill = {
         id: crypto.randomUUID(), business_id: counter.business_id, cashier: me.name, state: 'waiting',
         earned: draft.customer && business.point_spend ? Math.floor((total - (draft.points?.amount ?? 0)) / business.point_spend) : 0,
+        print: { address: customer?.address, licence: customer?.drug_licence, due, goods: draft.goods ?? [] },
         bill: {
           id: '', counter: counter.code, seq, number: `${counter.code}/${year}/${String(seq).padStart(6, '0')}`,
           at: now.toISOString(), user_id: me.id,
@@ -152,7 +159,7 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
           party_gstin: draft.customer?.gstin ?? null,
           place: draft.place, interstate, gst_scheme: business.gst_scheme,
           lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note,
-          order_id: draft.order?.id ?? null, advance: draft.advance, salesperson_id: draft.salesperson || null, delivery: draft.delivery,
+          order_id: draft.order?.id ?? null, advance: draft.advance, salesperson_id: draft.salesperson || null, delivery: draft.delivery, rx: draft.rx ?? null,
         },
       };
       stored.bill.id = stored.id;
@@ -222,3 +229,36 @@ export const recentBills = async (businessId: string) =>
   (await Promise.all([billsIn('waiting'), billsIn('refused'), billsIn('sent')])).flat()
     .filter((one) => one.business_id === businessId)
     .sort((a, b) => b.bill.at.localeCompare(a.bill.at)).slice(0, 10);
+
+// ---- Orders, visits and collections made on a beat ----
+
+/** Something to send to the server, in the order it was made. */
+export interface Queued { id: string; path: string; body: { id: string; party_id: string }; title: string; at: string; error?: string }
+const queueOf = (me: Me) => `outbox:${me.business_id}/${me.id}`;
+
+const changeQueue = (me: Me, change: (old: Queued[]) => Queued[]) => transact<void>('settings', 'readwrite', (tx) => {
+  const store = tx.objectStore('settings');
+  const request = store.get(queueOf(me));
+  request.onsuccess = () => { store.put(change(request.result ?? []), queueOf(me)); };
+});
+export const queued = async (me: Me) => (await read<Queued[]>(queueOf(me))) ?? [];
+export const enqueue = (me: Me, one: Omit<Queued, 'at'>) => changeQueue(me, (old) => [...old, { ...one, at: new Date().toISOString() }]);
+export const dequeue = (me: Me, id: string) => changeQueue(me, (old) => old.filter((one) => one.id !== id));
+
+/** The server ignores repeats, so a lost reply does no harm. Without internet this throws Offline. */
+export async function sendQueue(me: Me): Promise<void> {
+  await navigator.locks.request('send outbox', { ifAvailable: true }, async (lock) => {
+    if (!lock) return;
+    for (const one of await queued(me)) {
+      try {
+        await post(one.path, one.body);
+      } catch (reason) {
+        // Signed out or a server fault may pass. Anything else needs the person.
+        if (!(reason instanceof ApiError) || reason.status === 401 || reason.status >= 500) throw reason;
+        await changeQueue(me, (old) => old.map((other) => (other.id === one.id ? { ...other, error: reason.message } : other)));
+        continue;
+      }
+      await dequeue(me, one.id);
+    }
+  });
+}
