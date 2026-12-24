@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { get, type Business, type Document, type Me } from './api';
 import { bars } from './barcode';
 import { read, write, type CounterData, type StoredBill } from './device';
-import { METHODS, percent, quantity, rupees, STATES, when } from './format';
+import { day, METHODS, percent, quantity, rupees, STATES, when } from './format';
 import { inside, sum, times } from './taxes';
 
 // ---- Sending something to the printer ----
@@ -265,6 +265,52 @@ export function printTransfer(doc: Transfer & { lines: TransferLine[] }, busines
       <p className="sign">Sent by {doc.sent_by}<br /><br /><br />Received by</p>
     </div>, 210, 297);
 }
+
+// ---- Purchase orders ----
+
+export interface Order {
+  id: string; number: string; at: string; expected: string | null; note: string; supplier_id: string; supplier: string; store: string;
+  made_by: string; total: number | null; state: 'open' | 'partly' | 'received' | 'closed';
+}
+export interface WholeOrder extends Order {
+  phone: string; gstin: string | null; address: string; store_address: string;
+  lines: { line: number; item_id: string; name: string; unit: string; gst_bp: number; qty: number; price: number | null; received: number }[];
+  purchases: { id: string; number: string; at: string; total: number; supplier_ref: string }[];
+}
+
+export function printOrder(order: WholeOrder, business: Business) {
+  const priced = order.lines.some((line) => line.price != null);
+  printOn(
+    <div className="sheet">
+      <h1>{business.name}</h1>
+      <p className="address">{order.store_address}</p>
+      {business.phone && <p>Phone {business.phone}</p>}
+      {business.gstin && <p>GSTIN {business.gstin}</p>}
+      <h2>Purchase Order</h2>
+      <div className="details">
+        <p>No. <b>{order.number}</b></p><p>{when(order.at)}</p>
+        <p>To: <b>{order.supplier}</b> {order.address}</p>
+        {order.gstin && <p>GSTIN {order.gstin}</p>}
+        {order.expected && <p>Needed by {day(order.expected)}</p>}
+      </div>
+      <table className="lines">
+        <thead><tr><th>#</th><th>Item</th><th>Qty</th>{priced && <><th>Rate before GST</th><th>Amount</th></>}</tr></thead>
+        <tbody>{order.lines.map((line) => (
+          <tr key={line.line}><td>{line.line}</td><td>{line.name}</td><td>{quantity(line.qty)} {line.unit}</td>
+            {priced && <><td>{line.price != null && money(line.price)}</td><td>{line.price != null && money(times(line.price, line.qty))}</td></>}</tr>
+        ))}</tbody>
+      </table>
+      {priced && <table className="sums"><tbody><tr className="grand"><td>Total before GST</td><td>{rupees(order.total ?? 0)}</td></tr></tbody></table>}
+      {order.note && <p>{order.note}</p>}
+      <p className="sign">For {business.name}<br /><br /><br />Authorised signatory</p>
+    </div>, 210, 297);
+}
+
+/** The order as a message. */
+export const orderText = (order: WholeOrder, business: string) => [
+  `Order ${order.number} from ${business}`, ...(order.expected ? [`Needed by ${day(order.expected)}`] : []), '',
+  ...order.lines.map((line) => `${line.line}. ${line.name}: ${quantity(line.qty)} ${line.unit}`), ...(order.note ? ['', order.note] : []),
+].join('\n');
 
 // ---- Barcode labels ----
 

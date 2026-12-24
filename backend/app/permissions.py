@@ -37,7 +37,10 @@ CATALOGUE = {
     },
     "purchases": {
         "label": "Purchases",
-        "tabs": {"bills": _tab("Supplier bills and returns", "view", "edit")},
+        "tabs": {
+            "orders": _tab("Purchase orders", "view", "edit"),
+            "bills": _tab("Supplier bills, returns and corrections", "view", "edit"),
+        },
     },
     "customers": {
         "label": "Customers",
@@ -119,7 +122,8 @@ STARTER_ROLES = {
         "billing.bills.view", "billing.discounts.edit", "billing.returns.view",
         "billing.returns.edit", "billing.vouchers.view", "billing.vouchers.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
         "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit",
-        "purchases.bills.view", "purchases.bills.edit",
+        "purchases.orders.view",
+        "purchases.orders.edit", "purchases.bills.view", "purchases.bills.edit",
         "customers.list.edit", "customers.payments.edit", "suppliers.list.view",
         "suppliers.list.edit", "suppliers.payments.edit", "money.expenses.view",
         "money.expenses.edit", "money.closing.view", "money.closing.edit", "money.daybook.view",

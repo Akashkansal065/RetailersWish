@@ -52,6 +52,7 @@ class Purchase(BaseModel):
     total: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]  # as printed on the supplier's bill
     payments: Annotated[list[Payment], Field(max_length=6)] = []
     note: Note = ""
+    order_id: UUID | None = None  # the purchase order that these goods came on
 
 
 @router.get("/api/purchases")
@@ -117,13 +118,18 @@ def add_purchase(body: Purchase, caller: Edit):
         )
 
     store, now = one_store(caller), datetime.now(UTC)
+    if body.order_id and not caller.db.execute(
+        "SELECT 1 FROM purchase_orders WHERE id = %s AND supplier_id = %s AND store_id = %s",
+        (body.order_id, body.supplier_id, store),
+    ).fetchone():
+        raise HTTPException(404, "This supplier and store have no such purchase order")
     saved = documents.save(caller, {
         "id": body.id, "store_id": store, "kind": "purchase",
         "number": documents.next_number(caller, "P", now), "at": now,
         "party_id": supplier["id"], "party_name": supplier["name"],
         "party_gstin": supplier["gstin"], "gst_scheme": business["gst_scheme"],
         "supplier_ref": body.supplier_ref.strip(), "supplier_date": body.supplier_date,
-        "round_off": difference, "note": body.note, "request_hash": request_hash,
+        "round_off": difference, "note": body.note, "order_id": body.order_id, "request_hash": request_hash,
     }, lines)
     update_items(caller, body, lines, items)
     paid = sum(payment.amount for payment in body.payments)

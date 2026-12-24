@@ -14,6 +14,7 @@ from app import (
     items,
     money,
     notes,
+    orders,
     parties,
     purchases,
     reports,
@@ -42,7 +43,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RetailersWish", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 ROUTERS = [m.router for m in (
-    staff, items, parties, sales, notes, vouchers, purchases, transfers, money,
+    staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
     reports,
 )]
 for router in ROUTERS:

@@ -49,12 +49,12 @@ export function PurchasesPage() {
   );
 }
 
-interface DraftLine { item: Item; qty: number | null; price: number | null; discount: number | null; gst_bp: number | null; new_price: number | null; new_mrp: number | null }
-interface Draft {
-  id: string; supplier: Pick<Party, 'id' | 'name' | 'gstin'> | null; ref: string; date: string; interstate: boolean; lines: DraftLine[];
+export interface DraftLine { item: Item; qty: number | null; price: number | null; discount: number | null; gst_bp: number | null; new_price: number | null; new_mrp: number | null }
+export interface Draft {
+  id: string; order?: { id: string; number: string }; supplier: Pick<Party, 'id' | 'name' | 'gstin'> | null; ref: string; date: string; interstate: boolean; lines: DraftLine[];
   total: number | null; paid: number | null; method: string; note: string;
 }
-const blank = (): Draft => ({
+export const blank = (): Draft => ({
   id: crypto.randomUUID(), supplier: null, ref: '', date: isoDay(), interstate: false, lines: [], total: null, paid: null, method: 'bank', note: '',
 });
 
@@ -115,16 +115,18 @@ export function NewPurchasePage() {
         await post('purchases', {
           id: draft.id, supplier_id: draft.supplier.id, supplier_ref: draft.ref, supplier_date: draft.date, interstate: draft.interstate,
           lines: draft.lines.map(({ item, discount, ...line }) => ({ ...line, item_id: item.id, discount: discount ?? 0 })),
-          total, payments: draft.paid ? [{ method: draft.method, amount: draft.paid }] : [], note: draft.note,
+          order_id: draft.order?.id ?? null, total, payments: draft.paid ? [{ method: draft.method, amount: draft.paid }] : [], note: draft.note,
         });
         await write(key, blank());
         setDraft(undefined);
         location.hash = '#/purchases';
       }}>
+        {draft.order && <p>Goods for order <b>{draft.order.number}</b>. Change the quantities to what really arrived.{' '}
+          <button type="button" className="plain link" onClick={() => set({ order: undefined })}>Not for this order</button></p>}
         <div className="card grid">
           {draft.supplier ? (
             <div className="customer"><div><b>{draft.supplier.name}</b><small>{draft.supplier.gstin}</small></div>
-              <button type="button" className="plain" onClick={() => chooseSupplier(null)}>Change</button></div>
+              <button type="button" className="plain" onClick={() => { chooseSupplier(null); set({ order: undefined }); }}>Change</button></div>
           ) : (
             <div><Finder list={suppliers.data.filter((one) => one.active)} onPick={chooseSupplier} label="Supplier" placeholder="Supplier name or phone" autoFocus />
               {can('suppliers.list.edit') && <button type="button" className="plain link" onClick={() => setDialog('supplier')}>New supplier</button>}</div>

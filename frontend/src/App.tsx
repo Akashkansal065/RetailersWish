@@ -7,6 +7,7 @@ import { ItemsPage } from './pages/Items';
 import { LabelsPage } from './pages/Labels';
 import { ClosingPage, DaybookPage, ExpensesPage } from './pages/Money';
 import { PartiesPage } from './pages/Parties';
+import { OrdersPage } from './pages/Orders';
 import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
@@ -29,6 +30,7 @@ const TABS: Tab[] = [
   { path: 'stock', label: 'Stock on hand', group: 'Goods', page: StockPage, needs: ['stock.levels.view'] },
   { path: 'moves', label: 'Stock movements', group: 'Goods', page: MovesPage, needs: ['stock.adjustments.view'] },
   { path: 'transfers', label: 'Transfers', group: 'Goods', page: TransfersPage, needs: ['stock.transfers.view'], severalStores: true },
+  { path: 'orders', label: 'Purchase orders', group: 'Goods', page: OrdersPage, needs: ['purchases.orders.view'] },
   { path: 'purchases', label: 'Purchases', group: 'Goods', page: PurchasesPage, needs: ['purchases.bills.view'] },
   { path: 'new-purchase', label: 'Add supplier bill', group: 'Goods', page: NewPurchasePage, needs: ['purchases.bills.edit'], hidden: true },
   { path: 'customers', label: 'Customers', group: 'People', page: () => <PartiesPage key="customer" kind="customer" />, needs: ['customers.list.view'] },

@@ -125,3 +125,4 @@ dialog > header { display: flex; justify-content: space-between; align-items: ce
 nav select.store { color: #1d2b2c; background: #fff; }
 .pay-line.off { grid-template-columns: 1fr auto auto; align-items: center; } .pay-line.off b { text-align: right; }
 td .plain.link + .plain.link { margin-left: .8rem; }
+.filters input.short { width: 4.5rem; }

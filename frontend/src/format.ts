@@ -73,3 +73,10 @@ export function csvCell(value: Cell): string {
   if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
+
+/** Opens WhatsApp with this text ready to send. The person still presses send there. */
+export function whatsapp(phone: string, text: string) {
+  const digits = phone.replace(/\D/g, '').replace(/^0+/, '');
+  const to = digits.length === 10 ? `91${digits}` : digits;
+  window.open(`https://wa.me/${to}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+}

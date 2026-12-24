@@ -1,68 +1,10 @@
 // A full day at a shop, through the real screens and server.
 //   npm run build && npm run test:day
-// Pictures of the screens and prints are saved in tests/out.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import zxing from '@zxing/library';
-import { PNG } from 'pngjs';
-import { PASSWORD, startServer } from './server.mjs';
+import { run } from './helpers.mjs';
+import { PASSWORD } from './server.mjs';
 
-const { chromium } = createRequire(import.meta.url)('playwright');
-const out = new URL('./out/', import.meta.url).pathname;
-rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-
-const server = await startServer(8123);
-const browser = await chromium.launch();
-const errors = [];
-let step = 'start';
-const done = (text) => { step = text; console.log(`ok  ${text}`); };
-
-async function device(username) {
-  const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'en-IN', timezoneId: 'Asia/Kolkata' });
-  const page = await context.newPage();
-  page.setDefaultTimeout(8000);
-  page.on('pageerror', (error) => errors.push(`${step}: ${error}`));
-  page.on('console', (message) => { if (message.type() === 'error' && !/Failed to load resource/.test(message.text())) errors.push(`${step}: ${message.text()}`); });
-  await page.addInitScript(() => { window.prints = 0; window.print = () => { window.prints += 1; }; });
-  await page.goto(server.url);
-  await page.getByLabel('Shop code').fill('asha-stores');
-  await page.getByLabel('Username').fill(username);
-  await page.getByLabel('Password').fill(PASSWORD);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.getByRole('button', { name: 'Sign out' }).waitFor();
-  return page;
-}
-const go = async (page, tab) => {
-  await page.getByRole('navigation').getByRole('link', { name: tab, exact: true }).click();
-  await page.waitForFunction((label) => document.title.startsWith(label), tab);
-  await page.getByText('Loading…').waitFor({ state: 'detached' });
-};
-/** What a barcode scanner does: very fast keys, then Enter, into whatever has the cursor. */
-const scan = async (page, code) => { await page.waitForTimeout(100); await page.keyboard.type(code); await page.keyboard.press('Enter'); };
-const save = (page, name = 'Save') => page.getByRole('button', { name, exact: true }).last().click();
-const total = (page) => page.getByTestId('total').textContent();
-const picture = (page, name) => page.screenshot({ path: `${out}${name}.png` });
-const table = (page) => page.getByRole('main').getByRole('table').first();
-
-/** The printed pages as pictures, at the dots per inch of a real printer. */
-async function paper(page, name, dpi = 203) {
-  writeFileSync(`${out}${name}.pdf`, await page.pdf({ preferCSSPageSize: true }));
-  execFileSync('pdftoppm', ['-r', String(dpi), '-png', `${out}${name}.pdf`, `${out}${name}`]);
-  const files = execFileSync('sh', ['-c', `ls "${out}" | grep '^${name}-.*png$'`], { encoding: 'utf8' }).trim().split('\n');
-  return files.map((file) => PNG.sync.read(readFileSync(out + file)));
-}
-function readBarcode(png, left, top, width, height) {
-  const grey = new Uint8ClampedArray(width * height);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) grey[y * width + x] = png.data[((top + y) * png.width + left + x) * 4 + 1] ?? 255;
-  const reader = new zxing.MultiFormatReader();
-  reader.setHints(new Map([[zxing.DecodeHintType.TRY_HARDER, true]]));
-  return reader.decode(new zxing.BinaryBitmap(new zxing.HybridBinarizer(new zxing.RGBLuminanceSource(grey, width, height)))).getText();
-}
-
-try {
+await run('day', 8123, async ({ server, device, go, scan, save, total, picture, table, paper, readBarcode, done }) => {
   // ---- The owner sets up the shop ----
   const owner = await device('asha');
   await go(owner, 'Business details');
@@ -459,16 +401,4 @@ try {
   await scan(till, '8901234567890');
   await picture(till, 'phone');
   assert.ok(await till.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'the phone screen does not scroll sideways');
-
-  assert.deepEqual(errors, []);
-  console.log('\nThe whole day worked.');
-} catch (error) {
-  console.error(`\nFailed after: ${step}`);
-  let number = 0;
-  for (const context of browser.contexts()) for (const page of context.pages()) await picture(page, `failed-${number++}`).catch(() => {});
-  console.error(error, errors);
-  process.exitCode = 1;
-} finally {
-  await browser.close();
-  await server.stop();
-}
+});

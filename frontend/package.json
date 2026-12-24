@@ -6,7 +6,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "vitest run",
-    "test:day": "node tests/shop_day.mjs"
+    "test:day": "node tests/shop_day.mjs",
+    "test:more": "node tests/more.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
