@@ -95,7 +95,7 @@ docker compose ps backup      # "unhealthy" means there is no recent backup
 server copy each one to storage elsewhere. Any storage that works like Amazon S3 will do.
 
 1. Make a bucket with another company or in another place than the server, in India if you
-   can. Keep it private, turn on encryption, and add a rule that deletes files after 90 days.
+   can. Keep it private, turn on encryption, and add a rule that deletes files after 30 days.
 2. Make a key that may only add files to this bucket (`s3:PutObject`). Someone who breaks
    into the server then cannot read or delete the copies. If the storage can keep old
    versions, turn that on too, so that a copy cannot be overwritten either.
