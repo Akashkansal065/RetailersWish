@@ -1,9 +1,10 @@
 """Input rules shared by the web server and the admin command line."""
 
+import re
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BeforeValidator, Field, StringConstraints
+from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints
 
 
 def _tidy(change):
@@ -41,3 +42,26 @@ Email = Annotated[str, _tidy(str.lower), StringConstraints(
 
 # How many of each add-on
 Addons = Annotated[dict[UUID, Annotated[int, Field(ge=1, le=1000)]], Field(max_length=50)]
+
+# ---- Addresses that someone signs in with. These have to be exact. ----
+
+def exact_email(text: str) -> str:
+    if not re.fullmatch(r"[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+", text):
+        raise ValueError("this is not a complete email address")
+    return text
+
+
+LoginEmail = Annotated[
+    str, _tidy(str.lower), StringConstraints(max_length=200), AfterValidator(exact_email)]
+
+
+def indian_mobile(text: str) -> str:
+    """"98110 22222", "098110-22222" and "+91 98110 22222" are all +919811022222."""
+    digits = re.sub(r"[\s()-]", "", text)
+    match = re.fullmatch(r"(?:\+?91|0)?([6-9][0-9]{9})", digits)
+    if not match:
+        raise ValueError("this is not an Indian mobile number with 10 digits")
+    return f"+91{match[1]}"
+
+
+LoginPhone = Annotated[str, StringConstraints(max_length=30), AfterValidator(indian_mobile)]

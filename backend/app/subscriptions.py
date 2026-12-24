@@ -11,13 +11,14 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, StringConstraints, model_validator
 
-from app import billing, razorpay
+from app import billing, messages, razorpay
 from app.admin import create_business
 from app.core import Caller, lock, needs, today
-from app.db import transaction
+from app.db import act_as, transaction
 from app.faults import visitor
-from app.fields import Addons, Email, Name, Password, ShopCode, Username
+from app.fields import Addons, Email, Name, Password, ShopCode, Username, indian_mobile
 from app.permissions import CATALOGUE
+from app.sign_in import Held, held_proof, keep_address, use_up
 
 router = APIRouter()
 
@@ -43,14 +44,27 @@ class SignUp(BaseModel):
 def sign_up_terms(request: Request):
     """What the sign-in page needs to know before anyone has signed in."""
     with transaction(request.app.state.pool) as db:
-        return db.execute(
+        terms = db.execute(
             "SELECT s.sign_up, s.trial_days, s.support_phone, s.support_email, p.name AS plan "
             "FROM service_settings s JOIN plans p ON p.id = s.trial_plan_id"
         ).fetchone()
+        return {**terms, "ways": messages.ways(db)}
+
+
+def belongs(proof: dict, body: SignUp) -> bool:
+    """Whether the proof is about an address on the form."""
+    if proof["for_user"]:
+        return False
+    if proof["kind"] == "phone":
+        try:
+            return indian_mobile(body.phone) == proof["address"]
+        except ValueError:
+            return False
+    return body.email == proof["address"]
 
 
 @router.post("/api/sign-up", status_code=201)
-def sign_up(body: SignUp, request: Request):
+def sign_up(body: SignUp, request: Request, proof: Held = None):
     ip, _ = visitor(request)
     with transaction(request.app.state.pool) as db:
         settings = billing.service(db)
@@ -64,6 +78,11 @@ def sign_up(body: SignUp, request: Request):
         ).fetchone()
         if lately["here"] >= PER_ADDRESS or lately["everyone"] >= PER_HOUR:
             raise HTTPException(429, "Too many new shops just now. Try again in an hour.")
+        shown, ready = held_proof(db, proof), messages.ways(db)
+        if shown and not belongs(shown, body):
+            shown = None
+        if not shown and (ready["phone"] or ready["email"]):
+            raise HTTPException(428, "Confirm your phone number or email address with a code first")
         try:
             business = create_business(
                 db, body.code, body.shop, body.name, body.username, body.password)
@@ -71,6 +90,14 @@ def sign_up(body: SignUp, request: Request):
             raise HTTPException(409, "This shop code is taken. Choose another one.") from None
         db.execute("SELECT start_trial(%s, %s, %s)", (business, body.phone, body.email))
         db.execute("INSERT INTO sign_ups (ip) VALUES (%s)", (ip,))
+        if shown:
+            owner = db.execute(
+                "SELECT user_id FROM find_login(%s, %s)", (body.code, body.username)).fetchone()["user_id"]
+            act_as(db, business, owner)
+            keep_address(db, owner, shown)
+            if shown["kind"] == "google" and shown["trusted"]:
+                keep_address(db, owner, {**shown, "kind": "email"})
+            use_up(db, shown)
     return {"waiting": settings["sign_up"] == "approval"}
 
 

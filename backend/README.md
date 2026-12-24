@@ -42,6 +42,21 @@ To add a tab, list it in `app/permissions.py` and guard its routes with
 has no permission. `GET /api/me` returns the person's permissions, so the screens
 can hide what they cannot open, but the server is what refuses.
 
+## Signing in
+
+`app/sign_in.py` holds every way in, and `app/messages.py` sends the codes and talks to
+Google. Each way appears on the screens once its keys are saved in the panel.
+
+- A code or Google gives the browser a "proof", a cookie that lasts 15 minutes. With it a
+  person signs in to one of their shops, opens a shop, or adds the address to their login.
+- One address can be in several shops, once in each. The server then asks which shop.
+- Asking for a code never tells whether anyone uses the address. Codes are limited by
+  address and by visitor, allow 5 tries and last 10 minutes. Only a keyed hash is stored.
+- Google opens a login by its address only for Gmail and Google Workspace, which Google
+  runs itself. Other Google accounts have to be connected under "My account" first.
+- Changing a password or an address needs the current password, or a session that began
+  with a code or Google in the last 15 minutes. That is also how a forgotten one is replaced.
+
 ## Rules for new tables
 
 - Add a `business_id`, a row level security policy, and `business_id` in every
@@ -60,7 +75,8 @@ trigger.
 - The accounts are not stored twice. The `postings` view works them out from bills,
   purchases, money entries and journals, and every voucher in it adds up to nothing.
 - `/api/shop/...` works without signing in, and answers only for a shop that opened its
-  page. The only other such routes are the sign-in, the sign-up and Razorpay's calls.
+  page. The only other such routes are the sign-in (with codes and Google), the sign-up and
+  Razorpay's calls.
 
 ## Subscriptions and the panel
 

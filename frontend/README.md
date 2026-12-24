@@ -9,6 +9,7 @@ npm run test:day   # a full shop day in a real browser, against a real server
 npm run test:more  # the other features, the same way
 npm run test:payroll      # attendance, advances and salaries, the same way
 npm run test:panel        # sign-up, paying, the admin areas and the service's panel
+npm run test:sign-in      # codes by SMS, Google, a forgotten password, one phone in two shops
 npm run test:medical      # a medical store
 npm run test:distributor  # a distributor, with a phone on the beat
 ```

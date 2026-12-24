@@ -6,6 +6,8 @@ new one in front of the old one with a comma between, run "python -m app.admin
 change-secrets-key", and then take the old one out.
 """
 
+import hashlib
+import hmac
 import os
 
 from cryptography.exceptions import InvalidTag
@@ -49,6 +51,13 @@ def decrypt(name: str, sealed: bytes) -> str:
     raise NoSecretsKey("SECRETS_KEY on the server is not the one that encrypted this key")
 
 
+def mac(text: str) -> bytes:
+    """Proves a short code without storing it. A plain hash of six digits is guessed at once."""
+    first = os.environ.get("SECRETS_KEY", "").split(",")[0].strip()
+    _ciphers()
+    return hmac.new(bytes.fromhex(first), b"code:" + text.encode(), hashlib.sha256).digest()
+
+
 # Every key that the service can keep. A new provider only needs its lines here.
 KEYS = {
     "razorpay": {
@@ -58,6 +67,35 @@ KEYS = {
             "razorpay.key_id": "Key ID",
             "razorpay.key_secret": "Key secret",
             "razorpay.webhook_secret": "Webhook secret",
+        },
+    },
+    "email": {
+        "label": "Email",
+        "about": "Sends codes for signing in. Any provider with SMTP works, such as Zoho Mail, Google "
+                 "Workspace or Amazon SES.",
+        "keys": {
+            "smtp.host": "Server",
+            "smtp.port": "Port",
+            "smtp.username": "Username",
+            "smtp.password": "Password",
+            "smtp.from": "Sender's address",
+        },
+    },
+    "sms": {
+        "label": "SMS (MSG91)",
+        "about": "Sends codes to Indian mobile numbers. India's DLT rules need your business, your sender "
+                 "name and the text of the message to be registered first.",
+        "keys": {
+            "msg91.auth_key": "Auth key",
+            "msg91.template_id": "OTP template ID",
+        },
+    },
+    "google": {
+        "label": "Google sign-in",
+        "about": "Shows a \"Continue with Google\" button to the shops.",
+        "keys": {
+            "google.client_id": "Client ID",
+            "google.client_secret": "Client secret",
         },
     },
     "gsp": {
@@ -73,6 +111,12 @@ KEYS = {
     },
 }
 NAMES = frozenset(name for group in KEYS.values() for name in group["keys"])
+
+# Not secret, so the panel may show them in full.
+PUBLIC = frozenset({
+    "razorpay.key_id", "smtp.host", "smtp.port", "smtp.username", "smtp.from", "msg91.template_id",
+    "google.client_id",
+})
 
 
 def load(db: Connection, *names: str) -> list[str] | None:

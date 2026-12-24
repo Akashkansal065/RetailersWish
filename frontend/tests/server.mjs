@@ -20,6 +20,7 @@ export async function startServer(port) {
   const env = {
     ...process.env, DATABASE_URL: `postgresql://${name}:test@127.0.0.1/${name}`, INSECURE_COOKIES: '1', SECRETS_KEY: '11'.repeat(32),
     PANEL_DATABASE_URL: `postgresql://${name}_panel:test@127.0.0.1/${name}`, RAZORPAY_API: `http://127.0.0.1:${port + 2}`,
+    MSG91_API: `http://127.0.0.1:${port + 3}`, GOOGLE_AUTH_URL: `http://localhost:${port + 3}/google`, GOOGLE_TOKEN_URL: `http://127.0.0.1:${port + 3}/token`,
   };
   const children = [];
   async function serve(app, at) {

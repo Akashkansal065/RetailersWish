@@ -14,6 +14,8 @@ from app.fields import (
     City,
     Gstin,
     Licence,
+    LoginEmail,
+    LoginPhone,
     Name,
     Note,
     Password,
@@ -22,6 +24,7 @@ from app.fields import (
     StateCode,
     Username,
 )
+from app.messages import ways
 from app.permissions import (
     ALL,
     CATALOGUE,
@@ -284,11 +287,15 @@ class NewUser(BaseModel):
     name: Name
     role_id: UUID
     store_id: UUID | None = None  # Without one, the person works in every store.
-    password: Password
+    email: LoginEmail | None = None  # An address lets the person in with a code or Google,
+    phone: LoginPhone | None = None  # and then they can do without a password.
+    password: Password | None = None
 
 
 class UserEdit(BaseModel):
     name: Name = None
+    email: LoginEmail | None = None
+    phone: LoginPhone | None = None
     role_id: UUID = None
     store_id: UUID | None = None
     active: bool = None
@@ -337,6 +344,7 @@ def check_owners(caller: Caller) -> None:
 def users(caller: Annotated[Caller, needs("staff.people.view")]):
     return caller.db.execute(
         "SELECT u.id, u.username, u.name, u.role_id, r.name AS role, u.active, u.store_id, "
+        "       u.email, u.phone, u.google_email, u.password_hash IS NOT NULL AS has_password, "
         "       s.name AS store, u.blocked_reason, "
         "       (SELECT max(x.last_seen) FROM sessions x WHERE x.user_id = u.id) AS last_seen "
         "FROM users u JOIN roles r ON r.id = u.role_id LEFT JOIN stores s ON s.id = u.store_id "
@@ -351,17 +359,43 @@ def add_user(body: NewUser, caller: EditPeople):
     refuse_over_limit(caller, "users")
     refuse_more_access(caller, find_role(caller, body.role_id))
     refuse_other_store(caller, body.store_id)
+    if not body.password:
+        ready = ways(caller.db)
+        if not (body.email and (ready["email"] or ready["google"])) and not (body.phone and ready["phone"]):
+            raise HTTPException(422, "Give this person a password")
     try:
         added = caller.db.execute(
-            "INSERT INTO users (business_id, username, name, role_id, store_id, password_hash) "
-            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-            (caller.business_id, body.username, body.name, body.role_id, body.store_id,
-             hash_password(body.password)),
+            "INSERT INTO users (business_id, username, name, role_id, store_id, email, phone, password_hash) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (caller.business_id, body.username, body.name, body.role_id, body.store_id, body.email, body.phone,
+             body.password and hash_password(body.password)),
         ).fetchone()
-    except UniqueViolation:
-        raise HTTPException(409, "This username is already taken") from None
+    except UniqueViolation as taken:
+        raise HTTPException(409, taken_text(taken)) from None
     check_owners(caller)
     return added
+
+
+def taken_text(error: UniqueViolation) -> str:
+    rule = error.diag.constraint_name or ""
+    for kind, label in (("email", "email address"), ("phone", "phone number")):
+        if kind in rule:
+            return f"Someone else in this shop uses this {label}"
+    return "This username is already taken"
+
+
+def set_addresses(caller: Caller, user_id: UUID, body: UserEdit) -> None:
+    """A new address is not proven yet, and the old one must no longer open the login."""
+    held = caller.db.execute("SELECT email, phone FROM users WHERE id = %s", (user_id,)).fetchone()
+    changed = [kind for kind in ("email", "phone")
+               if kind in body.model_fields_set and getattr(body, kind) != held[kind]]
+    if changed and user_id == caller.user_id:
+        raise HTTPException(409, "Change your own email address and phone under My account")
+    for kind in changed:
+        caller.db.execute(
+            f"UPDATE users SET {kind} = %s, {kind}_verified_at = NULL WHERE id = %s", (getattr(body, kind), user_id))
+    if "email" in changed:
+        caller.db.execute("UPDATE users SET google_sub = NULL, google_email = NULL WHERE id = %s", (user_id,))
 
 
 @router.patch("/api/users/{user_id}", status_code=204)
@@ -374,7 +408,11 @@ def edit_user(user_id: UUID, body: UserEdit, caller: EditPeople):
         refuse_more_access(caller, find_role(caller, body.role_id))
     if "store_id" in body.model_fields_set:
         refuse_other_store(caller, body.store_id)
-    update(caller, "users", user_id, body)
+    try:
+        set_addresses(caller, user_id, body)
+    except UniqueViolation as taken:
+        raise HTTPException(409, taken_text(taken)) from None
+    update(caller, "users", user_id, body, but=("email", "phone"))
     check_owners(caller)
     if body.active is False:
         end_sessions(caller, user_id)
@@ -394,7 +432,8 @@ def take_out(db: Connection, user_id: UUID) -> None:
     """Bills and history keep the person's name, so the row stays. The username is free again."""
     db.execute(
         "UPDATE users SET active = false, removed_at = now(), "
-        "  username = 'removed-' || left(replace(id::text, '-', ''), 30) WHERE id = %s", (user_id,),
+        "  username = 'removed-' || left(replace(id::text, '-', ''), 30), email = NULL, phone = NULL, "
+        "  email_verified_at = NULL, phone_verified_at = NULL, google_sub = NULL, google_email = NULL WHERE id = %s", (user_id,),
     )
     db.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
 
@@ -422,7 +461,7 @@ def set_password(caller: Caller, user_id: UUID, password: str) -> None:
 def sign_ins(caller: Annotated[Caller, needs("staff.signins.view")]):
     """The latest, with wrong passwords. They are kept for 180 days."""
     return caller.db.execute(
-        "SELECT i.id, i.at, i.ok, i.ip, i.device, u.name FROM sign_ins i "
+        "SELECT i.id, i.at, i.ok, i.how, i.ip, i.device, u.name FROM sign_ins i "
         "JOIN users u ON u.id = i.user_id ORDER BY i.id DESC LIMIT 1000"
     ).fetchall()
 

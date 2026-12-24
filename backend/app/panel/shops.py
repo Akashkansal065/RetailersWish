@@ -340,7 +340,7 @@ def sign_ins(
     failed: bool = False,
 ):
     return member.db.execute(
-        "SELECT i.id, i.at, i.ok, i.ip, i.device, u.name, b.name AS shop FROM sign_ins i "
+        "SELECT i.id, i.at, i.ok, i.how, i.ip, i.device, u.name, b.name AS shop FROM sign_ins i "
         "JOIN users u ON u.id = i.user_id JOIN businesses b ON b.id = i.business_id "
         "WHERE (%(shop)s::uuid IS NULL OR i.business_id = %(shop)s) AND (%(before)s::bigint IS NULL OR i.id < %(before)s) "
         "  AND NOT (%(failed)s AND i.ok) ORDER BY i.id DESC LIMIT 200",

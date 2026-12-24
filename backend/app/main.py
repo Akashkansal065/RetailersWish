@@ -5,10 +5,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Cookie, FastAPI, HTTPException, Request, Response
+from fastapi import Cookie, FastAPI, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
 from app import (
     accounts,
@@ -38,6 +37,7 @@ from app import (
     sales,
     salespeople,
     serials,
+    sign_in,
     staff,
     stock,
     subscriptions,
@@ -47,15 +47,10 @@ from app import (
     vouchers,
 )
 from app.core import SignedIn
-from app.db import act_as, open_pool, transaction
-from app.faults import catcher, visitor
-from app.fields import Password, ShopCode, Username
-from app.security import new_token, password_matches, token_hash
-from app.staff import end_sessions, set_password
+from app.db import open_pool, transaction
+from app.faults import catcher
+from app.security import token_hash
 from app.subscriptions import standing
-
-SESSION_DAYS = 30
-MAX_FAILURES = 10  # wrong passwords for one login within 15 minutes
 
 
 @asynccontextmanager
@@ -68,7 +63,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RetailersWish", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 ROUTERS = [m.router for m in (
-    staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
+    sign_in, staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
     reports, offers, loyalty, stock, serials, counts,
     sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1,
     online, einvoice, employees, payroll, subscriptions, help,
@@ -94,74 +89,7 @@ async def protect(request: Request, call_next):
     return response
 
 
-# ---- Signing in and out ----
-
-
-class Login(BaseModel):
-    shop_code: ShopCode
-    username: Username
-    password: str
-
-
-@app.post("/api/login", status_code=204)
-def login(body: Login, request: Request, response: Response):
-    who = (body.shop_code, body.username)
-    pool = request.app.state.pool
-    with transaction(pool) as db:
-        db.execute("DELETE FROM login_failures WHERE at < now() - interval '15 minutes'")
-        failures = db.execute(
-            "SELECT count(*) AS n FROM login_failures WHERE code = %s AND username = %s", who
-        ).fetchone()["n"]
-        found = db.execute("SELECT * FROM find_login(%s, %s)", who).fetchone()
-    if failures >= MAX_FAILURES:
-        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
-
-    matches = password_matches(found and found["password_hash"], body.password)
-    ip, device = visitor(request)
-    with transaction(pool) as db:
-        if not matches:
-            db.execute("INSERT INTO login_failures (code, username) VALUES (%s, %s)", who)
-        if found:
-            act_as(db, found["business_id"], found["user_id"])
-            db.execute("DELETE FROM sign_ins WHERE at < now() - interval '180 days'")
-            db.execute(
-                "INSERT INTO sign_ins (business_id, user_id, ok, ip, device) VALUES (%s, %s, %s, %s, %s)",
-                (found["business_id"], found["user_id"], matches and found["state"] == "active", ip, device),
-            )
-    if not matches:
-        raise HTTPException(401, "The shop code, username or password is wrong")
-    if found["state"] != "active":
-        with transaction(pool) as db:
-            raise HTTPException(403, why_closed(db, found["state"], found["reason"]))
-
-    token = new_token()
-    with transaction(pool) as db:
-        act_as(db, found["business_id"], found["user_id"])
-        db.execute("DELETE FROM login_failures WHERE code = %s AND username = %s", who)
-        db.execute("DELETE FROM sessions WHERE expires_at < now()")
-        db.execute(
-            "INSERT INTO sessions (token_hash, business_id, user_id, ip, device, expires_at) "
-            "VALUES (%s, %s, %s, %s, %s, now() + make_interval(days => %s))",
-            (token_hash(token), found["business_id"], found["user_id"], ip, device, SESSION_DAYS),
-        )
-    response.set_cookie(
-        "session", token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict",
-        secure=os.environ.get("INSECURE_COOKIES") != "1",
-    )
-
-
-def why_closed(db, state: str, reason: str) -> str:
-    """Only for people who gave the right password."""
-    text = {
-        "waiting": "Your shop is waiting for approval.",
-        "blocked": "Your shop is blocked.",
-        "closed": "Your shop's account is closed.",
-        "person": "Your login is blocked.",
-    }[state]
-    support = db.execute("SELECT support_phone, support_email FROM service_settings").fetchone()
-    contact = " or ".join(filter(None, support.values()))
-    return " ".join(filter(None, [
-        text, reason and f"Reason: {reason.rstrip('.')}.", contact and f"Contact support: {contact}"]))
+# ---- Signing out. Signing in is in app/sign_in.py. ----
 
 
 @app.post("/api/logout", status_code=204)
@@ -194,22 +122,6 @@ def me(caller: SignedIn):
         "may_give": sorted(caller.role_permissions),
         "subscription": standing(caller), "notices": notices,
     }
-
-
-class OwnPassword(BaseModel):
-    current: str
-    new: Password
-
-
-@app.post("/api/me/password", status_code=204)
-def change_own_password(body: OwnPassword, caller: SignedIn, session: Annotated[str, Cookie()]):
-    stored = caller.db.execute(
-        "SELECT password_hash FROM users WHERE id = %s", (caller.user_id,)
-    ).fetchone()["password_hash"]
-    if not password_matches(stored, body.current):
-        raise HTTPException(400, "Your current password is wrong")
-    set_password(caller, caller.user_id, body.new)
-    end_sessions(caller, caller.user_id, keep=session)
 
 
 @app.get("/api/health")

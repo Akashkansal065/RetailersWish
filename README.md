@@ -12,6 +12,9 @@ Medical stores get prescriptions, loose tablets, the Schedule H1 register and re
 reminders. Distributors get beats, field orders on a phone, free goods, price lists,
 collections and loading sheets.
 
+People sign in with a shop code and username, or with their email address or phone, by
+password, by a code sent by email or SMS, or with Google.
+
 Shops sign up by themselves, start with a free trial and pay for a plan through
 Razorpay. They can buy add-ons, such as e-invoices, more people or another store. Each owner has an admin area for staff, roles, sign-ins and the subscription.
 Whoever runs the service has a separate panel for all shops, plans, payments, support

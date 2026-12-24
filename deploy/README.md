@@ -29,7 +29,7 @@ docker compose up -d --build
 ```
 
 Use your own domains. Keep a copy of `.env` somewhere safe, and never put it on GitHub.
-The backups do not contain `SECRETS_KEY`. Without it, the saved Razorpay and GST keys
+The backups do not contain `SECRETS_KEY`. Without it, the saved keys (Razorpay, email, SMS, Google, GST)
 cannot be read again and have to be typed in once more.
 
 Then create your own login for the panel. It asks for a password.
@@ -51,7 +51,16 @@ Open `https://panel.example.com` and sign in.
    goes on your invoices. Ask your accountant about the GST rate and the invoice.
 4. **Keys:** the Razorpay key ID and secret, then press "Check the keys". Start with test
    keys. On Razorpay's site add a webhook with the address and event that this page shows.
-5. **Our team:** a login and a role for everyone who helps you. "Viewer" can only look.
+5. **Keys for signing in**, all optional. Without them people use a shop code, username and
+   password. With email or SMS set up, a new shop also has to confirm its address with a code.
+   - *Email:* the SMTP server, port, username, password and sender's address from your mail
+     provider. Then send yourself a test email.
+   - *SMS:* an account at [MSG91](https://msg91.com) with an OTP template. India's rules need
+     your business, a sender name and the text registered on a DLT platform first, which can
+     take several days.
+   - *Google:* in Google Cloud, under Google Auth Platform, make a client of the type "Web
+     application" with the redirect address that this page shows, and publish the app.
+6. **Our team:** a login and a role for everyone who helps you. "Viewer" can only look.
 
 Shops then sign up at `https://shop.example.com`. You can also add one in the panel, or
 without a trial and without an end:
@@ -130,7 +139,8 @@ without an end date until you give them one in the panel.
 
 ## If someone forgets a password
 
-An owner or manager sets a new one on the Staff tab. For the last owner, use "New
+With email or SMS set up, anyone whose address is in their login presses "Forgot your
+password?" on the sign-in page. Otherwise an owner or manager sets a new one on the Staff tab. For the last owner, use "New
 password" in the panel. For your own panel login, or when your phone with the codes is
 lost, run `panel-owner` again as above.
 

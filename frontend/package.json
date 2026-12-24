@@ -10,6 +10,7 @@
     "test:more": "node tests/more.mjs",
     "test:payroll": "node tests/payroll.mjs",
     "test:panel": "node tests/panel.mjs",
+    "test:sign-in": "node tests/sign_in.mjs",
     "test:medical": "node tests/medical.mjs",
     "test:distributor": "node tests/distributor.mjs"
   },

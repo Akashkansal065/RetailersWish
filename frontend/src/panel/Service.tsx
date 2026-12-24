@@ -5,12 +5,12 @@ import { Amount, Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick,
 
 // ---- Keys ----
 
-interface Key { name: string; label: string; hint: string | null; changed_at: string | null; changed_by: string | null }
+interface Key { name: string; label: string; hint: string | null; changed_at: string | null; changed_by: string | null; public: boolean }
 interface Group { id: string; label: string; about: string; keys: Key[] }
 
 export function KeysPage() {
   const { can } = useMe();
-  const { data, error, reload } = useLoad<{ ready: boolean; webhook: string; groups: Group[] }>('keys');
+  const { data, error, reload } = useLoad<{ ready: boolean; webhook: string; google_back: string; groups: Group[] }>('keys');
   const [open, setOpen] = useState<Key>();
   const [removing, setRemoving] = useState<Key>();
   const [result, setResult] = useState('');
@@ -35,6 +35,8 @@ export function KeysPage() {
         })}>{checking.busy ? 'Asking Razorpay…' : 'Check the keys'}</button>}
         {result && <p className="good" role="status">{result}</p>}<Problem text={checking.error} />
       </>}
+      {group.id === 'google' && <p className="quiet">In Google Cloud, under Google Auth Platform, Clients, make a client of the type “Web application” and add the redirect address <b>{data.google_back}</b>.</p>}
+      {edit && (group.id === 'email' || group.id === 'sms' || group.id === 'google') && <Try kind={group.id} ready={group.keys.every((key) => key.hint)} />}
     </div>)}
     {open && <SetKey item={open} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); setResult(''); reload(); }} />}
     {removing && <Confirm title={`Delete the ${removing.label.toLowerCase()}?`} label="Delete key" text="What uses this key stops working at once." onClose={() => setRemoving(undefined)}
@@ -42,10 +44,26 @@ export function KeysPage() {
   </Page>;
 }
 
+const TRY = {
+  email: { label: 'Send a test email to', type: 'email', button: 'Send test email', done: 'Sent. Please look whether it arrived, also in the spam folder.' },
+  sms: { label: 'Send a test SMS to', type: 'tel', button: 'Send test SMS', done: 'MSG91 took the message. Please look whether it arrived.' },
+  google: { label: '', type: '', button: 'Check the Google keys', done: 'Google knows these keys. Please try the button on the shops’ sign-in page once.' },
+};
+
+function Try({ kind, ready }: { kind: keyof typeof TRY; ready: boolean }) {
+  const [to, setTo] = useState('');
+  const [done, setDone] = useState(false);
+  const { label, type, button, done: text } = TRY[kind];
+  return <Form label={button} disabled={!ready} save={async () => { setDone(false); await post(`keys-check/${kind}`, type ? { to } : undefined); setDone(true); }}>
+    {label && <Text label={label} type={type} value={to} onChange={setTo} required disabled={!ready} autoComplete="off" />}
+    {done && <p className="good" role="status">{text}</p>}
+  </Form>;
+}
+
 function SetKey({ item, onClose, onSaved }: { item: Key; onClose: () => void; onSaved: () => void }) {
   const [value, setValue] = useState('');
   return <Dialog title={item.label} onClose={onClose}><Form label="Encrypt and save" onCancel={onClose} save={async () => { await put(`keys/${item.name}`, { value }); onSaved(); }}>
-    <Text label={item.hint ? 'New value' : 'Value'} type="password" value={value} onChange={setValue} required maxLength={2000} autoComplete="off" autoFocus /></Form></Dialog>;
+    <Text label={item.hint ? 'New value' : 'Value'} type={item.public ? 'text' : 'password'} value={value} onChange={setValue} required maxLength={2000} autoComplete="off" autoFocus /></Form></Dialog>;
 }
 
 // ---- Settings ----
