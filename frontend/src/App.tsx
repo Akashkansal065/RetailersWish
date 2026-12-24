@@ -12,6 +12,7 @@ import { LabelsPage } from './pages/Labels';
 import { ClosingPage, DaybookPage, ExpensesPage } from './pages/Money';
 import { AdvancesPage, AttendancePage, EmployeesPage, MyPayPage, SalariesPage } from './pages/Payroll';
 import { PartiesPage } from './pages/Parties';
+import { OpenedPage, PrivacyPage, RequestsPage, ShopBreachesPage } from './pages/Privacy';
 import { MedicineRegisterPage, RefillsPage } from './pages/Medical';
 import { BeatsPage, CollectionsPage, FieldPage } from './pages/Field';
 import { PriceListsPage } from './pages/PriceLists';
@@ -103,6 +104,10 @@ const TABS: Tab[] = [
   { path: 'sign-ins', label: 'Sign-ins and devices', group: 'Admin', page: SignInsPage, needs: ['staff.signins.view'] },
   { path: 'history', label: 'Change history', group: 'Admin', page: HistoryPage, needs: ['history.changes.view'] },
   { path: 'subscription', label: 'Subscription', group: 'Admin', page: ({ onStores }) => <SubscriptionPage onPaid={onStores} />, needs: ['subscription.plan.view'] },
+  { path: 'data-privacy', label: 'Privacy', group: 'Privacy', page: PrivacyPage, needs: ['privacy.notice.view'] },
+  { path: 'data-requests', label: 'People’s requests', group: 'Privacy', page: RequestsPage, needs: ['privacy.requests.view'] },
+  { path: 'breaches', label: 'Data breaches', group: 'Privacy', page: ShopBreachesPage, needs: ['privacy.breaches.view'] },
+  { path: 'opened', label: 'Who opened data', group: 'Privacy', page: OpenedPage, needs: ['privacy.access.view'] },
   { path: 'printing', label: 'Printing', group: 'Settings', page: PrintingPage },
   { path: 'account', label: 'My account', group: 'Settings', page: PasswordPage },
   { path: 'help', label: 'Help', group: 'Settings', page: HelpPage },
@@ -162,7 +167,11 @@ export function App() {
   };
   return (
     <MeContext.Provider key={me.id} value={{ me, store }}>
-      <Shell me={me} store={store} onStore={choose} onStores={() => void start()} onOut={() => { void forget('me'); setMe(null); }} />
+      <Shell me={me} store={store} onStore={choose} onStores={() => void start()} onOut={() => {
+        // Customers' names and phones do not stay on a device that nobody is signed in to. Unsent work does.
+        for (const key of ['me', `data:${me.business_id}`, `field:${me.business_id}/${me.id}`]) void forget(key);
+        setMe(null);
+      }} />
     </MeContext.Provider>
   );
 }
@@ -211,6 +220,8 @@ function Notices({ me }: { me: Me }) {
     {state === 'grace' && <div className="warning" role="status"><b>The {what} ended on {day(ends_on!)}.</b> Everything still works until {day(last_grace_day!)}. {renew}</div>}
     {state === 'active' && days_left! <= 7 && me.permissions.includes('subscription.plan.view') && (
       <div className="bar" role="status"><span>The {what} ends {days_left === 1 ? 'today' : `on ${day(ends_on!)}`}.</span> {renew}</div>)}
+    {me.privacy?.terms && <div className="bar" role="status"><span>Please read and accept the terms on personal data.</span> <a href="#/data-privacy">Open</a></div>}
+    {Boolean(me.privacy?.breaches) && <div className="warning" role="status"><b>{me.privacy!.breaches === 1 ? 'A data breach is' : `${me.privacy!.breaches} data breaches are`} open.</b> The Board and the people affected have to know without delay. <a href="#/breaches">Open</a></div>}
     {me.notices.map((one) => <div key={one.id} className="bar" role="status">{one.text}</div>)}
   </>;
 }

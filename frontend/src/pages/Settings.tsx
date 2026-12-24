@@ -5,6 +5,7 @@ import { usePrinters } from '../printing';
 import {
   Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
+import { MyDataDialog } from './Privacy';
 
 // ---- Business and store ----
 
@@ -374,6 +375,7 @@ export function PasswordPage() {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [saved, setSaved] = useState(false);
+  const [mine, setMine] = useState(false);
   return (
     <Page title="My account">
       <div className="card narrow">
@@ -389,6 +391,8 @@ export function PasswordPage() {
           {saved && <p className="good" role="status">Password changed.</p>}
         </Form>
       </div>
+      <div className="card narrow"><h2>Your personal data</h2><p>See what is kept about you.</p><button onClick={() => setMine(true)}>What we hold about you</button></div>
+      {mine && <MyDataDialog onClose={() => setMine(false)} />}
     </Page>
   );
 }

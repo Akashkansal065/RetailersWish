@@ -12,7 +12,7 @@ export const STANDINGS: Record<Standing, string> = {
 export interface Shop {
   id: string; code: string; name: string; gstin: string | null; created_at: string; state: string; reason: string; trial: boolean; ends_on: string | null;
   contact_phone: string; contact_email: string; plan: string; plan_id: string; standing: Standing;
-  users: number; stores: number; items: number; bills: number; recent_bills: number; last_bill: string | null;
+  users: number; stores: number; items: number; bills: number; recent_bills: number; last_bill: string | null; erase_on: string | null;
 }
 export const StandingTag = ({ of }: { of: Standing }) =>
   <Tag tone={of === 'paid' ? 'good' : ['waiting', 'grace', 'ended', 'blocked'].includes(of) ? 'warn' : ''}>{STANDINGS[of]}</Tag>;

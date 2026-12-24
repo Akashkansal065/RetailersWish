@@ -69,3 +69,11 @@ def tell(breach: UUID, body: Tell, member: Edit):
         {**row, "all": body.shops is None, "shops": body.shops or []}).rowcount
     member.log("Told shops about a breach", title=row["title"], shops=told)
     return {"told": told}
+
+
+@router.get("/api/privacy-contact")
+def contact(member: See):
+    """For the texts to the Board and to the people."""
+    return member.db.execute(
+        "SELECT seller_name AS name, privacy_name, coalesce(nullif(privacy_phone, ''), support_phone) AS privacy_phone, "
+        "  coalesce(nullif(privacy_email, ''), support_email) AS privacy_email FROM service_settings").fetchone()

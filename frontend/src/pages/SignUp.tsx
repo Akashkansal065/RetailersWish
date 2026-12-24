@@ -17,6 +17,7 @@ export function SignUp({ terms, onBack, onDone }: { terms: Terms; onBack: () => 
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('owner');
   const [password, setPassword] = useState('');
+  const [agreed, setAgreed] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const contact = [terms.support_phone, terms.support_email].filter(Boolean).join(' or ');
   if (waiting) return (
@@ -33,7 +34,7 @@ export function SignUp({ terms, onBack, onDone }: { terms: Terms; onBack: () => 
         <h1><img src="/icon.svg" alt="" /> Open your shop</h1>
         <p className="quiet">Free for {terms.trial_days} days. No payment details needed.</p>
         <Form label="Start free trial" onCancel={onBack} save={async () => {
-          const reply = await post<{ waiting: boolean }>('sign-up', { shop, code, name, phone, email, username, password });
+          const reply = await post<{ waiting: boolean }>('sign-up', { shop, code, name, phone, email, username, password, agreed });
           const saved = code.trim().toLowerCase();
           setCode(saved);
           await write('shop', saved);
@@ -50,6 +51,8 @@ export function SignUp({ terms, onBack, onDone }: { terms: Terms; onBack: () => 
           <Text label="Email" value={email} onChange={setEmail} type="email" maxLength={200} autoComplete="email" hint="You can leave this empty" />
           <Text label="Username" value={username} onChange={setUsername} required pattern="\s*[A-Za-z0-9._\-]{2,40}\s*" title="Letters, digits, dots, dashes" autoCapitalize="none" autoComplete="username" />
           <Text label="Password" type="password" value={password} onChange={setPassword} required minLength={8} autoComplete="new-password" hint="At least 8 characters" />
+          <label className="check"><input type="checkbox" required checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+            <span>I am 18 or older and accept the <a href="#/terms" target="_blank" rel="noopener">terms</a> and the <a href="#/privacy" target="_blank" rel="noopener">privacy notice</a></span></label>
         </Form>
       </div>
     </main>

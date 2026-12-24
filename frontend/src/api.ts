@@ -15,6 +15,7 @@ export interface Me {
   on_payroll: boolean; // Someone pays this person through the payroll, so they can see their own pay.
   may_give: string[]; // what this person may put into a role, whatever the plan is
   subscription: Standing; notices: { id: string; text: string }[]; new_password_due: boolean;
+  privacy?: { terms: boolean; breaches: number }; // The terms wait for the owner, and open data breaches.
 }
 export interface Standing {
   state: 'free' | 'active' | 'grace' | 'ended'; plan: string; trial: boolean; ends_on: string | null;
@@ -81,6 +82,7 @@ export interface Item {
   case_size: number; scheme_buy: number; scheme_free: number;
 }
 export interface Business {
+  code?: string; privacy?: boolean; // A privacy contact is set, so bills show the way to the notice.
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
   state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
   upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
@@ -93,7 +95,7 @@ export interface PriceList { id: string; name: string; base: 'price' | 'wholesal
 /** Who prescribed the medicines on a bill, and for whom. */
 export interface Prescription {
   patient: string; patient_address: string; phone: string; doctor: string; doctor_reg: string; doctor_address: string;
-  day: string | null; refill_on: string | null;
+  day: string | null; refill_on: string | null; refill_ok?: boolean; guardian?: string; guardian_proof?: string;
 }
 export interface Doctor { doctor: string; doctor_reg: string; doctor_address: string }
 export interface Payment { method: string; amount: number }

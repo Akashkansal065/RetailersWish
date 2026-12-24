@@ -7,6 +7,7 @@ import type { Item } from '../src/api';
 import { bars, isEan13 } from '../src/barcode';
 import { addQty, billLines, discountOf, settleUp } from '../src/cart';
 import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecimal, tablets } from '../src/format';
+import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type Breach, type ShopNotice } from '../src/notices';
 import { bestOffers, freeFor, priceFor } from '../src/offers';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
@@ -118,4 +119,41 @@ test('bank statements of different banks', async () => {
   const signed = 'Date,Details,Amount\n05/12/2026,Fee,-100.00\n05/12/2026,Refund,"250.00 Cr"\n05/12/2026,Loan,(75)';
   expect(readStatement(signed).lines.map((one) => one.amount)).toEqual([-10000, 25000, -7500]);
   expect(() => readStatement('hello,world')).toThrow('headings');
+});
+
+test('the notices are the versions that the server records', () => {
+  const server = readFileSync('../backend/app/privacy.py', 'utf8');
+  expect(server).toContain(`NOTICE = "${NOTICE}"`);
+  expect(server).toContain(`TERMS = "${TERMS}"`);
+});
+
+const shop: ShopNotice = {
+  name: 'Asha Stores', code: 'asha', keep_bills: 8, keep_rx: 5, keep_customers: 1, medical: false, points: false, online: false,
+  processor: 'RetailersWish', notice: NOTICE, privacy_name: 'Asha', privacy_phone: '98110 22222', privacy_email: '',
+};
+
+test('a notice says only what is true for this shop, in both languages', () => {
+  const all = { ...shop, medical: true, points: true, online: true };
+  for (const language of ['en', 'hi'] as const) {
+    const [small, big] = [shop, all].map((one) => shopNotice(one, language));
+    expect(small.sections[0].rows).toHaveLength(3);
+    expect(big.sections[0].rows).toHaveLength(7);
+  }
+  const count = (language: 'en' | 'hi') => serviceNotice({ ...shop, address: '', terms: TERMS }, language).sections.map((one) => one.rows?.length ?? 0);
+  expect(count('hi')).toEqual(count('en'));
+  expect(shopNotice(shop, 'en').sections[0].rows![0][2]).toBe('Until 1 year after you last bought something');
+  expect(shopNotice({ ...shop, keep_customers: null }, 'en').sections[0].rows![0][2]).toContain('Until you ask');
+});
+
+test('the report to the Board says what is still missing', () => {
+  const breach: Breach = {
+    title: 'Phone', found_at: '2026-12-24T10:00:00Z', happened: '', what: 'A stolen phone', extent: '40 customers', consequences: '', measures: '', advice: 'Ask us',
+    cause: 'No lock', remedy: '', board_told_at: null, board_report_at: null, people_told_at: null, people_told_how: '', closed_at: null,
+  };
+  const first = boardText(breach, 'Asha Stores', shop, (iso) => iso, false), full = boardText(breach, 'Asha Stores', shop, (iso) => iso, true);
+  expect(first).toContain('A stolen phone');
+  expect(first).not.toContain('No lock');
+  expect(full).toContain('No lock');
+  expect(full).toContain('(not known yet)');
+  expect(peopleText(breach, 'Asha Stores', shop)).toContain('Questions: Asha, 98110 22222');
 });

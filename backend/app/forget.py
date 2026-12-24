@@ -93,6 +93,11 @@ STEPS: list[tuple[str, list[str]]] = [
         f"""UPDATE privacy_requests r SET name = '{GONE}', phone = '', email = '', text = ''
             WHERE name <> '{GONE}' AND at < now() - interval '3 years'""",
     ]),
+    ("our invoices to shops", [
+        f"""UPDATE plan_payments SET invoice = jsonb_set(invoice, '{{buyer}}', '{{"name": "{GONE}", "gstin": null,
+              "state_code": "", "address": ""}}') WHERE paid_at < now() - interval '9 years'
+            AND invoice #>> '{{buyer,name}}' <> '{GONE}'""",
+    ]),
     ("log entries", [
         "DELETE FROM sign_ins WHERE at < now() - interval '1 year'",
         "DELETE FROM sign_ups WHERE at < now() - interval '1 year'",

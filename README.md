@@ -14,6 +14,9 @@ collections and loading sheets.
 
 Shops sign up by themselves, start with a free trial and pay for a plan through
 Razorpay. Each owner has an admin area for staff, roles, sign-ins and the subscription.
+Privacy pages follow India's Digital Personal Data Protection Act: notices in English and Hindi,
+consent, requests to see or erase data, breach records and a list of who opened personal data.
+
 Whoever runs the service has a separate panel for all shops, plans, payments, support
 questions, errors and encrypted keys, with roles for a support team.
 

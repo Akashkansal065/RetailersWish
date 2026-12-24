@@ -1,16 +1,16 @@
 import { useState } from 'react';
 import { post, remove } from '../api';
-import { isoDay } from '../format';
+import { day, isoDay } from '../format';
 import { Messages, QUESTION_STATES, type Message } from '../pages/Admin';
 import { Confirm, Dialog, Field, Form, Loading, Page, Problem, Table, Tag, useAction, useLoad, useMe } from '../ui';
 
-interface Question { id: string; number: number; subject: string; state: 'open' | 'answered' | 'closed'; created_at: string; changed_at: string; by: string; shop: string; shop_id: string }
+interface Question { id: string; number: number; subject: string; state: 'open' | 'answered' | 'closed'; created_at: string; changed_at: string; by: string; shop: string; shop_id: string; privacy: boolean; answer_by: string }
 
 export function QuestionTable({ path }: { path: string }) {
   const { data, error, reload } = useLoad<Question[]>(path);
   const [open, setOpen] = useState<string>();
   return <>{!data ? <Loading error={error} /> : <Table rows={data} rowKey={(row) => row.id} onRow={(row) => setOpen(row.id)} empty="No questions." columns={[
-    { title: 'Question', get: (row) => row.subject }, { title: 'No.', get: (row) => row.number }, { title: 'Shop', get: (row) => row.shop }, { title: 'By', get: (row) => row.by },
+    { title: 'Question', get: (row) => row.subject, show: (row) => <>{row.subject} {row.privacy && <Tag tone="warn">Personal data</Tag>}</> }, { title: 'No.', get: (row) => row.number }, { title: 'Shop', get: (row) => row.shop }, { title: 'By', get: (row) => row.by },
     { title: 'State', get: (row) => QUESTION_STATES[row.state], show: (row) => <Tag tone={row.state === 'open' ? 'warn' : row.state === 'answered' ? 'good' : ''}>{QUESTION_STATES[row.state]}</Tag> },
     { title: 'Last message', get: (row) => row.changed_at, kind: 'time' },
   ]} />}{open && <Reply id={open} onClose={() => { setOpen(undefined); reload(); }} />}</>;
@@ -32,6 +32,7 @@ function Reply({ id, onClose }: { id: string; onClose: () => void }) {
   return <Dialog title={data?.subject ?? 'Question'} onClose={onClose}>
     {!data ? <Loading error={error} /> : <>
       <p>{data.by} at <a href={`#/shop?${data.shop_id}`} onClick={onClose}>{data.shop}</a>{data.contact_phone && `, ${data.contact_phone}`}</p>
+      {data.privacy && <div className="warning">This is about the person’s own data. The law asks for an answer by {day(data.answer_by)}.</div>}
       <Messages messages={data.messages} team />
       {can('support.questions.edit') && <>
         <Form label="Send answer" save={async () => { await post(`questions/${id}`, { text }); onClose(); }}>
@@ -55,7 +56,7 @@ export function ProblemsPage() {
   const { data, error, reload } = useLoad<Fault[]>(`problems?solved=${solved}&reference=${encodeURIComponent(reference)}`);
   const [open, setOpen] = useState<Fault>();
   return <Page title="Errors">
-    <p className="quiet">These came in by themselves when something broke. They are kept for 90 days. A solved one comes back when it happens again.</p>
+    <p className="quiet">These came in by themselves when something broke. They are kept for a year. A solved one comes back when it happens again.</p>
     <div className="filters"><input type="search" aria-label="Reference" placeholder="Reference that the person saw, such as 3F9A1C" value={reference} onChange={(event) => setReference(event.target.value.trim())} />
       <label className="check"><input type="checkbox" checked={solved} onChange={(event) => setSolved(event.target.checked)} /> Solved ones</label></div>
     {!data ? <Loading error={error} /> : <Table rows={data} rowKey={(row) => row.kind} onRow={setOpen} empty="Nothing went wrong." columns={[

@@ -42,6 +42,10 @@ export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
 
 // ---- Bills ----
 
+/** Where the buyer can read what the shop does with their data. */
+const NoticeLine = ({ business }: { business: Business }) => (business.privacy && business.code
+  ? <p className="footer">Your personal data: {location.host}/#/privacy/{business.code}</p> : null);
+
 export interface Shop { business: Business; store: { name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string } }
 type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_name' | 'party_gstin' | 'place'
   | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
@@ -255,6 +259,7 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
       <Pharmacist doc={doc} shop={shop} />
       <Scans doc={doc} shop={shop} />
       <Codes doc={doc} narrow={narrow} />
+      <NoticeLine business={shop.business} />
       <p className="footer">{shop.business.bill_footer || 'Thank you. Please visit again.'}</p>
     </div>
   );
@@ -289,6 +294,7 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
       <Pharmacist doc={doc} shop={shop} />
       <Scans doc={doc} shop={shop} />
       <Codes doc={doc} narrow={false} />
+      <NoticeLine business={shop.business} />
       <p className="footer">{shop.business.bill_footer}</p>
       <p className="sign">For {shop.business.name}<br /><br /><br />Authorised signatory</p>
     </div>

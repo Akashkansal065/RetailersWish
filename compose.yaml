@@ -62,9 +62,12 @@ services:
       interval: 10s
       start_period: 20s
 
+  # Also forgets personal data that is no longer needed, after each good backup.
   backup:
     <<: *app
-    environment: *owner
+    environment:
+      <<: *owner
+      BACKUP_KEY: ${BACKUP_KEY:?}
     command: python -m app.backup daily /backups
     volumes: [backups:/backups]
     depends_on: { setup: { condition: service_completed_successfully } }

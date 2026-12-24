@@ -125,11 +125,13 @@ function Ask({ onClose }: { onClose: () => void }) {
   const [id] = useState(() => crypto.randomUUID());
   const [subject, setSubject] = useState('');
   const [text, setText] = useState('');
+  const [privacy, setPrivacy] = useState(false);
   return (
     <Dialog title="Ask support" onClose={onClose}>
-      <Form label="Send" onCancel={onClose} save={async () => { await post('help', { id, subject, text }); onClose(); }}>
+      <Form label="Send" onCancel={onClose} save={async () => { await post('help', { id, subject, text, privacy }); onClose(); }}>
         <Text label="What is it about?" value={subject} onChange={setSubject} required maxLength={120} autoFocus />
         <Field label="Your question" hint="If the screen showed a reference such as 3F9A1C, please add it"><textarea rows={6} value={text} maxLength={4000} required onChange={(event) => setText(event.target.value)} /></Field>
+        <label className="check"><input type="checkbox" checked={privacy} onChange={(event) => setPrivacy(event.target.checked)} /> This is about my personal data</label>
       </Form>
     </Dialog>
   );

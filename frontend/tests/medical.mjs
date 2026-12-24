@@ -106,6 +106,7 @@ await run('medical', 8125, async ({ server, device, go, scan, save, total, pictu
   await owner.getByLabel("Doctor's registration number").fill('MMC-2211');
   await owner.getByLabel("Doctor's address").fill('Sahyadri Clinic');
   await owner.getByLabel('Medicine lasts').fill('5');
+  await owner.getByLabel('agrees to a refill reminder').check();
   await picture(owner, 'prescription');
   await save(owner, 'Add to the bill');
   await owner.getByText('For Ravi Kumar').waitFor();
