@@ -1,6 +1,7 @@
 // Features beyond the ordinary day, through the real screens and server.
 //   npm run build && npm run test:more
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { run } from './helpers.mjs';
 
 await run('more', 8124, async ({ server, device, go, scan, save, total, picture, table, paper, done, call }) => {
@@ -242,4 +243,70 @@ await run('more', 8124, async ({ server, device, go, scan, save, total, picture,
   await table(owner).getByText('Imran').waitFor();
   await picture(owner, 'commission');
   done('an order with an advance, billed, delivered and paid at the door');
+
+  // ---- Accounts, bank matching, Tally and GSTR-1 ----
+  await go(owner, 'Expenses');
+  await owner.getByRole('button', { name: 'Add expense' }).click();
+  await owner.getByLabel('Amount').fill('900');
+  await owner.getByLabel('For').fill('Rent');
+  await owner.getByLabel('Paid by').selectOption('bank');
+  await save(owner);
+  await table(owner).getByText('Rent').waitFor();
+  await go(owner, 'Journal entries');
+  await owner.getByRole('button', { name: 'Move money' }).click();
+  await owner.getByLabel('Amount').fill('5000');
+  await owner.getByRole('dialog').getByRole('combobox').first().selectOption({ label: "Owner's money put in" });
+  await save(owner);
+  await table(owner).getByText('J/').waitFor();
+  await owner.getByRole('button', { name: 'Journal entry', exact: true }).click();
+  await owner.getByLabel('Account 1').selectOption({ label: 'Equipment and furniture' });
+  await owner.getByLabel('Debit 1').fill('2000');
+  await owner.getByLabel('Account 2').selectOption({ label: 'Loans taken' });
+  await owner.getByLabel('Credit 2').fill('2000');
+  await picture(owner, 'journal');
+  await save(owner);
+  await table(owner).getByText('Loans taken').waitFor();
+  await go(owner, 'Bank matching');
+  const now = new Date();
+  const dmy = [now.getDate(), now.getMonth() + 1, now.getFullYear()].map((one) => String(one).padStart(2, '0')).join('/');
+  await owner.getByLabel('Bank statement').setInputFiles({ name: 'bank.csv', mimeType: 'text/csv', buffer: Buffer.from(
+    `Date,Narration,Withdrawal,Deposit\n${dmy},NEFT RENT,900.00,\n${dmy},CASH DEP,,5000.00\n${dmy},SMS CHARGES,17.70,\n`) });
+  await owner.getByText('3 new lines, 2 matched at once.').waitFor();
+  await table(owner).getByText('SMS CHARGES').click();
+  await owner.getByLabel('What it was for').selectOption({ label: 'Bank and card charges' });
+  await picture(owner, 'bank-explain');
+  await save(owner);
+  await owner.getByText('Every line is explained.').waitFor();
+  await picture(owner, 'bank');
+  await go(owner, 'Accounts');
+  await table(owner).getByText('Bank and card charges').waitFor();
+  await picture(owner, 'accounts');
+  await owner.getByRole('button', { name: 'Bank', exact: true }).click();
+  await owner.getByRole('dialog').getByText('Journal entry').first().waitFor();
+  await picture(owner, 'account-entries');
+  await owner.getByRole('button', { name: 'Close' }).click();
+  await go(owner, 'Profit and balance');
+  await owner.getByText('Net profit').waitFor();
+  await picture(owner, 'books');
+  const totals = await owner.getByRole('main').getByRole('table').nth(1).locator('.total td.number').allTextContents();
+  assert.equal(totals[0], totals[1]);
+  const before = await owner.evaluate(() => window.prints);
+  await owner.getByRole('button', { name: 'Print', exact: true }).click();
+  await owner.waitForFunction((count) => window.prints > count, before);
+  await paper(owner, 'print-books', 100);
+  const saved = async (button) => {
+    const [file] = await Promise.all([owner.waitForEvent('download'), owner.getByRole('button', { name: button }).click()]);
+    return readFileSync(await file.path(), 'utf8');
+  };
+  await go(owner, 'Tally export');
+  await owner.getByRole('button', { name: 'This month' }).click();
+  assert.match(await saved('1. Save ledgers'), /<LEDGER NAME="Kiran Rao"/);
+  assert.match(await saved('2. Save vouchers'), /VCHTYPE="Sales"/);
+  await go(owner, 'GST summary');
+  await owner.getByRole('button', { name: 'This month' }).click();
+  const gst = JSON.parse(await saved('Save GSTR-1 file'));
+  assert.equal(gst.gstin, '27ABCDE1234F1Z5');
+  assert.ok(gst.doc_issue.doc_det[0].docs[0].totnum >= 4);
+  await picture(owner, 'gstr1');
+  done('accounts, a bank statement, the Tally files and the GSTR-1 file');
 });

@@ -70,6 +70,8 @@ CATALOGUE = {
             "expenses": _tab("Expenses", "view", "edit"),
             "closing": _tab("Cash closing", "view", "edit"),
             "daybook": _tab("Day book", "view"),
+            "accounts": _tab("Accounts and journal entries", "view", "edit"),
+            "bank": _tab("Matching with the bank statement", "view", "edit"),
         },
     },
     "reports": {
@@ -78,6 +80,8 @@ CATALOGUE = {
             "sales": _tab("Sales", "view"),
             "profit": _tab("Gross profit", "view"),
             "gst": _tab("GST summary", "view"),
+            "books": _tab("Profit and loss, balance sheet", "view"),
+            "tally": _tab("Tally export", "view"),
             "commission": _tab("Sales and commission by salesperson", "view"),
         },
     },
@@ -105,6 +109,8 @@ ALL = frozenset(
 # whatever their role says.
 WHOLE_BUSINESS = frozenset({
     "business.details.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
+    "money.accounts.view", "money.accounts.edit", "money.bank.view", "money.bank.edit",
+    "reports.books.view", "reports.tally.view",
     "history.changes.view",
 })
 
@@ -119,6 +125,7 @@ HISTORY_NEEDS = {
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
     "salespeople": {"staff.salespeople.view"},
     "batches": {"stock.batches.view"},
+    "accounts": {"money.accounts.view"},
     "offers": {"billing.offers.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
 }
@@ -152,7 +159,7 @@ STARTER_ROLES = {
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {
         "staff.people.view", "staff.roles.view", "staff.salespeople.view",
-    },
+    } | {"money.accounts.edit", "money.bank.edit"},
 }
 
 

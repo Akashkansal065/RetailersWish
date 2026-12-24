@@ -1,0 +1,400 @@
+"""The books: accounts, journal entries, profit and loss, and the balance sheet.
+
+Bills, payments and closings post themselves through the view "postings". Only what
+no other screen records is entered here, such as money put in by the owner. The books
+are for the whole business, whichever store is chosen.
+"""
+
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+from psycopg.errors import UniqueViolation
+from pydantic import BaseModel, Field, StringConstraints
+
+from app.core import (
+    Caller,
+    between,
+    day_start,
+    every_store,
+    financial_year,
+    fingerprint,
+    lock,
+    needs,
+    one_store,
+    today,
+    update,
+)
+from app.documents import next_number
+from app.fields import MAX_AMOUNT, Name, Note
+from app.money import record
+
+router = APIRouter()
+
+See = Annotated[Caller, needs("money.accounts.view")]
+Edit = Annotated[Caller, needs("money.accounts.edit")]
+
+# group: (heading, side)
+GROUPS = {
+    "bank": ("Cash and bank", "asset"),
+    "receivable": ("Money to receive", "asset"),
+    "stock": ("Stock", "asset"),
+    "fixed": ("Equipment and furniture", "asset"),
+    "capital": ("Owner's money", "liability"),
+    "loan": ("Loans", "liability"),
+    "payable": ("Money to pay", "liability"),
+    "tax": ("GST", "liability"),
+    "sales": ("Sales", "income"),
+    "income": ("Other income", "income"),
+    "cost": ("Purchases", "expense"),
+    "expense": ("Expenses", "expense"),
+}
+MONEY = ("cash", "upi", "card", "bank")
+# account: (name, group, whether a journal entry may use it)
+BUILT_IN = {
+    "cash": ("Cash in the drawer", "bank", True),
+    "safe": ("Cash taken out at closing", "bank", True),
+    "bank": ("Bank", "bank", True),
+    "upi": ("UPI money to arrive in the bank", "receivable", True),
+    "card": ("Card money to arrive in the bank", "receivable", True),
+    "customers": ("Customer dues", "receivable", False),
+    "equipment": ("Equipment and furniture", "fixed", True),
+    "capital": ("Owner's money put in", "capital", True),
+    "drawings": ("Owner's money taken out", "capital", True),
+    "opening": ("Balances from before this software", "capital", True),
+    "loans": ("Loans taken", "loan", True),
+    "suppliers": ("Supplier dues", "payable", False),
+    "vouchers": ("Store credit and gift vouchers", "payable", False),
+    "clearing": ("Bills that do not add up", "payable", False),
+    "out_cgst": ("CGST on sales", "tax", True),
+    "out_sgst": ("SGST on sales", "tax", True),
+    "out_igst": ("IGST on sales", "tax", True),
+    "in_cgst": ("CGST on purchases", "tax", True),
+    "in_sgst": ("SGST on purchases", "tax", True),
+    "in_igst": ("IGST on purchases", "tax", True),
+    "sales": ("Sales", "sales", False),
+    "other_income": ("Other income", "income", True),
+    "purchases": ("Purchases", "cost", False),
+    "opening_stock": ("Stock from before this software", "cost", False),
+    "bank_charges": ("Bank and card charges", "expense", True),
+    "interest": ("Interest paid", "expense", True),
+    "depreciation": ("Depreciation", "expense", True),
+    "cash_short": ("Cash short at closing", "expense", True),
+    "points": ("Loyalty points used", "expense", False),
+    "round_off": ("Rounding", "expense", False),
+}
+EXPENSE = "expense:"
+
+
+def all_accounts(caller: Caller) -> dict[str, dict]:
+    """Every account by its code. Each category of expenses is an account too."""
+    found = {
+        code: {"code": code, "name": name, "group": group, "manual": manual, "own": False, "active": True}
+        for code, (name, group, manual) in BUILT_IN.items()
+    }
+    for row in caller.db.execute(
+        "SELECT DISTINCT category FROM money_entries WHERE kind = 'expense' "
+        "  AND category NOT IN ('Cash taken by owner', 'Cash put in the bank') UNION "
+        "SELECT substr(account, 9) FROM journal_lines WHERE account LIKE 'expense:%' ORDER BY 1"
+    ):
+        code = EXPENSE + row["category"]
+        found[code] = {"code": code, "name": row["category"], "group": "expense", "manual": True,
+                       "own": False, "active": True}
+    for row in caller.db.execute("SELECT id, name, grp, active FROM accounts ORDER BY name"):
+        found[str(row["id"])] = {
+            "code": str(row["id"]), "name": row["name"], "group": row["grp"], "manual": True,
+            "own": True, "active": row["active"],
+        }
+    return found
+
+
+def balances(caller: Caller, before: datetime, since: datetime | None = None) -> dict[str, int]:
+    """The sum of each account, debits less credits."""
+    return {
+        row["account"]: row["amount"] for row in caller.db.execute(
+            "SELECT account, sum(amount)::bigint AS amount FROM postings "
+            "WHERE at < %(before)s AND (%(since)s::timestamptz IS NULL OR at >= %(since)s) "
+            "GROUP BY account HAVING sum(amount) <> 0", {"before": before, "since": since},
+        )
+    }
+
+
+def stock_value(caller: Caller, before: datetime) -> int:
+    """Stock at the last known cost. Goods between two stores still count."""
+    now = before > datetime.now(UTC)
+    return caller.db.execute(
+        "SELECT coalesce(sum(round(qty * cost / 1000.0)), 0)::bigint AS n FROM ("
+        "  SELECT greatest(sum(m.qty), 0) AS qty, CASE WHEN %(now)s THEN coalesce(i.cost, old.cost) "
+        "    ELSE coalesce(old.cost, i.cost) END AS cost "
+        "  FROM stock_moves m JOIN items i ON i.id = m.item_id "
+        "  LEFT JOIN LATERAL (SELECT n.cost FROM stock_moves n WHERE n.business_id = i.business_id "
+        "    AND n.item_id = i.id AND n.at < %(before)s AND n.cost IS NOT NULL "
+        "    ORDER BY n.at DESC LIMIT 1) old ON true "
+        "  WHERE m.at < %(before)s AND NOT EXISTS (SELECT FROM transfers t WHERE t.id = m.transfer_id "
+        "    AND NOT EXISTS (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id "
+        "      AND r.at < %(before)s)) "
+        "  GROUP BY i.id, old.cost) s", {"before": before, "now": now},
+    ).fetchone()["n"]
+
+
+# ---- Accounts ----
+
+
+@router.get("/api/accounts")
+def accounts(caller: See, day: date | None = None):
+    """Every account with its balance at the end of a day. This is also the trial balance."""
+    before = day_start((day or today()) + timedelta(days=1))
+    with every_store(caller):
+        amounts = balances(caller, before)
+        return {
+            "groups": {key: {"name": name, "side": side} for key, (name, side) in GROUPS.items()},
+            "accounts": [
+                account | {"balance": amounts.get(code, 0)}
+                for code, account in all_accounts(caller).items()
+            ],
+        }
+
+
+@router.get("/api/account-entries")
+def account_entries(code: Annotated[str, Field(max_length=200)], start: date, end: date, caller: See):
+    first, last = between(start, end)
+    with every_store(caller):
+        if code not in (known := all_accounts(caller)):
+            raise HTTPException(404, "No such account")
+        opening = caller.db.execute(
+            "SELECT coalesce(sum(amount), 0)::bigint AS n FROM postings WHERE account = %s AND at < %s",
+            (code, first),
+        ).fetchone()["n"]
+        entries = caller.db.execute(
+            "SELECT x.at, x.source, x.ref, x.amount, x.note, coalesce(nullif(x.number, ''), d.number, '') "
+            "  AS number, coalesce(p.name, d.party_name, '') AS party "
+            "FROM postings x LEFT JOIN documents d ON d.id::text = x.voucher "
+            "LEFT JOIN parties p ON p.id = x.party_id "
+            "WHERE x.account = %s AND x.at >= %s AND x.at < %s ORDER BY x.at, x.voucher LIMIT 5001",
+            (code, first, last),
+        ).fetchall()
+    if len(entries) > 5000:
+        raise HTTPException(422, "More than 5,000 entries. Choose a shorter period.")
+    return known[code] | {
+        "opening": opening, "entries": entries, "closing": opening + sum(one["amount"] for one in entries),
+    }
+
+
+class NewAccount(BaseModel):
+    id: UUID
+    name: Name
+    group: Literal["bank", "receivable", "fixed", "capital", "loan", "payable", "income", "expense"]
+
+
+class AccountEdit(BaseModel):
+    name: Name = None
+    active: bool = None
+
+
+def refuse_same_name(caller: Caller, name: str) -> None:
+    if name.lower() in {one["name"].lower() for one in all_accounts(caller).values() if not one["own"]}:
+        raise HTTPException(409, "There is already an account with this name")
+
+
+@router.post("/api/accounts", status_code=204)
+def add_account(body: NewAccount, caller: Edit):
+    lock(caller, body.id)
+    if caller.db.execute("SELECT 1 FROM accounts WHERE id = %s", (body.id,)).fetchone():
+        return
+    refuse_same_name(caller, body.name)
+    try:
+        caller.db.execute(
+            "INSERT INTO accounts (id, business_id, name, grp) VALUES (%s, %s, %s, %s)",
+            (body.id, caller.business_id, body.name, body.group),
+        )
+    except UniqueViolation:
+        raise HTTPException(409, "There is already an account with this name") from None
+
+
+@router.patch("/api/accounts/{account_id}", status_code=204)
+def edit_account(account_id: UUID, body: AccountEdit, caller: Edit):
+    if body.name:
+        refuse_same_name(caller, body.name)
+    try:
+        update(caller, "accounts", account_id, body)
+    except UniqueViolation:
+        raise HTTPException(409, "There is already an account with this name") from None
+
+
+# ---- Journal entries ----
+
+
+class JournalLine(BaseModel):
+    account: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=130)]
+    amount: Annotated[int, Field(ge=-MAX_AMOUNT, le=MAX_AMOUNT)]  # a debit is positive
+
+
+class Journal(BaseModel):
+    id: UUID
+    day: date
+    note: Note = ""
+    lines: Annotated[list[JournalLine], Field(min_length=2, max_length=60)]
+
+
+def add_journal(caller: Caller, body: Journal, reverses: UUID | None = None) -> dict:
+    request_hash = fingerprint(body)
+    lock(caller, body.id)
+    old = caller.db.execute(
+        "SELECT id, number, request_hash FROM journals WHERE id = %s", (body.id,)
+    ).fetchone()
+    if old:
+        if old.pop("request_hash") != request_hash:
+            raise HTTPException(409, "Something different was already saved with this ID")
+        return old
+    if sum(line.amount for line in body.lines) or not all(line.amount for line in body.lines):
+        raise HTTPException(422, "The debits and credits must be the same, and no line may be empty")
+    if body.day > today() or body.day.year < 2000:
+        raise HTTPException(422, "The date is wrong")
+    if not reverses:
+        known = all_accounts(caller)
+        for line in body.lines:
+            account = known.get(line.account)
+            new_category = line.account.startswith(EXPENSE) and len(line.account) > len(EXPENSE)
+            if not (new_category or (account and account["manual"] and account["active"])):
+                raise HTTPException(422, f"{account['name'] if account else 'An account'} cannot be used here")
+    # An entry for an earlier day sits in the middle of that day.
+    at = datetime.now(UTC) if body.day == today() else day_start(body.day) + timedelta(hours=12)
+    number = next_number(caller, "J", at)
+    caller.db.execute(
+        "INSERT INTO journals (id, business_id, number, at, note, reverses, user_id, request_hash) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (body.id, caller.business_id, number, at, body.note, reverses, caller.user_id, request_hash),
+    )
+    with caller.db.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO journal_lines VALUES (%s, %s, %s, %s, %s)",
+            [(caller.business_id, body.id, place, line.account, line.amount)
+             for place, line in enumerate(body.lines, start=1)],
+        )
+    # The drawer and the day book must know about money that moved.
+    for line in body.lines:
+        if line.account in MONEY:
+            record(caller, one_store(caller), line.account, line.amount, "journal",
+                   note=body.note or number, journal_id=body.id, at=at)
+    return {"id": body.id, "number": number}
+
+
+@router.get("/api/journals")
+def journals(start: date, end: date, caller: See):
+    names = {code: one["name"] for code, one in all_accounts(caller).items()}
+    rows = caller.db.execute(
+        "SELECT j.id, j.number, j.at, j.note, j.reverses, u.name AS by, "
+        "  EXISTS (SELECT FROM journals r WHERE r.reverses = j.id) AS cancelled, "
+        "  json_agg(json_build_object('account', l.account, 'amount', l.amount) ORDER BY l.line) AS lines "
+        "FROM journals j JOIN users u ON u.id = j.user_id JOIN journal_lines l ON l.journal_id = j.id "
+        "WHERE j.at >= %s AND j.at < %s GROUP BY j.id, u.name ORDER BY j.at DESC, j.made_at DESC",
+        between(start, end),
+    ).fetchall()
+    for row in rows:
+        for line in row["lines"]:
+            line["name"] = names.get(line["account"], line["account"].removeprefix(EXPENSE))
+    return rows
+
+
+@router.post("/api/journals", status_code=201)
+def new_journal(body: Journal, caller: Edit):
+    return add_journal(caller, body)
+
+
+class Cancel(BaseModel):
+    id: UUID  # of the entry that cancels
+
+
+@router.post("/api/journals/{journal_id}/cancel", status_code=204)
+def cancel_journal(journal_id: UUID, body: Cancel, caller: Edit):
+    lock(caller, journal_id)
+    old = caller.db.execute(
+        "SELECT j.*, EXISTS (SELECT FROM journals r WHERE r.reverses = j.id) AS cancelled "
+        "FROM journals j WHERE id = %s", (journal_id,),
+    ).fetchone()
+    if not old:
+        raise HTTPException(404, "Not found")
+    if old["cancelled"]:
+        return
+    if old["reverses"]:
+        raise HTTPException(409, "This entry already cancels another one")
+    if caller.db.execute(
+        "SELECT 1 FROM (SELECT DISTINCT ON (bank_line_id) kind, entries FROM bank_marks "
+        "  ORDER BY bank_line_id, seq DESC) m WHERE kind = 'matched' AND %s = ANY (entries)",
+        (journal_id,),
+    ).fetchone():
+        raise HTTPException(409, "This entry is matched with the bank statement. Undo that first.")
+    lines = caller.db.execute(
+        "SELECT account, -amount AS amount FROM journal_lines WHERE journal_id = %s ORDER BY line",
+        (journal_id,),
+    ).fetchall()
+    # It goes back to the store it came from, whichever one is chosen now.
+    with every_store(caller):
+        store = caller.db.execute(
+            "SELECT store_id FROM money_entries WHERE journal_id = %s LIMIT 1", (journal_id,)
+        ).fetchone()
+    before = caller.store
+    caller.store = store["store_id"] if store else before
+    add_journal(
+        caller, Journal(id=body.id, day=today(), note=f"Cancels {old['number']}",
+                        lines=[JournalLine(**line) for line in lines]), journal_id,
+    )
+    caller.store = before
+
+
+# ---- Profit and loss, and the balance sheet ----
+
+
+@router.get("/api/reports/books")
+def books(start: date, end: date, caller: Annotated[Caller, needs("reports.books.view")]):
+    """Profit and loss for a period, and the balance sheet at its end."""
+    first, last = between(start, end)
+    year = int(f"20{financial_year(day_start(end))[:2]}")
+    year_start = day_start(date(year, 4, 1))
+    with every_store(caller):
+        known = all_accounts(caller)
+        period, until = balances(caller, last, first), balances(caller, last)
+        stock = {"start": stock_value(caller, first), "end": stock_value(caller, last)}
+        this_year = profit(known, balances(caller, last, year_start), stock_value(caller, year_start), stock["end"])
+    ever = profit(known, until, 0, stock["end"])
+
+    def rows(amounts: dict, sign: int, *groups: str) -> list[dict]:
+        return [
+            {"code": code, "name": known[code]["name"], "group": known[code]["group"], "amount": sign * amount}
+            for code, amount in amounts.items() if known[code]["group"] in groups
+        ]
+
+    money = rows(until, 1, "bank", "receivable", "fixed")
+    owed = rows(until, -1, "capital", "loan", "payable", "tax")
+    return {
+        "profit_and_loss": {
+            "sales": rows(period, -1, "sales"), "income": rows(period, -1, "income"),
+            "cost": rows(period, 1, "cost"), "expenses": rows(period, 1, "expense"),
+            "opening_stock": stock["start"], "closing_stock": stock["end"],
+            "gross_profit": profit(known, {
+                code: amount for code, amount in period.items() if known[code]["group"] in ("sales", "cost")
+            }, stock["start"], stock["end"]),
+            "net_profit": profit(known, period, stock["start"], stock["end"]),
+        },
+        "balance_sheet": {
+            "assets": [*money, {"code": None, "name": "Stock", "group": "stock", "amount": stock["end"]}],
+            "liabilities": [
+                *owed,
+                {"code": None, "name": "Profit of earlier years", "group": "capital", "amount": ever - this_year},
+                {"code": None, "name": "Profit of this year", "group": "capital", "amount": this_year},
+            ],
+        },
+        "unknown_cost": caller.db.execute(
+            "SELECT count(*) AS n FROM items i WHERE cost IS NULL AND NOT is_service "
+            "AND EXISTS (SELECT FROM stock_moves m WHERE m.item_id = i.id)"
+        ).fetchone()["n"],
+    }
+
+
+def profit(known: dict, amounts: dict[str, int], stock_before: int, stock_after: int) -> int:
+    earned = -sum(
+        amount for code, amount in amounts.items()
+        if GROUPS[known[code]["group"]][1] in ("income", "expense")
+    )
+    return earned + stock_after - stock_before

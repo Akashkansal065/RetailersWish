@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { METHODS, day, rupees, STATES } from '../format';
+import { get } from '../api';
+import { METHODS, day, download, rupees, STATES } from '../format';
 import {
-  lastMonth, Loading, Page, PeriodPick, Pick, query, Table, thisMonth, Tile, useLoad, useMe, type Column,
+  lastMonth, Loading, Page, PeriodPick, Pick, Problem, query, Table, thisMonth, Tile, useAction, useLoad, useMe, type Column,
 } from '../ui';
 
 interface Today {
@@ -127,6 +128,8 @@ const RETURNED: Column<Listed>[] = [LISTED[0], { title: 'Against bill', get: (ro
 
 export function GstPage() {
   const [period, setPeriod] = useState(lastMonth);
+  const [notes, setNotes] = useState<string[]>();
+  const { busy, error: problem, run } = useAction();
   const { data, error } = useLoad<Gst>(`reports/gst?${query(period)}`);
   if (!data) return <Page title="GST summary"><Loading error={error} /></Page>;
   const part = <T,>(title: string, note: string, rows: T[], columns: Column<T>[], total = true) => (
@@ -134,8 +137,15 @@ export function GstPage() {
       <Table rows={rows} columns={columns} rowKey={(_, place) => String(place)} name={`GST ${title}`} total={total} empty="None in this period." /></section>
   );
   return (
-    <Page title="GST summary">
-      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
+    <Page title="GST summary" actions={<button className="primary" disabled={busy} onClick={() => void run(async () => {
+      const { file, problems } = await get<{ file: { gstin: string; fp: string }; problems: string[] }>(`reports/gstr1?${query(period)}`);
+      download(`GSTR1-${file.gstin}-${file.fp}.json`, JSON.stringify(file), 'application/json');
+      setNotes(problems);
+    })}>Save GSTR-1 file</button>}>
+      <div className="filters"><PeriodPick value={period} onChange={(next) => { setPeriod(next); setNotes(undefined); }} /></div>
+      <Problem text={problem} />
+      {notes && <div className={notes.length ? 'warning' : 'done'} role="status"><div>The file is saved. On the GST portal, open GSTR-1, choose “Prepare offline”, then “Upload”. Compare the totals there with this page before you file.
+        {notes.length > 0 && <ul>{notes.map((one) => <li key={one}>{one}</li>)}</ul>}</div></div>}
       <p className="quiet">These figures help your accountant fill in GSTR-1 and GSTR-3B. They are not a filed return. Bills still on a counter that has not reached the internet are missing.</p>
       {data.late.count > 0 && <div className="warning">{data.late.count} credit notes for {rupees(data.late.total)} came after 30 November of the next financial year. They do not lower GST, so they are left out here.</div>}
       {part('Bills to GST-registered customers', 'GSTR-1 B2B', data.b2b, LISTED)}

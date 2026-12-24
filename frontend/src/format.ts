@@ -58,9 +58,12 @@ type Cell = string | number | null | undefined;
 
 /** Saves rows as a CSV file that Excel opens. */
 export function downloadCsv(name: string, rows: Cell[][]) {
-  const text = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  download(name, `\ufeff${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}`, 'text/csv');
+}
+
+export function download(name: string, text: string, type: string) {
   const link = document.createElement('a');
-  link.href = URL.createObjectURL(new Blob(['\ufeff', text], { type: 'text/csv' }));
+  link.href = URL.createObjectURL(new Blob([text], { type }));
   link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000);

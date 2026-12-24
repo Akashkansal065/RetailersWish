@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, get, Offline, post, type Batch, type Credit, type Customer, type Delivery, type Document, type Item, type Payment } from '../api';
-import { billLines, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy } from '../cart';
+import { billLines, discountOf, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy, type Priced } from '../cart';
 import {
   read, recentBills, refreshData, retryRefused, sendBills, storeBill, takeCounter, totals, unsent, write,
   type Counter, type CounterData, type StoredBill,
@@ -22,6 +22,10 @@ export interface Cart {
 }
 /** Old goods coming back while this bill sells their replacement. */
 interface Exchange { id: string; code: string; bill_id: string; number: string; lines: { line: number; qty: number }[]; total: number; dues: boolean; how: string }
+/** A line after its offers and its own discount. A discount on the whole bill is shown below. */
+function lineTotal(line: CartLine, { gross, off }: Priced): number {
+  return gross - off - (discountOf(line.discount, gross - off) ?? 0);
+}
 export const EMPTY: Cart = {
   lines: [], customer: null, discount: '', place: '', note: '',
   paying: { by: 'cash', cash: null, upi: null, card: null },
@@ -360,7 +364,7 @@ function Billing({ counter, data, problem, onRefresh }: {
                       if (scan) change(keyOf(line), { discount: scan.typed });
                       boxEnter(scan?.code);
                     }} /></td>
-                  <td className="number">{rupees(priced[place].gross - priced[place].off)}</td>
+                  <td className="number">{rupees(lineTotal(line, priced[place]))}</td>
                   <td><button className="plain" aria-label={`Remove ${line.item.name}`} onClick={() => drop(keyOf(line))}>✕</button></td>
                 </tr>
               ))}</tbody>

@@ -15,6 +15,9 @@ import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
 import { VouchersPage } from './pages/Vouchers';
+import { AccountsPage, JournalsPage } from './pages/Accounts';
+import { BankPage } from './pages/Bank';
+import { BooksPage, TallyPage } from './pages/Books';
 import { DeliveriesPage } from './pages/Deliveries';
 import { SaleOrdersPage } from './pages/SaleOrders';
 import { CommissionPage, SalespeoplePage } from './pages/Salespeople';
@@ -53,8 +56,13 @@ const TABS: Tab[] = [
   { path: 'expenses', label: 'Expenses', group: 'Money', page: ExpensesPage, needs: ['money.expenses.view'] },
   { path: 'closing', label: 'Cash closing', group: 'Money', page: ClosingPage, needs: ['money.closing.view'] },
   { path: 'daybook', label: 'Day book', group: 'Money', page: DaybookPage, needs: ['money.daybook.view'] },
+  { path: 'accounts', label: 'Accounts', group: 'Money', page: AccountsPage, needs: ['money.accounts.view'] },
+  { path: 'journals', label: 'Journal entries', group: 'Money', page: JournalsPage, needs: ['money.accounts.view'] },
+  { path: 'bank', label: 'Bank matching', group: 'Money', page: BankPage, needs: ['money.bank.view'] },
   { path: 'sales', label: 'Sales', group: 'Reports', page: SalesPage, needs: ['reports.sales.view'] },
   { path: 'profit', label: 'Gross profit', group: 'Reports', page: ProfitPage, needs: ['reports.profit.view'] },
+  { path: 'books', label: 'Profit and balance', group: 'Reports', page: BooksPage, needs: ['reports.books.view'] },
+  { path: 'tally', label: 'Tally export', group: 'Reports', page: TallyPage, needs: ['reports.tally.view'] },
   { path: 'gst', label: 'GST summary', group: 'Reports', page: GstPage, needs: ['reports.gst.view'] },
   { path: 'commission', label: 'Commission', group: 'Reports', page: CommissionPage, needs: ['reports.commission.view'] },
   { path: 'business', label: 'Business details', group: 'Settings', page: BusinessPage, needs: ['business.details.view'] },

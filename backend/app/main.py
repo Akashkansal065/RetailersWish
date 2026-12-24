@@ -11,8 +11,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app import (
+    accounts,
+    bank,
     counts,
     deliveries,
+    gstr1,
     items,
     loyalty,
     money,
@@ -28,6 +31,7 @@ from app import (
     serials,
     staff,
     stock,
+    tally,
     transfers,
     vouchers,
 )
@@ -53,7 +57,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 ROUTERS = [m.router for m in (
     staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
     reports, offers, loyalty, stock, serials, counts,
-    sale_orders, deliveries, salespeople,
+    sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1,
 )]
 for router in ROUTERS:
     app.include_router(router)

@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from datetime import UTC, datetime
 
 import psycopg
@@ -86,8 +87,11 @@ def test_backup_can_be_restored(shop, admin, tmp_path):
     shop.add("meena")  # After the backup, so it must not confuse the check.
     counts = backup.check(dump)
     assert counts["users"] >= 2 and counts["change_log"] >= 4
-    left = admin.execute("SELECT count(*) FROM pg_database WHERE datname LIKE 'restore_check%'")
-    assert left.fetchone()[0] == 0
+    # Another test may be checking a backup of its own at this moment.
+    until = time.monotonic() + 30
+    while admin.execute("SELECT 1 FROM pg_database WHERE datname LIKE 'restore_check%'").fetchone():
+        assert time.monotonic() < until, "The copy made for the check was not removed"
+        time.sleep(0.2)
 
 
 def test_a_backup_with_missing_rows_is_caught(shop, tmp_path):

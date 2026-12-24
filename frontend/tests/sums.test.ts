@@ -78,3 +78,16 @@ test('barcode patterns', () => {
     expect(new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(image))).getText()).toBe(code);
   }
 });
+
+test('bank statements of different banks', async () => {
+  const { readStatement } = await import('../src/statement');
+  const withTwoColumns = `"Account No",123\nPeriod,01/12/2026 to 05/12/2026\n\nDate,Narration,Chq./Ref.No.,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance
+01/12/26,"UPI-GUPTA, TRADERS",000123,01/12/26,"1,250.50",,10000.00\n02/12/26,CARD SETTLEMENT,,02/12/26,,"3,500.00",13500.00\nClosing,,,,,,13500.00`;
+  expect(readStatement(withTwoColumns)).toEqual({ skipped: 1, lines: [
+    { day: '2026-12-01', text: 'UPI-GUPTA, TRADERS 000123', amount: -125050 }, { day: '2026-12-02', text: 'CARD SETTLEMENT', amount: 350000 }] });
+  const withMarks = 'Txn Date;Description;Amount;Dr / Cr\n5-Dec-2026;Rent;900;DR\n2026-12-06;Interest;1.1;CR';
+  expect(readStatement(withMarks).lines.map((one) => [one.day, one.amount])).toEqual([['2026-12-05', -90000], ['2026-12-06', 110]]);
+  const signed = 'Date,Details,Amount\n05/12/2026,Fee,-100.00\n05/12/2026,Refund,"250.00 Cr"\n05/12/2026,Loan,(75)';
+  expect(readStatement(signed).lines.map((one) => one.amount)).toEqual([-10000, 25000, -7500]);
+  expect(() => readStatement('hello,world')).toThrow('headings');
+});

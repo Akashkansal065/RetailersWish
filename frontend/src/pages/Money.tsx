@@ -58,7 +58,7 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
 
 const KINDS: Record<string, string> = {
   sale: 'Bills', refund: 'Refunds to customers', customer_payment: 'Received from customers', supplier_payment: 'Paid to suppliers',
-  purchase: 'Paid with purchases', expense: 'Expenses', voucher: 'Gift vouchers sold', reversal: 'Cancelled entries',
+  purchase: 'Paid with purchases', expense: 'Expenses', voucher: 'Gift vouchers sold', journal: 'Moved, or a journal entry', reversal: 'Cancelled entries',
 };
 
 interface ClosingData {
@@ -138,7 +138,7 @@ interface Book {
   entries: { id: string; at: string; kind: string; method: string; amount: number; category: string; note: string; by: string; number: string | null; party: string; store: string }[];
 }
 const ONE: Record<string, string> = {
-  sale: 'Bill', refund: 'Refund', customer_payment: 'Customer payment', supplier_payment: 'Supplier payment', purchase: 'Purchase', expense: 'Expense', voucher: 'Gift voucher', reversal: 'Cancelled',
+  sale: 'Bill', refund: 'Refund', customer_payment: 'Customer payment', supplier_payment: 'Supplier payment', purchase: 'Purchase', expense: 'Expense', voucher: 'Gift voucher', journal: 'Journal entry', reversal: 'Cancelled',
 };
 
 export function DaybookPage() {

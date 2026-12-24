@@ -47,6 +47,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
     throw new Offline();
   }
   if (response.status === 204) return undefined as T;
+  if (response.ok && response.headers.get('Content-Type')?.includes('xml')) return await response.text() as T;
   const json = await response.json().catch(() => null);
   if (response.ok) return json as T;
   if (response.status === 401 && path !== 'login') signedOut();

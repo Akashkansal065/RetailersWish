@@ -131,3 +131,8 @@ td .plain.link + .plain.link { margin-left: .8rem; }
 .batch input { width: 9rem; }
 .choices { display: grid; gap: .5rem; }
 .choices button { display: grid; gap: .15rem; text-align: left; padding: .75rem; }
+.halves { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; align-items: start; } .halves .card + .card { margin-top: 0; }
+.statement th { color: var(--quiet); font-weight: 600; padding-top: .9rem; } .statement td { padding-block: .3rem; } .statement tbody tr + tr td { border-top: 0; }
+.statement .total td { font-weight: 650; border-top: 1px solid var(--line) !important; } .sheet .statement { width: 75%; margin: 0 auto 1em; } #print .statement .total td { border-top: 1px solid #000 !important; }
+.picks { display: grid; gap: .3rem; max-height: 16rem; overflow: auto; }
+label.button.primary { cursor: pointer; }

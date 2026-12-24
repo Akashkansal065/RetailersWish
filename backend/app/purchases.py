@@ -132,6 +132,7 @@ def add_purchase(body: Purchase, caller: Edit):
         (body.order_id, body.supplier_id, store),
     ).fetchone():
         raise HTTPException(404, "This supplier and store have no such purchase order")
+    update_items(caller, body, lines, items)  # First, so that the stock comes in at the new cost.
     saved = documents.save(caller, {
         "id": body.id, "store_id": store, "kind": "purchase",
         "number": documents.next_number(caller, "P", now), "at": now,
@@ -141,7 +142,6 @@ def add_purchase(body: Purchase, caller: Edit):
         "round_off": difference, "note": body.note, "order_id": body.order_id, "request_hash": request_hash,
     }, lines)
     serials.receive(caller, body.id, lines, [line.serials for line in body.lines])
-    update_items(caller, body, lines, items)
     paid = sum(payment.amount for payment in body.payments)
     if paid > body.total:
         raise HTTPException(422, "The payments are more than the total")
