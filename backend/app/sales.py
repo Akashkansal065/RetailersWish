@@ -1,0 +1,399 @@
+"""Bills made at the counters, and customer returns.
+
+A bill is finished and printed on the counter's device, sometimes without
+internet, and arrives here later. So the server never changes a bill. It refuses
+one only when the sums or the number are wrong, and otherwise saves it and flags
+anything the owner should look at.
+"""
+
+from datetime import UTC, date, datetime, timedelta
+from typing import Annotated, Literal
+from uuid import UUID
+
+import psycopg
+from fastapi import APIRouter, HTTPException
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+
+from app import documents
+from app.core import (
+    Caller,
+    between,
+    financial_year,
+    fingerprint,
+    held_by,
+    lock,
+    needs,
+    only_store,
+    today,
+)
+from app.documents import Line
+from app.fields import MAX_AMOUNT, Gstin, Name, Note, Paise, Qty, StateCode
+from app.items import list_items
+from app.money import Payment, record
+from app.parties import add_entry
+from app.taxes import inside, round_off, times
+
+router = APIRouter()
+
+Counter = Annotated[Caller, needs("billing.counter.edit")]
+SeeBills = Annotated[Caller, needs("billing.counter.edit", "billing.bills.view")]
+
+
+# ---- Setting up a counter ----
+
+
+class NewCounter(BaseModel):
+    name: Name
+    device_id: UUID
+
+
+@router.post("/api/counters")
+def take_counter(body: NewCounter, caller: Counter):
+    """Give this device its own bill number series for a counter."""
+    lock(caller, "counters")
+    row = caller.db.execute(
+        "SELECT code FROM counters WHERE device_id = %s AND name = %s", (body.device_id, body.name)
+    ).fetchone()
+    if not row:
+        count = caller.db.execute("SELECT count(*) AS n FROM counters").fetchone()["n"]
+        if count >= 999:
+            raise HTTPException(409, "This shop has used all 999 bill number series")
+        row = caller.db.execute(
+            "INSERT INTO counters (business_id, store_id, code, name, device_id, user_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING code",
+            (caller.business_id, only_store(caller), f"S{count + 1}", body.name, body.device_id,
+             caller.user_id),
+        ).fetchone()
+    return row
+
+
+@router.get("/api/counter-data")
+def counter_data(caller: Counter, code: str = ""):
+    """Everything a counter keeps so that it can bill without internet."""
+    year = financial_year(datetime.now(UTC))
+    last = caller.db.execute(
+        "SELECT max(number) AS number FROM documents WHERE kind = 'sale' AND number LIKE %s",
+        (f"{code.replace('%', '').replace('_', '')}/{year}/%",),
+    ).fetchone()["number"]
+    return {
+        "business": caller.db.execute(
+            "SELECT name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit "
+            "FROM businesses"
+        ).fetchone(),
+        "store": caller.db.execute(
+            "SELECT name, address FROM stores ORDER BY created_at LIMIT 1"
+        ).fetchone(),
+        "items": list_items(caller, active_only=True),
+        "customers": caller.db.execute(
+            "SELECT id, name, phone, gstin FROM parties WHERE kind = 'customer' AND active "
+            "ORDER BY name"
+        ).fetchall(),
+        "last_seq": {"year": year, "seq": int(last.rsplit("/", 1)[1]) if last else 0},
+    }
+
+
+# ---- Receiving bills ----
+
+
+class BillLine(BaseModel):
+    item_id: UUID
+    name: Name
+    hsn: Annotated[str, Field(max_length=8)]
+    unit: Annotated[str, Field(max_length=10)]
+    gst_bp: Annotated[int, Field(ge=0, le=10000)]
+    qty: Qty
+    price: Paise
+    discount: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
+
+
+class Bill(BaseModel):
+    id: UUID
+    counter: Annotated[str, Field(max_length=4)]
+    seq: Annotated[int, Field(gt=0, le=999_999)]
+    number: str
+    at: AwareDatetime
+    user_id: UUID
+    party_id: UUID | None = None
+    party_name: Annotated[str, Field(max_length=120)] = ""
+    party_gstin: Gstin | None = None
+    place: StateCode = ""
+    interstate: bool = False
+    gst_scheme: Literal["regular", "composition", "unregistered"]
+    lines: Annotated[list[BillLine], Field(min_length=1, max_length=500)]
+    round_off: Annotated[int, Field(ge=-100, le=100)]
+    total: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
+    payments: Annotated[list[Payment], Field(max_length=6)]
+    note: Note = ""
+
+
+class Refused(Exception):
+    pass
+
+
+def tax_lines(bill: Bill, items: dict[UUID, dict]) -> list[Line]:
+    lines = []
+    for number, line in enumerate(bill.lines, start=1):
+        gross = times(line.price, line.qty)
+        if line.discount > gross:
+            raise Refused(f"the discount on {line.name} is more than its price")
+        if line.item_id not in items:
+            raise Refused(f"{line.name} is not in this shop's item list")
+        if bill.gst_scheme != "regular" and line.gst_bp:
+            raise Refused("this shop's GST scheme does not allow charging tax on a bill")
+        lines.append(Line(
+            number, line.item_id, line.name, line.hsn, line.unit, line.gst_bp, line.qty,
+            line.price, line.discount, inside(gross - line.discount, line.gst_bp, bill.interstate),
+            items[line.item_id]["cost"],
+        ))
+    return lines
+
+
+def check_sums(bill: Bill, lines: list[Line]) -> None:
+    year = financial_year(bill.at)
+    if bill.number != f"{bill.counter}/{year}/{bill.seq:06d}":
+        raise Refused("the bill number does not match its counter, year and sequence")
+    net = sum(line.tax.total for line in lines)
+    if bill.round_off not in (0, round_off(net)) or bill.total != net + bill.round_off:
+        raise Refused("the total does not match the lines")
+    if sum(payment.amount for payment in bill.payments) > bill.total:
+        raise Refused("the payments are more than the total")
+
+
+def things_to_check(caller: Caller, bill: Bill, items: dict[UUID, dict]) -> list[str]:
+    """Reasons for the owner to look at a bill. None of them stops it."""
+    flags = []
+    if any(line.price != items[line.item_id]["price"] for line in bill.lines):
+        flags.append("Price differs from the item list")
+    business = caller.db.execute(
+        "SELECT gst_scheme, state_code, discount_limit FROM businesses"
+    ).fetchone()
+    if bill.gst_scheme != business["gst_scheme"] or (
+        bill.gst_scheme == "regular"
+        and any(line.gst_bp != items[line.item_id]["gst_bp"] for line in bill.lines)
+    ):
+        flags.append("GST rate or scheme differs from the current settings")
+    if bill.interstate != bool(bill.place and bill.place != business["state_code"]):
+        flags.append("Check whether IGST applies")
+    gross = sum(times(line.price, line.qty) for line in bill.lines)
+    discount = sum(line.discount for line in bill.lines)
+    if discount * 100 > gross * business["discount_limit"]:
+        role = caller.db.execute(
+            "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
+            "WHERE u.id = %s", (bill.user_id,),
+        ).fetchone()
+        if "billing.discounts.edit" not in held_by(role):
+            flags.append("Discount above the limit")
+    now = datetime.now(UTC)
+    if bill.at > now + timedelta(minutes=10):
+        flags.append("The counter's clock was ahead")
+    elif bill.at < now - timedelta(days=7):
+        flags.append("Sent more than 7 days late")
+    return flags
+
+
+def save_bill(caller: Caller, bill: Bill) -> str:
+    request_hash = fingerprint(bill)
+    if documents.saved_before(caller, bill.id, request_hash):
+        return "already_saved"
+    counter = caller.db.execute(
+        "SELECT store_id FROM counters WHERE code = %s", (bill.counter,)
+    ).fetchone()
+    if not counter:
+        raise Refused("this counter is not set up")
+    if not caller.db.execute("SELECT 1 FROM users WHERE id = %s", (bill.user_id,)).fetchone():
+        raise Refused("the cashier is not on this shop's staff")
+    items = {
+        row["id"]: row for row in caller.db.execute(
+            "SELECT id, price, gst_bp, cost FROM items WHERE id = ANY(%s)",
+            ([line.item_id for line in bill.lines],),
+        )
+    }
+    lines = tax_lines(bill, items)
+    check_sums(bill, lines)
+    paid = sum(payment.amount for payment in bill.payments)
+    if bill.party_id:
+        if not caller.db.execute(
+            "SELECT 1 FROM parties WHERE id = %s AND kind = 'customer'", (bill.party_id,)
+        ).fetchone():
+            raise Refused("the customer is not in this shop's list")
+    elif paid < bill.total:
+        raise Refused("a bill that is not fully paid needs a customer")
+
+    documents.save(caller, {
+        "id": bill.id, "store_id": counter["store_id"], "kind": "sale", "number": bill.number,
+        "at": bill.at, "user_id": bill.user_id, "party_id": bill.party_id,
+        "party_name": bill.party_name, "party_gstin": bill.party_gstin, "place": bill.place,
+        "gst_scheme": bill.gst_scheme, "round_off": bill.round_off, "note": bill.note,
+        "flags": things_to_check(caller, bill, items), "request_hash": request_hash,
+    }, lines)
+    for payment in bill.payments:
+        record(
+            caller, counter["store_id"], payment.method, payment.amount, "sale",
+            document_id=bill.id, at=bill.at, user_id=bill.user_id,
+        )
+    if paid < bill.total:
+        add_entry(
+            caller, bill.party_id, bill.total - paid, "document",
+            document_id=bill.id, at=bill.at, user_id=bill.user_id,
+        )
+    return "saved"
+
+
+@router.post("/api/bills")
+def receive_bills(bills: Annotated[list[dict], Field(max_length=100)], caller: Counter):
+    """Save bills from a counter. Each is judged alone, so one bad bill cannot hold up
+    the rest, and sending a bill again changes nothing."""
+    results = []
+    for raw in bills:
+        result = {"id": raw.get("id"), "status": "refused"}
+        try:
+            with caller.db.transaction():
+                result["status"] = save_bill(caller, Bill.model_validate(raw))
+        except ValidationError as error:
+            first = error.errors()[0]
+            result["reason"] = f"{'.'.join(map(str, first['loc']))}: {first['msg']}"
+        except Refused as error:
+            result["reason"] = str(error)
+        except HTTPException as error:
+            result["reason"] = error.detail
+        except psycopg.errors.UniqueViolation:
+            result["reason"] = "another bill already has this number"
+        except (psycopg.errors.IntegrityError, psycopg.errors.DataError):
+            result["reason"] = "the bill's details do not fit together"
+        results.append(result)
+    return results
+
+
+# ---- Looking at bills ----
+
+
+@router.get("/api/bills")
+def bills(
+    caller: SeeBills,
+    start: date | None = None,
+    end: date | None = None,
+    search: str = "",
+    to_check: bool = False,
+):
+    """Newest first, up to 300. Without "Everyone's bills", people see only their own."""
+    period = between(start or today(), end or start or today())
+    if search:
+        period = (datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))
+    return caller.db.execute(
+        "SELECT d.id, d.number, d.at, d.party_name, d.total, d.flags, u.name AS made_by, "
+        "       coalesce((SELECT sum(r.total) FROM documents r WHERE r.original_id = d.id), 0)"
+        "         ::bigint AS returned "
+        "FROM documents d JOIN users u ON u.id = d.user_id "
+        "WHERE d.kind = 'sale' AND d.at >= %(start)s AND d.at < %(end)s "
+        "  AND (%(all)s OR d.user_id = %(me)s) AND (NOT %(check)s OR d.flags <> '{}') "
+        "  AND (%(search)s = '' OR strpos(lower(d.number), lower(%(search)s)) > 0 "
+        "       OR strpos(lower(d.party_name), lower(%(search)s)) > 0) "
+        "ORDER BY d.at DESC LIMIT 300",
+        {
+            "start": period[0], "end": period[1], "all": caller.can("billing.bills.view"),
+            "me": caller.user_id, "check": to_check, "search": search.strip(),
+        },
+    ).fetchall()
+
+
+@router.get("/api/bills/{bill_id}")
+def bill(bill_id: UUID, caller: SeeBills):
+    found = documents.load(caller, bill_id, "sale")
+    if not caller.can("billing.bills.view") and found["user_id"] != caller.user_id:
+        raise HTTPException(404, "Not found")
+    return found
+
+
+# ---- Returns ----
+
+
+class ReturnLine(BaseModel):
+    line: int
+    qty: Qty
+
+
+class Return(BaseModel):
+    id: UUID
+    bill_id: UUID
+    lines: Annotated[list[ReturnLine], Field(min_length=1, max_length=500)]
+    refunds: Annotated[list[Payment], Field(max_length=6)] = []
+    note: Note = ""
+
+
+@router.get("/api/returns")
+def returns(
+    start: date, end: date, caller: Annotated[Caller, needs("billing.returns.view")]
+):
+    return caller.db.execute(
+        "SELECT d.id, d.number, d.at, d.party_name, d.total, d.note, o.number AS bill, "
+        "       u.name AS made_by "
+        "FROM documents d JOIN documents o ON o.id = d.original_id JOIN users u ON u.id = d.user_id "
+        "WHERE d.kind = 'sale_return' AND d.at >= %s AND d.at < %s ORDER BY d.at DESC",
+        between(start, end),
+    ).fetchall()
+
+
+@router.get("/api/returns/{return_id}")
+def one_return(return_id: UUID, caller: Annotated[Caller, needs("billing.returns.view")]):
+    return documents.load(caller, return_id, "sale_return")
+
+
+class ReturnPreview(BaseModel):
+    bill_id: UUID
+    lines: Annotated[list[ReturnLine], Field(min_length=1, max_length=500)]
+
+
+@router.post("/api/returns/preview")
+def preview_return(body: ReturnPreview, caller: Annotated[Caller, needs("billing.returns.edit")]):
+    """What the goods are worth, so that the screen can show the refund before saving."""
+    lines, rounding = documents.lines_to_return(
+        caller, find_bill(caller, body.bill_id), {one.line: one.qty for one in body.lines}
+    )
+    return {"total": sum(line.tax.total for line in lines) + rounding}
+
+
+def find_bill(caller: Caller, bill_id: UUID) -> dict:
+    found = caller.db.execute(
+        "SELECT * FROM documents WHERE id = %s AND kind = 'sale'", (bill_id,)
+    ).fetchone()
+    if not found:
+        raise HTTPException(404, "No such bill")
+    return found
+
+
+@router.post("/api/returns", status_code=201)
+def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.edit")]):
+    """Take goods back. What is not refunded now comes off the customer's dues."""
+    request_hash = fingerprint(body)
+    if done := documents.saved_before(caller, body.id, request_hash):
+        return done
+    lock(caller, body.bill_id)
+    original = find_bill(caller, body.bill_id)
+    lines, rounding = documents.lines_to_return(
+        caller, original, {one.line: one.qty for one in body.lines}
+    )
+    now = datetime.now(UTC)
+    saved = documents.save(caller, {
+        "id": body.id, "store_id": original["store_id"], "kind": "sale_return",
+        "number": documents.next_number(caller, "CN", now), "at": now,
+        "party_id": original["party_id"], "party_name": original["party_name"],
+        "party_gstin": original["party_gstin"], "place": original["place"],
+        "gst_scheme": original["gst_scheme"], "original_id": original["id"],
+        "round_off": rounding, "note": body.note, "request_hash": request_hash,
+    }, lines)
+    refunded = sum(refund.amount for refund in body.refunds)
+    if refunded > saved["total"]:
+        raise HTTPException(422, "The refund is more than the goods returned")
+    for refund in body.refunds:
+        record(
+            caller, original["store_id"], refund.method, -refund.amount, "refund",
+            document_id=body.id,
+        )
+    if refunded < saved["total"]:
+        if not original["party_id"]:
+            raise HTTPException(422, "This bill has no customer, so refund the full amount")
+        add_entry(
+            caller, original["party_id"], refunded - saved["total"], "document",
+            document_id=body.id,
+        )
+    return saved

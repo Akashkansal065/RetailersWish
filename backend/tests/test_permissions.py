@@ -1,8 +1,11 @@
+import re
+
 import pytest
 from conftest import PASSWORD
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from app import main
 from app.main import app
 from app.permissions import ALL, HISTORY_NEEDS
 
@@ -13,10 +16,12 @@ ID = "00000000-0000-0000-0000-000000000000"
 
 def permission_of(route):
     calls = [d.call for d in route.dependant.dependencies]
-    return next((c.permission for c in calls if hasattr(c, "permission")), None)
+    return next((c.permissions for c in calls if hasattr(c, "permissions")), None)
 
 
-ROUTES = [r for r in app.routes if isinstance(r, APIRoute)]
+ROUTES = [
+    route for owner in (app, *main.ROUTERS) for route in owner.routes if isinstance(route, APIRoute)
+]
 GUARDED = [
     (method, route.path, permission_of(route))
     for route in ROUTES if permission_of(route) for method in sorted(route.methods)
@@ -24,7 +29,7 @@ GUARDED = [
 
 
 def url(path):
-    return path.replace("{user_id}", ID).replace("{store_id}", ID).replace("{role_id}", ID)
+    return re.sub(r"\{\w+\}", ID, path)
 
 
 def staff_with(shop, *permissions):
@@ -38,13 +43,24 @@ def new_user(shop, role, username="x1"):
     return {"username": username, "name": "X", "role_id": shop.role(role), "password": PASSWORD}
 
 
+def test_the_lists_above_cover_the_whole_server():
+    published = {
+        (method.upper(), path) for path, methods in app.openapi()["paths"].items()
+        for method in methods
+    }
+    assert {(method, r.path) for r in ROUTES for method in r.methods} == published
+    assert len(published) > 40
+
+
 def test_no_route_was_left_without_a_permission():
     open_routes = {r.path for r in ROUTES if not permission_of(r)}
     assert open_routes == NO_SIGN_IN | ANY_SIGNED_IN
 
 
 def test_every_permission_guards_something():
-    assert {permission for _, _, permission in GUARDED} == ALL
+    # These two change what a route shows or records, and have their own tests.
+    inside_routes = {"items.cost.view", "billing.discounts.edit"}
+    assert frozenset().union(*(needed for _, _, needed in GUARDED)) == ALL - inside_routes
 
 
 def test_every_route_needs_a_sign_in(server):
@@ -59,10 +75,10 @@ def test_every_route_needs_a_sign_in(server):
 def test_one_permission_opens_only_its_own_routes(shop, permission):
     person = staff_with(shop, permission)
     held = set(person.get("/api/me").json()["permissions"])
-    assert held == {permission, permission.replace(".edit", ".view")}
+    assert held == {permission, permission.replace(".edit", ".view")} & ALL
     for method, path, needed in GUARDED:
         status = person.request(method, url(path), json={}).status_code
-        assert (status != 403) == (needed in held), f"{method} {path} gave {status}"
+        assert (status != 403) == bool(needed & held), f"{method} {path} gave {status}"
 
 
 def test_new_business_has_starter_roles(shop):
@@ -93,7 +109,7 @@ def test_every_logged_table_has_a_history_permission(admin):
     logged = admin.execute(
         "SELECT tgrelid::regclass::text FROM pg_trigger WHERE tgname = 'log_change'").fetchall()
     assert {table for (table,) in logged} == set(HISTORY_NEEDS)
-    assert set(HISTORY_NEEDS.values()) <= ALL
+    assert set().union(*HISTORY_NEEDS.values()) <= ALL
 
 
 def test_manager_cannot_reach_above_their_own_access(shop):
@@ -152,5 +168,5 @@ def test_role_changes_are_in_the_history(shop):
     shop.owner.patch(f"/api/roles/{cashier}", json={"permissions": ["stores.list.view"]})
     entry = shop.owner.get("/api/changes?limit=1").json()[0]
     assert (entry["table_name"], entry["by"]) == ("roles", "Anita")
-    assert entry["before"] == {"permissions": ["business.details.view", "stores.list.view"]}
+    assert "billing.counter.edit" in entry["before"]["permissions"]
     assert entry["after"] == {"permissions": ["stores.list.view"]}

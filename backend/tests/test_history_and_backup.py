@@ -67,13 +67,13 @@ def test_even_the_database_owner_is_stopped(shop, admin, statement):
         admin.execute(statement)
 
 
-def test_every_business_table_is_logged(admin):
-    """Fails when a later migration adds a table and forgets the change log."""
-    unlogged = {"sessions", "change_log"}
+def test_every_business_table_is_logged_or_never_edited(admin):
+    """Fails when a later migration adds a table and forgets to protect its history."""
+    unlogged = {"sessions", "change_log", "number_series"}
     missing = admin.execute(
         "SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid "
         "WHERE c.relkind IN ('r', 'p') AND a.attname = 'business_id' AND NOT EXISTS ("
-        "  SELECT FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname = 'log_change')"
+        "  SELECT FROM pg_trigger t WHERE t.tgrelid = c.oid AND t.tgname IN ('log_change', 'keep_ledger'))"
     ).fetchall()
     assert {name for (name,) in missing} == unlogged
 

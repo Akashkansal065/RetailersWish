@@ -1,0 +1,373 @@
+"""Items, stock on hand, corrections and the Excel import."""
+
+import csv
+import io
+import zipfile
+from decimal import Decimal, InvalidOperation
+from typing import Annotated
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
+from psycopg.errors import UniqueViolation
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError
+
+from app.core import Caller, lock, needs, only_store, update
+from app.fields import Name, Note, Paise
+
+router = APIRouter()
+
+MAX_FILE = 5_000_000
+MAX_ROWS = 10_000
+
+Barcode = Annotated[
+    str | None,
+    BeforeValidator(lambda value: (value.strip() or None) if isinstance(value, str) else value),
+    Field(max_length=60),
+]
+Unit = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_upper=True, min_length=1, max_length=10)
+]
+Hsn = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^([0-9]{4,8})?$")]
+Rate = Annotated[int, Field(ge=0, le=10000)]
+Level = Annotated[int, Field(ge=0, le=1_000_000_000)]
+
+
+class NewItem(BaseModel):
+    id: UUID = Field(default_factory=uuid4)
+    name: Name
+    barcode: Barcode = None
+    unit: Unit = "PCS"
+    hsn: Hsn = ""
+    gst_bp: Rate = 0
+    price: Paise
+    mrp: Paise | None = None
+    cost: Paise | None = None
+    low_stock: Level = 0
+    opening: Level = 0
+
+
+class ItemEdit(BaseModel):
+    name: Name = None
+    barcode: Barcode = None
+    unit: Unit = None
+    hsn: Hsn = None
+    gst_bp: Rate = None
+    price: Paise = None
+    mrp: Paise | None = None
+    cost: Paise | None = None
+    low_stock: Level = None
+    active: bool = None
+
+
+ViewItems = Annotated[Caller, needs("items.list.view")]
+EditItems = Annotated[Caller, needs("items.list.edit")]
+
+
+def list_items(caller: Caller, active_only: bool) -> list[dict]:
+    """Stock and cost are left out for people who may not see them."""
+    extra = ""
+    if caller.can("items.cost.view"):
+        extra += ", i.cost"
+    if caller.can("stock.levels.view"):
+        extra += ", coalesce(s.qty, 0)::bigint AS stock"
+    return caller.db.execute(
+        "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
+        f"      i.active{extra} "
+        "FROM items i LEFT JOIN ("
+        "  SELECT item_id, sum(qty) AS qty FROM stock_moves GROUP BY item_id"
+        ") s ON s.item_id = i.id WHERE i.active OR NOT %s ORDER BY i.name", (active_only,),
+    ).fetchall()
+
+
+@router.get("/api/items")
+def items(caller: ViewItems, active_only: bool = False):
+    return list_items(caller, active_only)
+
+
+def refuse_cost(caller: Caller, body: BaseModel) -> None:
+    if "cost" in body.model_fields_set and not caller.can("items.cost.view"):
+        raise HTTPException(403, "Your role does not allow setting the cost price")
+
+
+def insert_item(caller: Caller, item: NewItem, store: UUID) -> None:
+    values = item.model_dump(exclude={"opening"}) | {"business_id": caller.business_id}
+    caller.db.execute(
+        f"INSERT INTO items ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
+        list(values.values()),
+    )
+    if item.opening:
+        move(caller, store, item.id, item.opening, "opening")
+
+
+def move(caller: Caller, store: UUID, item_id: UUID, qty: int, kind: str, note: str = "",
+         move_id: UUID | None = None) -> None:
+    caller.db.execute(
+        "INSERT INTO stock_moves (id, business_id, store_id, item_id, qty, kind, note, user_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (move_id or uuid4(), caller.business_id, store, item_id, qty, kind, note, caller.user_id),
+    )
+
+
+@router.post("/api/items", status_code=201)
+def add_item(body: NewItem, caller: EditItems):
+    refuse_cost(caller, body)
+    lock(caller, body.id)
+    if caller.db.execute("SELECT 1 FROM items WHERE id = %s", (body.id,)).fetchone():
+        return {"id": body.id}
+    try:
+        insert_item(caller, body, only_store(caller))
+    except UniqueViolation:
+        raise HTTPException(409, "Another item has this name or barcode") from None
+    return {"id": body.id}
+
+
+@router.patch("/api/items/{item_id}", status_code=204)
+def edit_item(item_id: UUID, body: ItemEdit, caller: EditItems):
+    refuse_cost(caller, body)
+    try:
+        update(caller, "items", item_id, body)
+    except UniqueViolation:
+        raise HTTPException(409, "Another item has this name or barcode") from None
+
+
+# ---- Barcodes ----
+
+
+def ean13(number: int) -> str:
+    """A shop's own barcode. Codes that start with 2 are set aside for use inside a
+    store, so they never clash with a manufacturer's code."""
+    digits = f"200{number:09d}"
+    total = sum(int(digit) * (3 if place % 2 else 1) for place, digit in enumerate(digits))
+    return digits + str(-total % 10)
+
+
+class ItemIds(BaseModel):
+    item_ids: Annotated[list[UUID], Field(min_length=1, max_length=1000)]
+
+
+@router.post("/api/items/barcodes")
+def create_barcodes(body: ItemIds, caller: EditItems):
+    """Give a new barcode to each of these items that has none. Returns all their codes."""
+    lock(caller, "item import")
+    rows = caller.db.execute(
+        "SELECT id, barcode FROM items WHERE id = ANY(%s) ORDER BY name", (body.item_ids,)
+    ).fetchall()
+    for row in rows:
+        while not row["barcode"]:
+            last = caller.db.execute(
+                "INSERT INTO number_series (business_id, prefix, year, last) "
+                "VALUES (%s, 'barcode', '', 1) ON CONFLICT (business_id, prefix, year) "
+                "DO UPDATE SET last = number_series.last + 1 RETURNING last",
+                (caller.business_id,),
+            ).fetchone()["last"]
+            code = ean13(last)
+            done = caller.db.execute(
+                "UPDATE items SET barcode = %s WHERE id = %s "
+                "AND NOT EXISTS (SELECT FROM items WHERE barcode = %s)", (code, row["id"], code),
+            )
+            if done.rowcount:
+                row["barcode"] = code
+    return rows
+
+
+# ---- Import ----
+
+COLUMNS = {
+    "name": "name", "item": "name", "item name": "name",
+    "barcode": "barcode", "unit": "unit", "hsn": "hsn", "hsn code": "hsn",
+    "gst %": "gst_bp", "gst": "gst_bp", "gst rate": "gst_bp",
+    "selling price": "price", "price": "price", "mrp": "mrp",
+    "cost price": "cost", "cost": "cost", "low stock": "low_stock",
+    "opening stock": "opening", "stock": "opening",
+}
+SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000, "opening": 1000}
+
+
+def read_rows(data: bytes) -> list[tuple]:
+    if data.startswith(b"PK"):
+        try:
+            # A small file can unpack into gigabytes, so look before opening it.
+            if sum(f.file_size for f in zipfile.ZipFile(io.BytesIO(data)).infolist()) > 100_000_000:
+                raise HTTPException(413, "The Excel file is too large")
+            sheet = load_workbook(io.BytesIO(data), read_only=True, data_only=True).worksheets[0]
+            rows = []
+            for row in sheet.iter_rows(values_only=True, max_col=40):
+                rows.append(row)
+                if len(rows) > MAX_ROWS + 1:
+                    break
+            return rows
+        except (InvalidFileException, zipfile.BadZipFile, KeyError, ValueError, IndexError):
+            raise HTTPException(422, "This Excel file could not be read") from None
+    try:
+        return list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
+    except (UnicodeDecodeError, csv.Error):
+        raise HTTPException(422, "Use an Excel file (.xlsx) or a CSV file saved as UTF-8") from None
+
+
+def cell(field: str, value):
+    """Turn one cell into what NewItem expects. Excel stores barcodes as numbers."""
+    if field in SCALE:
+        text = str(value).replace(",", "").replace("₹", "").replace("%", "").strip()
+        try:
+            number = Decimal(text) * SCALE[field]
+        except InvalidOperation:
+            raise ValueError(f"'{value}' is not a number") from None
+        if not number.is_finite():
+            raise ValueError(f"'{value}' is not a number")
+        rounded = round(number)
+        if abs(number - rounded) > Decimal("0.0001"):
+            raise ValueError(f"'{value}' has too many decimal places")
+        return rounded
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    text = str(value).strip()
+    if field == "hsn" and isinstance(value, int) and len(text) in (3, 5, 7):
+        return "0" + text  # Excel drops the leading zero of codes such as 0402.
+    return text
+
+
+@router.post("/api/items/import")
+async def import_items(request: Request, caller: EditItems, save: bool = False):
+    """Check an Excel or CSV file, and save it only when every row is good.
+
+    Rows match existing items by barcode, or by name when there is no barcode.
+    """
+    data = bytearray()
+    async for part in request.stream():
+        data += part
+        if len(data) > MAX_FILE:
+            raise HTTPException(413, "The file is larger than 5 MB")
+    return await run_in_threadpool(import_rows, caller, bytes(data), save)
+
+
+def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
+    rows = read_rows(data)
+    header = [str(value or "").strip().lower() for value in (rows[0] if rows else [])]
+    fields = [COLUMNS.get(title) for title in header]
+    if "name" not in fields or "price" not in fields:
+        raise HTTPException(422, "The first row must have the columns Name and Selling price")
+    if len(rows) > MAX_ROWS + 1:
+        raise HTTPException(422, f"Import up to {MAX_ROWS:,} items at a time")
+    if "cost" in fields and not caller.can("items.cost.view"):
+        raise HTTPException(403, "Your role does not allow setting the cost price")
+
+    lock(caller, "item import")
+    existing = caller.db.execute("SELECT id, lower(name) AS name, barcode FROM items").fetchall()
+    by_name = {row["name"]: row["id"] for row in existing}
+    by_barcode = {row["barcode"]: row["id"] for row in existing if row["barcode"]}
+    seen, errors, new, changed = {}, [], [], []
+    for number, row in enumerate(rows[1:], start=2):
+        values = {
+            field: value for field, value in zip(fields, row, strict=False)
+            if field and value is not None and str(value).strip()
+        }
+        if not values:
+            continue
+        try:
+            item = NewItem(**{field: cell(field, value) for field, value in values.items()})
+        except ValidationError as error:
+            first = error.errors()[0]
+            errors.append({"row": number, "problem": f"{first['loc'][0]}: {first['msg']}"})
+            continue
+        except ValueError as error:
+            errors.append({"row": number, "problem": str(error)})
+            continue
+        keys = {("name", item.name.lower())} | ({("barcode", item.barcode)} if item.barcode else set())
+        repeat = next((seen[key] for key in keys if key in seen), None)
+        if repeat:
+            errors.append({"row": number, "problem": f"Same name or barcode as row {repeat}"})
+            continue
+        seen.update(dict.fromkeys(keys, number))
+        same_code, same_name = by_barcode.get(item.barcode), by_name.get(item.name.lower())
+        if same_code and same_name and same_code != same_name:
+            errors.append(
+                {"row": number, "problem": "The name and the barcode belong to two different items"}
+            )
+        elif match := same_code or same_name:
+            changed.append((match, item))
+        else:
+            new.append(item)
+
+    result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "saved": False}
+    if save and not errors:
+        store = only_store(caller)
+        try:
+            for item in new:
+                insert_item(caller, item, store)
+            for item_id, item in changed:
+                # Opening stock is only for new items. Existing stock needs a correction.
+                sent = item.model_dump(include=item.model_fields_set - {"opening", "id"})
+                update(caller, "items", item_id, ItemEdit(**sent))
+        except UniqueViolation:
+            raise HTTPException(
+                409, "Two items would end up with the same name or barcode. Nothing was saved."
+            ) from None
+        result["saved"] = True
+    return result
+
+
+# ---- Stock ----
+
+
+@router.get("/api/stock")
+def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
+    show_cost = caller.can("items.cost.view")
+    rows = caller.db.execute(
+        "SELECT i.id, i.name, i.barcode, i.unit, i.low_stock, i.cost, "
+        "       coalesce(sum(m.qty), 0)::bigint AS stock "
+        "FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id "
+        "GROUP BY i.id HAVING i.active OR coalesce(sum(m.qty), 0) <> 0 ORDER BY i.name"
+    ).fetchall()
+    for row in rows:
+        cost = row.pop("cost")
+        if show_cost:
+            row["value"] = None if cost is None else round(max(row["stock"], 0) * cost / 1000)
+    return rows
+
+
+class Correction(BaseModel):
+    id: UUID
+    item_id: UUID
+    counted: Annotated[int, Field(ge=0, le=1_000_000_000)] | None = None
+    change: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)] | None = None
+    reason: Annotated[Note, Field(min_length=1)]
+
+
+@router.post("/api/stock/corrections", status_code=204)
+def correct_stock(
+    body: Correction, caller: Annotated[Caller, needs("stock.adjustments.edit")]
+):
+    """Give either the counted quantity or the change, with a reason."""
+    if (body.counted is None) == (body.change is None):
+        raise HTTPException(422, "Enter either the counted quantity or the change")
+    lock(caller, body.item_id)
+    if caller.db.execute("SELECT 1 FROM stock_moves WHERE id = %s", (body.id,)).fetchone():
+        return
+    if not caller.db.execute("SELECT 1 FROM items WHERE id = %s", (body.item_id,)).fetchone():
+        raise HTTPException(404, "No such item")
+    change = body.change
+    if change is None:
+        change = body.counted - caller.db.execute(
+            "SELECT coalesce(sum(qty), 0)::bigint AS n FROM stock_moves WHERE item_id = %s",
+            (body.item_id,),
+        ).fetchone()["n"]
+    if change:
+        move(caller, only_store(caller), body.item_id, change, "adjustment", body.reason, body.id)
+
+
+@router.get("/api/stock/moves")
+def stock_moves(
+    caller: Annotated[Caller, needs("stock.adjustments.view")],
+    item_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+):
+    return caller.db.execute(
+        "SELECT m.id, m.at, i.name AS item, i.unit, m.qty, m.kind, m.note, d.number, u.name AS by "
+        "FROM stock_moves m JOIN items i ON i.id = m.item_id JOIN users u ON u.id = m.user_id "
+        "LEFT JOIN documents d ON d.id = m.document_id "
+        "WHERE %(item)s::uuid IS NULL OR m.item_id = %(item)s "
+        "ORDER BY m.at DESC LIMIT %(limit)s", {"item": item_id, "limit": limit},
+    ).fetchall()

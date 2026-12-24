@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from pydantic import BeforeValidator, StringConstraints
+from pydantic import BeforeValidator, Field, StringConstraints
 
 
 def _tidy(change):
@@ -21,3 +21,12 @@ Gstin = Annotated[
     _tidy(str.upper),
     StringConstraints(pattern=r"^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"),
 ]
+Note = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9+ -]{0,20}$")]
+StateCode = Annotated[str, StringConstraints(pattern=r"^([0-9]{2})?$")]
+# Paise, up to 10 crore rupees for one unit, and thousandths, up to 10 lakh units.
+Paise = Annotated[int, Field(ge=0, le=10_000_000_000)]
+Qty = Annotated[int, Field(gt=0, le=1_000_000_000)]
+# The largest amount for one document, 1,000 crore rupees. It keeps every sum exact
+# in the browser, where whole numbers are safe up to about 9,000 times this.
+MAX_AMOUNT = 1_000_000_000_000

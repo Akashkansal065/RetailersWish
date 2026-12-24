@@ -6,6 +6,7 @@ TEST_ADMIN_URL must be a role that may create databases and roles.
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,6 +14,10 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
+
+from app.admin import create_business
+from app.core import financial_year
+from app.taxes import round_off, times
 
 SERVER = os.environ.get("TEST_ADMIN_URL", "postgresql:///postgres")
 APP_HOST = os.environ.get("TEST_APP_HOST", "127.0.0.1")
@@ -70,11 +75,8 @@ class Shop:
     def __init__(self, app):
         self.app = app
         self.code = f"shop-{uuid4().hex[:10]}"
-        done = run_admin(
-            "create-business", "--code", self.code, "--name", "Test Shop",
-            "--owner", "Anita", "--username", "anita",
-        )
-        assert done.returncode == 0, done.stderr
+        with psycopg.connect(os.environ["ADMIN_DATABASE_URL"]) as db:
+            create_business(db, self.code, "Test Shop", "Anita", "anita", PASSWORD)
         self.owner = self.sign_in("anita")
 
     def try_sign_in(self, username, password=PASSWORD):
@@ -102,6 +104,74 @@ class Shop:
         })
         assert reply.status_code == 201, reply.text
         return reply.json()["id"]
+
+    def ok(self, method, path, who=None, **more):
+        reply = (who or self.owner).request(method, path, **more)
+        assert reply.is_success, f"{method} {path}: {reply.status_code} {reply.text}"
+        return reply.json() if reply.content else None
+
+    # ---- Trading helpers. Money is in paise and quantities in thousandths. ----
+
+    def regular_gst(self, gstin="27ABCDE1234F1Z5"):
+        self.ok("PATCH", "/api/business", json={"gst_scheme": "regular", "gstin": gstin})
+
+    def item(self, name, price=10000, gst=0, **more):
+        body = {"id": str(uuid4()), "name": name, "price": price, "gst_bp": gst, **more}
+        self.ok("POST", "/api/items", json=body)
+        return body
+
+    def party(self, kind, name, **more):
+        party_id = str(uuid4())
+        self.ok("POST", f"/api/{kind}s", json={"id": party_id, "name": name, **more})
+        return party_id
+
+    def balance(self, kind, party_id):
+        return self.ok("GET", f"/api/{kind}s/{party_id}")["balance"]
+
+    def stock(self):
+        return {row["name"]: row["stock"] for row in self.ok("GET", "/api/stock")}
+
+    def bill(self, *lines, paid=None, who=None, at=None, party=None, **more):
+        """Make a bill as the counter's device does. A line is (item, qty) or
+        (item, qty, discount). paid is a list of (method, amount), by default all cash."""
+        who = who or self.owner
+        if not hasattr(self, "counter"):
+            self.counter = self.ok(
+                "POST", "/api/counters", who, json={"name": "Front", "device_id": str(uuid4())}
+            )["code"]
+            self.seq = 0
+        self.seq += 1
+        at = at or datetime.now(UTC)
+        business = self.ok("GET", "/api/business")
+        regular = business["gst_scheme"] == "regular"
+        rows, net = [], 0
+        for item, qty, *discount in lines:
+            row = {
+                "item_id": item["id"], "name": item["name"], "hsn": item.get("hsn", ""),
+                "unit": "PCS", "gst_bp": item["gst_bp"] if regular else 0, "qty": qty,
+                "price": item["price"], "discount": discount[0] if discount else 0,
+            }
+            rows.append(row)
+            net += times(row["price"], qty) - row["discount"]
+        total = net + round_off(net)
+        paid = [("cash", total)] if paid is None else paid
+        return {
+            "id": str(uuid4()), "counter": self.counter, "seq": self.seq,
+            "number": f"{self.counter}/{financial_year(at)}/{self.seq:06d}",
+            "at": at.isoformat(), "user_id": self.ok("GET", "/api/me", who)["id"],
+            "party_id": party, "gst_scheme": business["gst_scheme"],
+            "place": business["state_code"], "lines": rows, "round_off": round_off(net),
+            "total": total, "payments": [{"method": m, "amount": a} for m, a in paid if a], **more,
+        }
+
+    def send(self, *bills, who=None):
+        replies = self.ok("POST", "/api/bills", who, json=list(bills))
+        return [reply.get("reason") or reply["status"] for reply in replies]
+
+    def sell(self, *lines, **more):
+        bill = self.bill(*lines, **more)
+        assert self.send(bill, who=more.get("who")) == ["saved"]
+        return bill
 
 
 @pytest.fixture

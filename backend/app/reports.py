@@ -1,0 +1,167 @@
+"""Sales, gross profit and the GST summary."""
+
+from datetime import date
+from typing import Annotated, Literal
+
+from fastapi import APIRouter
+
+from app.core import Caller, between, day_start, needs, today
+
+router = APIRouter()
+
+SIGN = "CASE WHEN d.kind IN ('sale', 'purchase') THEN 1 ELSE -1 END"
+SALES = "d.kind IN ('sale', 'sale_return') AND d.at >= %(start)s AND d.at < %(end)s"
+DAY = "(d.at AT TIME ZONE 'Asia/Kolkata')::date"
+# Interstate bills above this, to people without a GSTIN, are listed one by one in GSTR-1.
+LARGE_B2C = 100_000_00
+
+
+def dates(start: date, end: date) -> dict:
+    first, last = between(start, end)
+    return {"start": first, "end": last}
+
+
+@router.get("/api/reports/today")
+def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
+    start = day_start(today())
+    one = caller.db.execute(
+        "SELECT count(*) FILTER (WHERE kind = 'sale') AS bills, "
+        "  coalesce(sum(total) FILTER (WHERE kind = 'sale'), 0)::bigint AS sales, "
+        "  coalesce(sum(total) FILTER (WHERE kind = 'sale_return'), 0)::bigint AS returns, "
+        "  count(*) FILTER (WHERE flags <> '{}') AS to_check "
+        "FROM documents WHERE at >= %s AND kind IN ('sale', 'sale_return')", (start,),
+    ).fetchone()
+    one["received"] = caller.db.execute(
+        "SELECT method, sum(amount)::bigint AS amount FROM money_entries "
+        "WHERE at >= %s AND kind IN ('sale', 'refund', 'customer_payment') "
+        "GROUP BY method ORDER BY method", (start,),
+    ).fetchall()
+    if caller.can("stock.levels.view"):
+        one["low_stock"] = caller.db.execute(
+            "SELECT count(*) AS n FROM (SELECT FROM items i "
+            "  LEFT JOIN stock_moves m ON m.item_id = i.id WHERE i.active AND i.low_stock > 0 "
+            "  GROUP BY i.id HAVING coalesce(sum(m.qty), 0) <= i.low_stock) low"
+        ).fetchone()["n"]
+    for kind in ("customer", "supplier"):
+        if caller.can(f"{kind}s.list.view"):
+            one[f"{kind}_dues"] = caller.db.execute(
+                "SELECT coalesce(sum(balance), 0)::bigint AS n FROM ("
+                "  SELECT sum(e.amount) AS balance FROM party_entries e "
+                "  JOIN parties p ON p.id = e.party_id WHERE p.kind = %s GROUP BY p.id) b "
+                "WHERE balance > 0", (kind,),
+            ).fetchone()["n"]
+    return one
+
+
+@router.get("/api/reports/sales")
+def sales_report(
+    start: date, end: date, by: Literal["day", "item", "cashier", "payment"],
+    caller: Annotated[Caller, needs("reports.sales.view")],
+):
+    period = dates(start, end)
+    if by == "payment":
+        return caller.db.execute(
+            "SELECT method AS label, sum(amount)::bigint AS total FROM money_entries "
+            "WHERE kind IN ('sale', 'refund') AND at >= %(start)s AND at < %(end)s "
+            "GROUP BY method ORDER BY method", period,
+        ).fetchall()
+    if by == "item":
+        return caller.db.execute(
+            f"SELECT i.name AS label, i.unit, sum({SIGN} * l.qty)::bigint AS qty, "
+            f"       sum({SIGN} * l.total)::bigint AS total "
+            "FROM document_lines l JOIN documents d ON d.id = l.document_id "
+            f"JOIN items i ON i.id = l.item_id WHERE {SALES} "
+            "GROUP BY i.id ORDER BY total DESC, i.name", period,
+        ).fetchall()
+    label = DAY if by == "day" else "u.name"
+    group = DAY if by == "day" else "u.id"
+    return caller.db.execute(
+        f"SELECT {label} AS label, count(*) FILTER (WHERE d.kind = 'sale') AS bills, "
+        "  coalesce(sum(d.total) FILTER (WHERE d.kind = 'sale'), 0)::bigint AS sales, "
+        "  coalesce(sum(d.total) FILTER (WHERE d.kind = 'sale_return'), 0)::bigint AS returns, "
+        f" sum({SIGN} * d.total)::bigint AS total "
+        f"FROM documents d JOIN users u ON u.id = d.user_id WHERE {SALES} "
+        f"GROUP BY {group} ORDER BY 1", period,
+    ).fetchall()
+
+
+@router.get("/api/reports/profit")
+def profit_report(
+    start: date, end: date, by: Literal["day", "item"],
+    caller: Annotated[Caller, needs("reports.profit.view")],
+):
+    """Sales before tax, less what the goods cost. Lines with no known cost are left out
+    of the profit and shown separately."""
+    label = DAY if by == "day" else "i.name"
+    group = DAY if by == "day" else "i.id"
+    return caller.db.execute(
+        f"SELECT {label} AS label, "
+        f"  coalesce(sum({SIGN} * l.taxable) FILTER (WHERE l.cost IS NOT NULL), 0)::bigint AS sales, "
+        f"  coalesce(round(sum({SIGN} * l.cost * l.qty / 1000.0)), 0)::bigint AS cost, "
+        f"  coalesce(sum({SIGN} * l.taxable) FILTER (WHERE l.cost IS NULL), 0)::bigint AS unknown_cost "
+        "FROM document_lines l JOIN documents d ON d.id = l.document_id "
+        f"JOIN items i ON i.id = l.item_id WHERE {SALES} GROUP BY {group} ORDER BY 1", dates(start, end),
+    ).fetchall()
+
+
+@router.get("/api/reports/gst")
+def gst_report(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")]):
+    """The figures an accountant needs for GSTR-1 and GSTR-3B, laid out in that order.
+
+    Purchases are counted by the date on the supplier's bill.
+    """
+    period = dates(start, end) | {"large": LARGE_B2C, "first": start, "last": end}
+    sums = ", ".join(
+        f"sum({SIGN} * l.{part})::bigint AS {part}" for part in ("taxable", "cgst", "sgst", "igst")
+    )
+    plain = ", ".join(f"sum(l.{part})::bigint AS {part}" for part in
+                      ("taxable", "cgst", "sgst", "igst"))
+    joined = "FROM document_lines l JOIN documents d ON d.id = l.document_id "
+    # A return follows its bill: both sit in the same section.
+    large = (
+        "EXISTS (SELECT FROM documents b WHERE b.id = coalesce(d.original_id, d.id) "
+        "AND b.igst > 0 AND b.total > %(large)s)"
+    )
+
+    def listing(kind: str, where: str) -> list[dict]:
+        return caller.db.execute(
+            "SELECT d.number, d.at, d.party_name, d.party_gstin, d.place, d.total, "
+            f"      o.number AS original_number, l.gst_bp, {plain} "
+            f"{joined} LEFT JOIN documents o ON o.id = d.original_id "
+            f"WHERE {SALES} AND d.kind = %(kind)s AND {where} "
+            "GROUP BY d.id, o.number, l.gst_bp ORDER BY d.at, d.number, l.gst_bp",
+            period | {"kind": kind},
+        ).fetchall()
+
+    buyer = "CASE WHEN d.party_gstin IS NULL THEN 'B2C' ELSE 'B2B' END"
+    return {
+        "b2b": listing("sale", "d.party_gstin IS NOT NULL"),
+        "b2b_returns": listing("sale_return", "d.party_gstin IS NOT NULL"),
+        "b2c_large": listing("sale", f"d.party_gstin IS NULL AND {large}"),
+        "b2c_large_returns": listing("sale_return", f"d.party_gstin IS NULL AND {large}"),
+        "b2c": caller.db.execute(
+            f"SELECT d.place, l.gst_bp, {sums} {joined} "
+            f"WHERE {SALES} AND d.party_gstin IS NULL AND NOT {large} "
+            "GROUP BY d.place, l.gst_bp ORDER BY d.place, l.gst_bp", period,
+        ).fetchall(),
+        "hsn": caller.db.execute(
+            f"SELECT {buyer} AS buyer, l.hsn, l.unit, l.gst_bp, sum({SIGN} * l.qty)::bigint AS qty, "
+            f"      {sums} {joined} WHERE {SALES} "
+            "GROUP BY 1, l.hsn, l.unit, l.gst_bp ORDER BY 1, l.hsn, l.gst_bp", period,
+        ).fetchall(),
+        "documents": caller.db.execute(
+            "SELECT d.kind, split_part(d.number, '/', 1) AS series, min(d.number) AS first, "
+            "  max(d.number) AS last, count(*) AS count, "
+            "  max(split_part(d.number, '/', 3)::int) - min(split_part(d.number, '/', 3)::int) "
+            "    + 1 - count(*) AS missing "
+            f"FROM documents d WHERE {SALES} "
+            "GROUP BY d.kind, split_part(d.number, '/', 1), split_part(d.number, '/', 2) "
+            "ORDER BY 1, 3", period,
+        ).fetchall(),
+        "purchases": caller.db.execute(
+            f"SELECT l.gst_bp, {sums} {joined} WHERE "
+            "  (d.kind = 'purchase' AND d.supplier_date BETWEEN %(first)s AND %(last)s) OR "
+            "  (d.kind = 'purchase_return' AND d.at >= %(start)s AND d.at < %(end)s) "
+            "GROUP BY l.gst_bp ORDER BY l.gst_bp", period,
+        ).fetchall(),
+    }

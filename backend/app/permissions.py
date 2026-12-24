@@ -5,26 +5,78 @@ A permission is "feature.tab.action". "view" opens the tab and its data, and
 the routes behind it. Roles belong to each shop and are stored in the database.
 """
 
+def _tab(label, *actions):
+    return {"label": label, "actions": actions}
+
+
 CATALOGUE = {
-    "business": {
-        "label": "Business",
-        "tabs": {"details": {"label": "Details", "actions": ("view", "edit")}},
+    "billing": {
+        "label": "Billing",
+        "tabs": {
+            "counter": _tab("Make bills", "edit"),
+            "bills": _tab("Everyone's bills", "view"),
+            "discounts": _tab("Discounts above the limit", "edit"),
+            "returns": _tab("Customer returns", "view", "edit"),
+        },
     },
-    "stores": {
-        "label": "Stores",
-        "tabs": {"list": {"label": "Store list", "actions": ("view", "edit")}},
+    "items": {
+        "label": "Items",
+        "tabs": {
+            "list": _tab("Items and selling prices", "view", "edit"),
+            "cost": _tab("Cost price", "view"),
+        },
     },
+    "stock": {
+        "label": "Stock",
+        "tabs": {
+            "levels": _tab("Stock on hand", "view"),
+            "adjustments": _tab("Stock movements and corrections", "view", "edit"),
+        },
+    },
+    "purchases": {
+        "label": "Purchases",
+        "tabs": {"bills": _tab("Supplier bills and returns", "view", "edit")},
+    },
+    "customers": {
+        "label": "Customers",
+        "tabs": {
+            "list": _tab("Customers and dues", "view", "edit"),
+            "payments": _tab("Receive payments", "edit"),
+        },
+    },
+    "suppliers": {
+        "label": "Suppliers",
+        "tabs": {
+            "list": _tab("Suppliers and dues", "view", "edit"),
+            "payments": _tab("Pay suppliers", "edit"),
+        },
+    },
+    "money": {
+        "label": "Money",
+        "tabs": {
+            "expenses": _tab("Expenses", "view", "edit"),
+            "closing": _tab("Cash closing", "view", "edit"),
+            "daybook": _tab("Day book", "view"),
+        },
+    },
+    "reports": {
+        "label": "Reports",
+        "tabs": {
+            "sales": _tab("Sales", "view"),
+            "profit": _tab("Gross profit", "view"),
+            "gst": _tab("GST summary", "view"),
+        },
+    },
+    "business": {"label": "Business", "tabs": {"details": _tab("Details", "view", "edit")}},
+    "stores": {"label": "Stores", "tabs": {"list": _tab("Store list", "view", "edit")}},
     "staff": {
         "label": "Staff",
         "tabs": {
-            "people": {"label": "People", "actions": ("view", "edit")},
-            "roles": {"label": "Roles and permissions", "actions": ("view", "edit")},
+            "people": _tab("People", "view", "edit"),
+            "roles": _tab("Roles and permissions", "view", "edit"),
         },
     },
-    "history": {
-        "label": "Change history",
-        "tabs": {"changes": {"label": "Changes", "actions": ("view",)}},
-    },
+    "history": {"label": "Change history", "tabs": {"changes": _tab("Changes", "view")}},
 }
 
 ALL = frozenset(
@@ -35,27 +87,43 @@ ALL = frozenset(
 )
 
 # The change history shows old and new values, so each entry also needs the view
-# permission of the tab that its data belongs to.
+# permission of every tab that its data belongs to. Ledger tables are not listed:
+# they are never edited, so they have no history.
 HISTORY_NEEDS = {
-    "businesses": "business.details.view",
-    "stores": "stores.list.view",
-    "users": "staff.people.view",
-    "roles": "staff.roles.view",
+    "businesses": {"business.details.view"},
+    "stores": {"stores.list.view"},
+    "users": {"staff.people.view"},
+    "roles": {"staff.roles.view"},
+    "items": {"items.list.view"},  # The cost is removed without items.cost.view.
+    "parties": {"customers.list.view", "suppliers.list.view"},
+}
+
+_CASHIER = {
+    "billing.counter.edit", "items.list.view", "stock.levels.view", "customers.list.view",
+    "business.details.view", "stores.list.view",
 }
 
 # Every new business starts with these. All except Owner can be changed.
 STARTER_ROLES = {
     "Owner": ALL,
-    "Manager": {
-        "business.details.view", "stores.list.view", "stores.list.edit",
+    "Manager": _CASHIER | {
+        "billing.bills.view", "billing.discounts.edit", "billing.returns.view",
+        "billing.returns.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
+        "stock.adjustments.edit", "purchases.bills.view", "purchases.bills.edit",
+        "customers.list.edit", "customers.payments.edit", "suppliers.list.view",
+        "suppliers.list.edit", "suppliers.payments.edit", "money.expenses.view",
+        "money.expenses.edit", "money.closing.view", "money.closing.edit", "money.daybook.view",
+        "reports.sales.view", "reports.profit.view", "reports.gst.view", "stores.list.edit",
         "staff.people.view", "staff.people.edit", "staff.roles.view",
     },
-    "Cashier": {"business.details.view", "stores.list.view"},
-    "Accountant": {"business.details.view", "stores.list.view", "history.changes.view"},
+    "Cashier": _CASHIER,
+    "Accountant": {p for p in ALL if p.endswith(".view")} - {
+        "staff.people.view", "staff.roles.view",
+    },
 }
 
 
 def complete(permissions: list[str]) -> list[str]:
-    """Editing a tab is useless without seeing it, so "edit" always brings "view"."""
+    """Editing a tab is useless without seeing it, so "edit" brings "view" where the tab has one."""
     views = {p.removesuffix("edit") + "view" for p in permissions if p.endswith(".edit")}
-    return sorted(views.union(permissions))
+    return sorted((views & ALL).union(permissions))

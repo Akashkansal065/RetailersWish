@@ -34,18 +34,23 @@ def ask_password() -> str:
     return password
 
 
-def create_business(db, args) -> None:
+def run_create_business(db, args) -> None:
     code = clean(ShopCode, args.code, "Shop code")
     username = clean(Username, args.username, "Username")
     name = clean(Name, args.name, "Name")
     owner = clean(Name, args.owner, "Owner")
-    password = ask_password()
     try:
-        business = db.execute(
-            "INSERT INTO businesses (code, name) VALUES (%s, %s) RETURNING id", (code, name)
-        ).fetchone()[0]
+        create_business(db, code, name, owner, username, ask_password())
     except psycopg.errors.UniqueViolation:
         sys.exit(f"The shop code {code} is already taken")
+    print(f"Created {name}. Sign in with shop code {code} and username {username}.")
+
+
+def create_business(db, code: str, name: str, owner: str, username: str, password: str) -> None:
+    """A new shop with one store, the starter roles and one owner."""
+    business = db.execute(
+        "INSERT INTO businesses (code, name) VALUES (%s, %s) RETURNING id", (code, name)
+    ).fetchone()[0]
     db.execute("INSERT INTO stores (business_id, name) VALUES (%s, %s)", (business, name))
     for role, permissions in STARTER_ROLES.items():
         db.execute(
@@ -57,7 +62,6 @@ def create_business(db, args) -> None:
         "SELECT business_id, %s, %s, %s, id FROM roles WHERE business_id = %s AND is_owner",
         (username, owner, hash_password(password), business),
     )
-    print(f"Created {name}. Sign in with shop code {code} and username {username}.")
 
 
 def reset_password(db, args) -> None:
@@ -79,7 +83,7 @@ def main() -> None:
     create = commands.add_parser("create-business")
     for option in ("--code", "--name", "--owner", "--username"):
         create.add_argument(option, required=True)
-    create.set_defaults(run=create_business)
+    create.set_defaults(run=run_create_business)
     reset = commands.add_parser("reset-password")
     for option in ("--code", "--username"):
         reset.add_argument(option, required=True)
