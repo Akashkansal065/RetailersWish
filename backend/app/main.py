@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app import (
     accounts,
     bank,
+    breaches,
     counts,
     deliveries,
     dues,
@@ -32,6 +33,7 @@ from app import (
     parties,
     payroll,
     price_lists,
+    privacy,
     purchases,
     reports,
     sale_orders,
@@ -68,7 +70,7 @@ ROUTERS = [m.router for m in (
     reports, offers, loyalty, stock, serials, counts,
     sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1, gstr2b,
     online, einvoice, employees, payroll, subscriptions, help,
-    medical, price_lists, dues, field, trips,
+    medical, price_lists, dues, field, trips, privacy, breaches,
 )]
 for router in ROUTERS:
     app.include_router(router)
@@ -121,7 +123,7 @@ def me(caller: SignedIn):
         **user, "permissions": sorted(caller.permissions), "store_id": caller.home, "stores": stores,
         # What this person may put into a role, which does not shrink with the plan.
         "may_give": sorted(caller.role_permissions),
-        "subscription": standing(caller), "notices": notices,
+        "subscription": standing(caller), "notices": notices, "privacy": privacy.to_do(caller),
     }
 
 

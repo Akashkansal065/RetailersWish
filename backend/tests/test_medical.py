@@ -97,8 +97,10 @@ def test_a_shop_without_medicines_is_left_alone(shop):
 def test_refills(shop, other_shop):
     medical(shop)
     pill = shop.item("Metformin", 1000)
-    soon = shop.sell((pill, 1000), rx={**RX, "refill_on": str(today() + timedelta(days=5))})
-    shop.sell((pill, 1000), rx={**RX, "refill_on": str(today() + timedelta(days=20))})
+    near = {**RX, "phone": "98110 22222", "refill_on": str(today() + timedelta(days=5))}
+    soon = shop.sell((pill, 1000), rx={**near, "refill_ok": True})
+    shop.sell((pill, 1000), rx=near)  # The patient did not agree to a reminder.
+    shop.sell((pill, 1000), rx={**near, "refill_ok": True, "refill_on": str(today() + timedelta(days=20))})
     found = shop.ok("GET", "/api/medical/refills")
     assert [(row["id"], row["medicines"]) for row in found] == [(soon["id"], "Metformin")]
     path = f"/api/medical/refills/{soon['id']}/done"
@@ -106,6 +108,18 @@ def test_refills(shop, other_shop):
     shop.ok("POST", path)
     shop.ok("POST", path)
     assert shop.ok("GET", "/api/medical/refills") == []
+
+
+def test_a_patient_can_stop_the_reminders(shop):
+    medical(shop)
+    pill = shop.item("Metformin", 1000)
+    rx = {**RX, "phone": "+91 98110-22222", "refill_ok": True, "refill_on": str(today())}
+    shop.sell((pill, 1000), rx=rx)
+    shop.sell((pill, 1000), rx={**rx, "phone": "98110 33333"})
+    shop.ok("POST", "/api/medical/refill-stops", json={"phone": "9811022222"})
+    assert [row["phone"] for row in shop.ok("GET", "/api/medical/refills")] == ["98110 33333"]
+    shop.sell((pill, 1000), rx=rx)  # They agreed again.
+    assert len(shop.ok("GET", "/api/medical/refills")) == 2
 
 
 def test_what_the_counter_gets(shop):

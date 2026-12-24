@@ -134,6 +134,9 @@ class Settings(BaseModel):
     grace_days: Annotated[int, Field(ge=0, le=90)]
     support_phone: Phone
     support_email: Email
+    privacy_name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)]
+    privacy_phone: Phone
+    privacy_email: Email
     seller_name: Name
     seller_address: Address
     seller_gstin: Gstin | None

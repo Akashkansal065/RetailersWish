@@ -136,7 +136,8 @@ await run('distributor', 8126, async ({ server, device, go, save, scan, total, p
   await go(owner, 'Collections');
   await owner.getByText('still has').waitFor();
   await picture(owner, 'collections');
-  await owner.getByRole('button', { name: 'Received' }).click();
+  // The button itself says "Received" as well, so wait for the server.
+  await Promise.all([owner.waitForResponse((reply) => reply.request().method() === 'POST' && reply.url().includes('collections')), owner.getByRole('button', { name: 'Received' }).click()]);
   await table(owner).getByText('Received', { exact: true }).waitFor();
   assert.equal(server.sql("SELECT sum(amount) FROM party_entries WHERE kind = 'payment'"), '-50000');
   await go(owner, 'Make bills');

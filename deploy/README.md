@@ -23,6 +23,7 @@ OWNER_PASSWORD=$(openssl rand -hex 24)
 WEB_PASSWORD=$(openssl rand -hex 24)
 PANEL_PASSWORD=$(openssl rand -hex 24)
 SECRETS_KEY=$(openssl rand -hex 32)
+BACKUP_KEY=$(openssl rand -hex 32)
 END
 chmod 600 .env
 docker compose up -d --build
@@ -30,7 +31,8 @@ docker compose up -d --build
 
 Use your own domains. Keep a copy of `.env` somewhere safe, and never put it on GitHub.
 The backups do not contain `SECRETS_KEY`. Without it, the saved keys (Razorpay, email, SMS, Google, GST)
-cannot be read again and have to be typed in once more.
+cannot be read again and have to be typed in once more. **Without `BACKUP_KEY` no backup can
+be read at all**, so keep that copy apart from the backups.
 
 Then create your own login for the panel. It asks for a password.
 
@@ -48,7 +50,7 @@ Open `https://panel.example.com` and sign in.
    e-invoices, and has room for 3 people and one store. "Complete" has everything.
    **Add-ons:** give those same things a price, and shops on "Basic" can buy them.
 3. **Settings:** the trial, the sign-up page, your phone and email for support, and what
-   goes on your invoices. Ask your accountant about the GST rate and the invoice.
+   goes on your invoices. Also who answers questions about personal data. Ask your accountant about the GST rate and the invoice.
 4. **Keys:** the Razorpay key ID and secret, then press "Check the keys". Start with test
    keys. On Razorpay's site add a webhook with the address and event that this page shows.
 5. **Keys for signing in**, all optional. Without them people use a shop code, username and
@@ -94,7 +96,7 @@ code will do. Most are sold set up this way.
 
 ## Backups
 
-A backup is made every night at 2:00, restored into a temporary database to prove
+A backup is made every night at 2:00, encrypted with `BACKUP_KEY`, restored into a temporary database to prove
 that it works, and kept for 30 days. See the newest result with:
 
 ```sh
@@ -136,14 +138,43 @@ To restore into a new, empty server, install as above, do not create a shop, and
 
 ```sh
 docker compose stop web backup
-docker compose run --rm -T backup sh -c \
-    'pg_restore --clean --if-exists --exit-on-error --single-transaction -d "$ADMIN_DATABASE_URL"' \
+docker compose run --rm -T backup sh -c 'cat > /backups/20270101-203000.dump' \
     < copy-of-backups/20270101-203000.dump
+docker compose run --rm -T backup sh -c \
+    'python -m app.backup decrypt /backups/20270101-203000.dump |
+     pg_restore --clean --if-exists --exit-on-error --single-transaction -d "$ADMIN_DATABASE_URL"'
 docker compose up -d
 ```
 
 Bills that a counter had not sent yet stay on that counter, and it sends them once
 it can reach the server again.
+
+The new server needs the `BACKUP_KEY` of the old one in its `.env`. What was due to be erased
+is erased again in the next night. To change the key, put the new one in front of the old one
+with a comma, and take the old one out after 30 days.
+
+## Personal data (DPDP Act)
+
+The main duties of the Digital Personal Data Protection Act start on 13 May 2027. The software
+does its part. This part is yours:
+
+1. **A lawyer** reads the terms and the privacy notices in `frontend/src/notices.ts`, in English
+   and Hindi. When the wording changes, change the dates there and in `backend/app/privacy.py`,
+   and every owner is asked to accept the terms again.
+2. **Panel, Settings:** who answers questions about personal data.
+3. **The server:** choose a provider with disk encryption and a written data protection
+   agreement, and check that Indian law allows the country it stands in.
+4. **After a breach:** write it down in the panel under "Data breaches" at once, and tell the
+   affected shops from there. The page counts the 72 hours and writes the texts.
+5. Copies of backups outside the server hold erased people too. Delete them after 30 days.
+
+After each good backup the backup service erases what is no longer needed: customers who asked
+for it or stayed away, old prescriptions, names on old bills, closed shops, and logs older than
+a year. `docker compose logs backup` says how much. To run it at once:
+
+```sh
+docker compose run --rm backup python -m app.forget
+```
 
 ## Updating
 
@@ -159,6 +190,9 @@ version the next time its page is opened.
 A server that was set up before the panel existed first needs `PANEL_DOMAIN`,
 `PANEL_PASSWORD` and `SECRETS_KEY` in its `.env`, made as under "Install". Its shops go on
 without an end date until you give them one in the panel.
+
+A server that was set up before the backups were encrypted needs `BACKUP_KEY` in its `.env`,
+also made as under "Install". Older backups can still be read.
 
 ## If someone forgets a password
 

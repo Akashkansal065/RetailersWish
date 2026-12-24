@@ -139,6 +139,7 @@ await run('panel', PORT, async ({ server, visit, go, save, picture, table, done,
   await neha.getByLabel('Phone').fill('98110 22222');
   await neha.getByLabel('Username').fill('neha');
   await neha.getByLabel('Password').fill(PASSWORD);
+  await neha.getByLabel('I am 18 or older').check();
   await picture(neha, 'sign-up');
   await neha.getByRole('button', { name: 'Start free trial' }).click();
   await neha.getByRole('heading', { name: 'Shop admin' }).waitFor();

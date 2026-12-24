@@ -150,7 +150,7 @@ td .plain.link + .plain.link { margin-left: .8rem; }
 .batch input { width: 9rem; }
 .choices { display: grid; gap: .5rem; }
 .choices button { display: grid; gap: .15rem; text-align: left; padding: .75rem; }
-.halves { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; align-items: start; } .halves .card + .card { margin-top: 0; }
+.halves { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 1rem; align-items: start; } .halves > .card + .card { margin-top: 0; }
 .statement th { color: var(--quiet); font-weight: 600; padding-top: .9rem; } .statement td { padding-block: .3rem; } .statement tbody tr + tr td { border-top: 0; }
 .statement .total td { font-weight: 650; border-top: 1px solid var(--line) !important; } .sheet .statement { width: 75%; margin: 0 auto 1em; } #print .statement .total td { border-top: 1px solid #000 !important; }
 .picks { display: grid; gap: .3rem; max-height: 16rem; overflow: auto; }
@@ -174,3 +174,13 @@ label.button.primary { cursor: pointer; }
 @media (max-width: 480px) { .beat .goods li { grid-template-columns: minmax(0, 1fr) auto; gap: .4rem .8rem; } .beat .goods li > :first-child { grid-column: 1 / 3; } .beat .goods .price { text-align: left; } }
 #print .sheet.full { padding: 10mm; font-size: 2.9mm; } #print .sheet.wide { padding: 10mm; font-size: 3mm; } #print .next-page { break-before: page; }
 #print .sheet .register td, #print .sheet .register th { text-align: left; } #print .sheet .lines td small { white-space: normal; } #print .tall td { padding-block: 1em; }
+
+/* The privacy notices and the terms, for anyone and mostly on a phone. */
+.notice { max-width: 46rem; margin: 0 auto; padding: 1.2rem 1rem 4rem; font-size: 1.03rem; line-height: 1.6; } .notice > header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .8rem; margin-bottom: .8rem; }
+.notice h2 { font-size: 1.15rem; } .notice li { margin: .35rem 0; } .notice td { white-space: normal; vertical-align: top; } .notice .card { margin-top: 1.6rem; }
+@media (max-width: 40rem) {
+  .notice thead { display: none; } .notice table, .notice tbody, .notice tr, .notice td { display: block; } .notice tr { padding: .5rem 0; border-bottom: 1px solid var(--line); }
+  .notice td { border: 0; padding: .1rem .8rem; } .notice td:first-child { font-weight: 600; } .notice td:nth-child(n+2)::before { content: attr(data-head) ': '; color: var(--quiet); }
+}
+blockquote { margin: 0; padding: .6rem .8rem; border-left: 3px solid var(--main); background: var(--main-soft); }
+#print .poster { text-align: center; font-size: 5.5mm; } #print .poster .qr { display: block; margin: 8mm auto; } #print .poster h2 { font-size: 1.4em; } #print .poster p { margin: 4mm 0; }

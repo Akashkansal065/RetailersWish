@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, StringConstraints, model_validator
 
-from app import billing, messages, razorpay
+from app import billing, messages, privacy, razorpay
 from app.admin import create_business
 from app.core import Caller, lock, needs, today
 from app.db import act_as, transaction
@@ -38,6 +38,7 @@ class SignUp(BaseModel):
     email: Email = ""
     username: Username
     password: Password
+    agreed: bool = False  # to the terms and the privacy notice, by someone who is 18 or older
 
 
 @router.get("/api/sign-up")
@@ -65,13 +66,15 @@ def belongs(proof: dict, body: SignUp) -> bool:
 
 @router.post("/api/sign-up", status_code=201)
 def sign_up(body: SignUp, request: Request, proof: Held = None):
+    if not body.agreed:
+        raise HTTPException(422, "Please confirm that you are 18 or older and accept the terms and the privacy notice")
     ip, _ = visitor(request)
     with transaction(request.app.state.pool) as db:
         settings = billing.service(db)
         if settings["sign_up"] == "closed":
             raise HTTPException(403, "New shops cannot sign up here. Please contact us.")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended('sign-up', 0))")
-        db.execute("DELETE FROM sign_ups WHERE at < now() - interval '1 day'")
+        db.execute("DELETE FROM sign_ups WHERE at < now() - interval '1 year'")
         lately = db.execute(
             "SELECT count(*) AS everyone, count(*) FILTER (WHERE ip = %s) AS here "
             "FROM sign_ups WHERE at > now() - interval '1 hour'", (ip,),
@@ -89,6 +92,8 @@ def sign_up(body: SignUp, request: Request, proof: Held = None):
         except UniqueViolation:
             raise HTTPException(409, "This shop code is taken. Choose another one.") from None
         db.execute("SELECT start_trial(%s, %s, %s)", (business, body.phone, body.email))
+        db.execute("SELECT set_config('app.business_id', %s, true)", (str(business),))
+        privacy.agree(db, business, body.name, ip)
         db.execute("INSERT INTO sign_ups (ip) VALUES (%s)", (ip,))
         if shown:
             owner = db.execute(

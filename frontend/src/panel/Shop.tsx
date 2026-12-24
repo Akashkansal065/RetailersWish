@@ -12,7 +12,7 @@ interface WholeShop extends Shop {
   owners: { name: string; username: string }[]; addons: { id: string; name: string; paid: number; given: number }[];
   max_users: number | null; max_stores: number | null;
 }
-type Action = 'edit' | 'subscription' | 'addons' | 'payment' | 'block' | 'unblock' | 'close' | 'reopen';
+type Action = 'edit' | 'subscription' | 'addons' | 'payment' | 'block' | 'unblock' | 'close' | 'reopen' | 'erase' | 'keep';
 
 export function ShopPage() {
   const id = location.hash.split('?')[1] ?? '';
@@ -37,10 +37,13 @@ export function ShopPage() {
       {button('block', 'Block', 'shops.block.edit', ['active', 'waiting'].includes(shop.state))}
       {button('unblock', 'Unblock', 'shops.block.edit', shop.state === 'blocked')}
       {button('close', 'Close', 'shops.close.edit', shop.state !== 'closed')}
+      {button('erase', 'Erase its data', 'shops.close.edit', shop.state === 'closed' && !shop.erase_on)}
+      {button('keep', 'Do not erase', 'shops.close.edit', Boolean(shop.erase_on))}
       {button('reopen', 'Open again', 'shops.close.edit', shop.state === 'closed')}
     </>}>
       <p><a href="#/shops">← All shops</a></p>
       {['blocked', 'closed'].includes(shop.state) && <div className="warning">{shop.state === 'blocked' ? 'Blocked' : 'Closed'}: {shop.reason}</div>}
+      {shop.erase_on && <div className="warning">All its data is erased on {day(shop.erase_on)}.</div>}
       <div className="card"><div className="grid">
         <dl className="facts"><dt>State</dt><dd><StandingTag of={shop.standing} /></dd><dt>Plan</dt><dd>{shop.plan}</dd>
           {shop.addons.length > 0 && <><dt>Add-ons</dt><dd>{shop.addons.map((one) => <div key={one.id}>{one.paid + one.given} × {one.name}{one.given > 0 && <small> ({one.paid ? `${one.given} ` : ''}free)</small>}</div>)}</dd></>}
@@ -65,6 +68,8 @@ export function ShopPage() {
       {action === 'payment' && <RecordPayment shop={shop} onClose={() => setAction(undefined)} onSaved={done} />}
       {action === 'block' && <Because title={`Block ${shop.name}?`} label="Block shop" text="Everyone in the shop is stopped at once. Counters without internet can still make bills, and send them once the shop is unblocked." path={`shops/${id}/block`} onClose={() => setAction(undefined)} onDone={done} />}
       {action === 'close' && <Because title={`Close ${shop.name}?`} label="Close shop" text="Nobody can sign in any more. All its data stays, and you can open it again." path={`shops/${id}/close`} onClose={() => setAction(undefined)} onDone={done} />}
+      {action === 'erase' && <EraseShop shop={shop} onClose={() => setAction(undefined)} onSaved={done} />}
+      {action === 'keep' && <Confirm title="Do not erase this shop?" label="Keep its data" text="Nothing is erased. The shop stays closed." onClose={() => setAction(undefined)} action={async () => { await remove(`shops/${id}/erase`); done(); }} />}
       {(action === 'unblock' || action === 'reopen') && (
         <Dialog title={shop.state === 'waiting' ? `Approve ${shop.name}?` : `Let ${shop.name} in again?`} onClose={() => setAction(undefined)}>
           <Form label={shop.state === 'waiting' ? 'Approve' : 'Let them in'} onCancel={() => setAction(undefined)} save={async () => { await post(`shops/${id}/${action}`); done(); }}>
@@ -82,6 +87,13 @@ function Because({ title, label, text, path, onClose, onDone }: { title: string;
 }
 
 interface Dialogs { shop: WholeShop; onClose: () => void; onSaved: () => void }
+
+function EraseShop({ shop, onClose, onSaved }: Dialogs) {
+  const [code, setCode] = useState('');
+  return <Dialog title={`Erase ${shop.name}?`} onClose={onClose}><Form label="Erase in a year" danger onCancel={onClose} save={async () => { await post(`shops/${shop.id}/erase`, { code }); onSaved(); }}>
+    <p>Do this when the owner asks for it. After one year the bills, customers, staff and everything else of this shop are gone for good. Only our own invoices stay. Until then you can change it, and opening the shop again stops it.</p>
+    <Text label={`Type the shop code ${shop.code}`} value={code} onChange={setCode} required autoFocus autoComplete="off" autoCapitalize="none" /></Form></Dialog>;
+}
 
 function EditShop({ shop, onClose, onSaved }: Dialogs) {
   const [name, setName] = useState(shop.name);

@@ -11,10 +11,12 @@ from app.permissions import ALL, HISTORY_NEEDS
 
 NO_SIGN_IN = {"/api/login", "/api/health", "/api/shop/{code}", "/api/shop/{code}/orders",
               "/api/sign-up", "/api/razorpay", "/api/codes", "/api/codes/{code_id}", "/api/proof",
-              "/api/login/proof", "/api/google", "/api/google/back"}
+              "/api/login/proof", "/api/google", "/api/google/back", "/api/privacy", "/api/privacy/{code}",
+              "/api/privacy/{code}/requests"}
 ANY_SIGNED_IN = {"/api/logout", "/api/me", "/api/me/password", "/api/me/pay", "/api/help",
                  "/api/help/{ticket}", "/api/help/{ticket}/close", "/api/screen-problem",
-                 "/api/me/login", "/api/me/codes", "/api/me/addresses", "/api/me/addresses/remove"}
+                 "/api/me/login", "/api/me/codes", "/api/me/addresses", "/api/me/addresses/remove",
+                 "/api/me/data", "/api/privacy-terms"}
 ID = "00000000-0000-0000-0000-000000000000"
 
 

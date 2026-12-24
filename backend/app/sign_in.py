@@ -63,7 +63,7 @@ def why_closed(db: Connection, state: str, reason: str) -> str:
 def record(db: Connection, person: dict, ok: bool, how: str, request: Request) -> None:
     """For the shop's list of sign-ins. Limits this transaction to the person's shop."""
     act_as(db, person["business_id"], person["user_id"])
-    db.execute("DELETE FROM sign_ins WHERE at < now() - interval '180 days'")
+    db.execute("DELETE FROM sign_ins WHERE at < now() - interval '1 year'")
     db.execute(
         "INSERT INTO sign_ins (business_id, user_id, ok, how, ip, device) VALUES (%s, %s, %s, %s, %s, %s)",
         (person["business_id"], person["user_id"], ok, how, *visitor(request)))

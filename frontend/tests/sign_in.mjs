@@ -95,6 +95,7 @@ await run('sign-in', PORT, async ({ server, device, visit, go, save, picture, ta
   await neha.getByLabel('Phone').fill('98110 22222');
   await neha.getByLabel('Username').fill('neha');
   await neha.getByLabel('Password').fill(PASSWORD);
+  await neha.getByLabel('I am 18 or older').check();
   await picture(neha, 'sign-up');
   await button(neha, 'Start free trial').click();
   await neha.getByRole('heading', { name: 'Is this you?' }).waitFor();
@@ -217,6 +218,7 @@ await run('sign-in', PORT, async ({ server, device, visit, go, save, picture, ta
   await imran.getByLabel('Shop name').fill('Khan Medicals');
   await imran.getByLabel('Phone').fill('98110 44444');
   await imran.getByLabel('Password').fill(PASSWORD);
+  await imran.getByLabel('I am 18 or older').check();
   await button(imran, 'Start free trial').click();
   await imran.getByRole('heading', { name: 'Shop admin' }).waitFor();
   assert.equal(messages.length, 0); // Google's word was enough.

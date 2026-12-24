@@ -70,6 +70,7 @@ function SetKey({ item, onClose, onSaved }: { item: Key; onClose: () => void; on
 
 interface Settings {
   sign_up: string; trial_days: number; trial_plan_id: string; grace_days: number; support_phone: string; support_email: string;
+  privacy_name: string; privacy_phone: string; privacy_email: string;
   seller_name: string; seller_address: string; seller_gstin: string | null; gst_bp: number; invoice_prefix: string;
 }
 
@@ -93,6 +94,10 @@ function SettingsForm({ settings, plans, onSaved }: { settings: Settings; plans:
     <h2>How shops reach us</h2>
     <Text label="Support phone" value={form.support_phone} onChange={(support_phone) => set({ support_phone })} type="tel" pattern="[0-9+ \-]{0,20}" />
     <Text label="Support email" value={form.support_email} onChange={(support_email) => set({ support_email })} type="email" />
+    <h2>Questions about personal data</h2>
+    <Text label="Who answers them" value={form.privacy_name} onChange={(privacy_name) => set({ privacy_name })} maxLength={120} hint="On our privacy notice. The law asks us to publish it. Without a phone or email here, the support ones are shown." />
+    <Text label="Phone for data questions" value={form.privacy_phone} onChange={(privacy_phone) => set({ privacy_phone })} type="tel" pattern="[0-9+ \-]{0,20}" />
+    <Text label="Email for data questions" value={form.privacy_email} onChange={(privacy_email) => set({ privacy_email })} type="email" />
     <h2>Our invoices to shops</h2>
     <Text label="Name" value={form.seller_name} onChange={(seller_name) => set({ seller_name })} required maxLength={120} />
     <Field label="Address"><textarea rows={3} maxLength={500} value={form.seller_address} onChange={(event) => set({ seller_address: event.target.value })} /></Field>

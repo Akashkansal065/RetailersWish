@@ -11,6 +11,7 @@ npm run test:books        # average cost, locked months, imports and matching wi
 npm run test:payroll      # attendance, advances and salaries, the same way
 npm run test:panel        # sign-up, paying, the admin areas and the service's panel
 npm run test:sign-in      # codes by SMS, Google, a forgotten password, one phone in two shops
+npm run test:privacy      # notices, consent, requests, breaches
 npm run test:medical      # a medical store
 npm run test:distributor  # a distributor, with a phone on the beat
 ```

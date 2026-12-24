@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { get, patch, post, type Customer, type PriceList } from '../api';
-import { downloadCsv, METHODS, rupees, whatsapp, when } from '../format';
+import { day, downloadCsv, METHODS, rupees, whatsapp, when } from '../format';
 import { ImportDialog } from '../importing';
 import {
   Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
+import { ConsentDialog, EraseDialog } from './Privacy';
+
 export type Kind = 'customer' | 'supplier';
-export interface Party extends Customer { address: string; city: string; pincode: string; active: boolean; balance: number; credit_limit?: number | null; beat_id?: string | null }
+export interface Party extends Customer { address: string; city: string; pincode: string; active: boolean; balance: number; credit_limit?: number | null; beat_id?: string | null; offers?: boolean | null; erase_on?: string | null; erased_at?: string | null }
 interface Entry {
   id: string; at: string; kind: string; amount: number; note: string; by: string; number: string | null;
   document_kind: string | null; document_total: number | null; method: string | null; cancelled: boolean;
@@ -91,6 +93,7 @@ export function PartiesPage({ kind }: { kind: Kind }) {
             { title: 'Phone', get: (row) => row.phone },
             { title: 'GSTIN', get: (row) => row.gstin },
             ...(rows.some((row) => row.points) ? [{ title: 'Points', get: (row: Party) => row.points }] : []),
+            ...(rows.some((row) => row.offers != null) ? [{ title: 'Agreed to offers', get: (row: Party) => (row.offers == null ? '' : row.offers ? 'Yes' : 'No') }] : []),
             { title: kind === 'customer' ? 'Owes the shop' : 'Shop owes', get: (row) => row.balance, kind: 'money' },
           ]} />
       )}
@@ -126,7 +129,7 @@ const entryName = (entry: Entry) => ENTRY[entry.document_kind ?? entry.kind];
 function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => void }) {
   const { me, can } = useMe();
   const { data, error, reload } = useLoad<Party & { entries: Entry[] }>(`${kind}s/${id}`);
-  const [action, setAction] = useState<'edit' | 'pay' | 'points' | Entry | null>(null);
+  const [action, setAction] = useState<'edit' | 'pay' | 'points' | 'offers' | 'erase' | Entry | null>(null);
   const [older, setOlder] = useState<Entry[]>([]);
   if (!data) return <Dialog title={kind === 'customer' ? 'Customer' : 'Supplier'} onClose={onClose}><Loading error={error} /></Dialog>;
   const done = () => { setAction(null); setOlder([]); reload(); };
@@ -143,13 +146,16 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
       <div className="summary">
         <div><p>{[data.phone, data.gstin].filter(Boolean).join(' · ')}</p><p>{[data.address, data.city, data.pincode].filter(Boolean).join(', ')}</p>
           {kind === 'customer' && <p>{data.wholesale && <Tag>Wholesale</Tag>} {data.credit_limit != null && `Credit limit ${rupees(data.credit_limit)}`} {data.credit_days != null && `Pays within ${data.credit_days} days`}</p>}
+          {data.erased_at ? <p><Tag>Erased</Tag></p> : data.erase_on && <p><Tag tone="warn">Erased on {day(data.erase_on)}</Tag></p>}
           {data.drug_licence && <p>Drug licence {data.drug_licence}</p>}</div>
         <div><small>{data.balance < 0 ? 'Advance' : kind === 'customer' ? 'Owes the shop' : 'Shop owes'}</small><strong>{rupees(Math.abs(data.balance))}</strong></div>
       </div>
       <div className="actions">
         {can(`${kind}s.payments.edit`) && <button className="primary" onClick={() => setAction('pay')}>{payText}</button>}
-        {can(`${kind}s.list.edit`) && <button onClick={() => setAction('edit')}>Edit details</button>}
+        {can(`${kind}s.list.edit`) && !data.erased_at && <button onClick={() => setAction('edit')}>Edit details</button>}
         {kind === 'customer' && <button onClick={() => setAction('points')}>Points: {data.points}</button>}
+        {kind === 'customer' && !data.erased_at && <button onClick={() => setAction('offers')}>Offers</button>}
+        {can('privacy.requests.edit') && !data.erase_on && !data.erased_at && <button onClick={() => setAction('erase')}>Erase</button>}
         {kind === 'customer' && data.balance > 0 && <button onClick={() => whatsapp(data.phone, `Dear ${data.name}, ${rupees(data.balance)} is due at ${me.business}. Please pay when you can. Thank you.`)}>Remind on WhatsApp</button>}
         <button onClick={() => downloadCsv(`${data.name} statement.csv`, [['Date', 'Entry', 'Number', 'Amount', 'Balance', 'Note'],
           ...rows.map((row) => [when(row.at), entryName(row), row.number, row.amount / 100, row.balance / 100, row.note])])}>Save statement</button>
@@ -180,6 +186,8 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
         </Dialog>
       )}
       {action === 'points' && <PointsDialog id={id} balance={data.points ?? 0} onClose={done} />}
+      {action === 'offers' && <ConsentDialog customer={data} onClose={() => setAction(null)} />}
+      {action === 'erase' && <EraseDialog party={data} onClose={() => setAction(null)} onDone={done} />}
       {action && typeof action === 'object' && (
         <Confirm title="Cancel this payment?" label="Cancel payment" onClose={() => setAction(null)}
           text={`${rupees(Math.abs(action.amount))} of ${when(action.at)} will be reversed. Both entries stay in the ledger.`}

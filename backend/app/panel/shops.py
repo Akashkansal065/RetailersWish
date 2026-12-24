@@ -25,7 +25,7 @@ Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, m
 
 SHOPS = (
     "SELECT b.id, b.code, b.name, b.gstin, b.state_code, b.created_at, s.state, s.reason, s.trial, s.ends_on, "
-    "  s.contact_phone, s.contact_email, p.name AS plan, p.id AS plan_id, "
+    "  s.contact_phone, s.contact_email, s.erase_on, p.name AS plan, p.id AS plan_id, "
     "  CASE WHEN s.state <> 'active' THEN s.state WHEN s.ends_on IS NULL THEN 'free' "
     "    WHEN subscription_over(s.ends_on) THEN 'ended' "
     "    WHEN s.ends_on < %(today)s THEN 'grace' WHEN s.trial THEN 'trial' ELSE 'paid' END AS standing "
@@ -172,6 +172,32 @@ def close_shop(shop: UUID, body: Block, member: Annotated[Member, needs("shops.c
 @router.post("/api/shops/{shop}/reopen", status_code=204)
 def reopen_shop(shop: UUID, member: Annotated[Member, needs("shops.close.edit")]):
     set_state(member, shop, "active", "", "Opened a closed shop again", {"closed"})
+    member.db.execute("UPDATE subscriptions SET erase_on = NULL WHERE business_id = %s", (shop,))
+
+
+class Erase(BaseModel):
+    code: str  # typed again, because this cannot be undone once the day has come
+
+
+@router.post("/api/shops/{shop}/erase")
+def erase_shop(shop: UUID, body: Erase, member: Annotated[Member, needs("shops.close.edit")]):
+    """The nightly job wipes the shop on that day. The Rules ask to keep data for a year first."""
+    row = find(member, shop)
+    if row["state"] != "closed":
+        raise HTTPException(409, "Close the shop first")
+    if body.code.strip().lower() != row["code"]:
+        raise HTTPException(422, "This is not the shop's code")
+    day = today() + timedelta(days=366)
+    member.db.execute("UPDATE subscriptions SET erase_on = %s WHERE business_id = %s", (day, shop))
+    member.log("Set a day to erase a shop", shop, day=day)
+    return {"erase_on": day}
+
+
+@router.delete("/api/shops/{shop}/erase", status_code=204)
+def keep_shop(shop: UUID, member: Annotated[Member, needs("shops.close.edit")]):
+    find(member, shop)
+    member.db.execute("UPDATE subscriptions SET erase_on = NULL WHERE business_id = %s", (shop,))
+    member.log("Will not erase a shop", shop)
 
 
 class SubscriptionEdit(BaseModel):
@@ -251,6 +277,7 @@ def users(
     member: Annotated[Member, needs("users.list.view")], shop: UUID | None = None, search: str = "",
 ):
     """Up to 300. The search looks at names, usernames, shops and phone numbers."""
+    member.looked("people in the shops", shop)
     return member.db.execute(
         "SELECT u.id, u.name, u.username, u.active, u.blocked_reason, u.removed_at, u.created_at, "
         "  r.name AS role, r.is_owner, CASE WHEN r.is_owner THEN NULL ELSE r.permissions END AS permissions, "
@@ -339,6 +366,7 @@ def sign_ins(
     member: Annotated[Member, needs("logs.signins.view")], shop: UUID | None = None, before_id: int | None = None,
     failed: bool = False,
 ):
+    member.looked("sign-ins", shop)
     return member.db.execute(
         "SELECT i.id, i.at, i.ok, i.how, i.ip, i.device, u.name, b.name AS shop FROM sign_ins i "
         "JOIN users u ON u.id = i.user_id JOIN businesses b ON b.id = i.business_id "
@@ -352,6 +380,7 @@ def changes(
     shop: UUID, member: Annotated[Member, needs("logs.changes.view")], before_id: int | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ):
+    member.looked("a shop's change history", shop)
     return member.db.execute(
         "SELECT c.id, c.at, coalesce(u.name, 'RetailersWish support') AS by, c.action, c.table_name, c.before, c.after "
         "FROM change_log c LEFT JOIN users u ON u.id = c.user_id "
@@ -368,5 +397,5 @@ def team_log(
         "SELECT l.id, l.at, l.action, l.details, l.ip, u.name AS by, b.name AS shop FROM panel_log l "
         "JOIN panel_users u ON u.id = l.user_id LEFT JOIN businesses b ON b.id = l.shop "
         "WHERE (%(shop)s::uuid IS NULL OR l.shop = %(shop)s) AND (%(before)s::bigint IS NULL OR l.id < %(before)s) "
-        "  AND (%(kind)s = 'all' OR l.action NOT IN ('Signed in', 'Signed out')) ORDER BY l.id DESC LIMIT 200",
+        "  AND (%(kind)s = 'all' OR l.action NOT IN ('Signed in', 'Signed out') AND NOT starts_with(l.action, 'Looked at')) ORDER BY l.id DESC LIMIT 200",
         {"shop": shop, "before": before_id, "kind": kind}).fetchall()

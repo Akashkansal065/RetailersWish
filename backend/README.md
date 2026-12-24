@@ -91,6 +91,16 @@ trigger.
 - `app/gstr2b.py` compares purchases with the GSTR-2B file from the GST portal. It was
   written from the published format and has not met a real file yet.
 
+## Personal data
+
+- A new GET route goes into `PERSONAL` in `app/access.py` when it shows names, phones, health or
+  pay, so that opening it is written down. Otherwise it goes into the list in `tests/test_privacy.py`.
+- A new table with personal data needs a line in `SECTIONS` of `app/privacy.py`, so that people
+  can see it, and a step in `app/forget.py`, so that it ends.
+- `python -m app.forget` erases what is no longer needed. Only the database's owner can.
+- When the notice or the terms change, change their dates in `app/privacy.py` and in
+  `frontend/src/notices.ts`.
+
 ## Subscriptions and the panel
 
 The panel (`app/panel`) is a second web server for the people who run the service. It has

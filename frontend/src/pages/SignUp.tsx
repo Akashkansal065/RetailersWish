@@ -21,6 +21,7 @@ export function SignUp({ terms, proof, onBack, onDone }: { terms: Terms; proof?:
   const [sent, setSent] = useState<string>();
   const [username, setUsername] = useState('owner');
   const [password, setPassword] = useState('');
+  const [agreed, setAgreed] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const contact = [terms.support_phone, terms.support_email].filter(Boolean).join(' or ');
   if (waiting) return (
@@ -38,7 +39,7 @@ export function SignUp({ terms, proof, onBack, onDone }: { terms: Terms; proof?:
   async function join() {
     let reply: { waiting: boolean };
     try {
-      reply = await post('sign-up', { shop, code, name, phone, email, username, password });
+      reply = await post('sign-up', { shop, code, name, phone, email, username, password, agreed });
     } catch (problem) {
       if (problem instanceof ApiError && problem.status === 428) setShown(''); // Too old. The next try sends a code.
       setSent(undefined);
@@ -82,6 +83,8 @@ export function SignUp({ terms, proof, onBack, onDone }: { terms: Terms; proof?:
           <Text label="Username" value={username} onChange={setUsername} required pattern="\s*[A-Za-z0-9._\-]{2,40}\s*" title="Letters, digits, dots, dashes" autoCapitalize="none" autoComplete="username" />
           <Text label="Password" type="password" value={password} onChange={setPassword} required minLength={8} autoComplete="new-password" hint="At least 8 characters" />
           {failed && <p className="problem" role="alert">{failed}</p>}
+          <label className="check"><input type="checkbox" required checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+            <span>I am 18 or older and accept the <a href="#/terms" target="_blank" rel="noopener">terms</a> and the <a href="#/privacy" target="_blank" rel="noopener">privacy notice</a></span></label>
         </Form>
       </div>
     </main>

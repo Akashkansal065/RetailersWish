@@ -12,6 +12,7 @@ from fastapi import Cookie, Depends, Header, HTTPException, Request
 from psycopg import Connection
 from pydantic import BaseModel
 
+from app import access
 from app.db import act_as, limit_to_store, transaction
 from app.permissions import ALL, KEPT_AFTER_END, WHOLE_BUSINESS, without_tabs
 from app.security import token_hash
@@ -80,6 +81,8 @@ def signed_in(
             db, found["user_id"], found["business_id"], role["is_owner"], now, by_role, by_plan,
             day_start(ended + timedelta(days=1)) if ended else None, home, store,
         )
+        access.opened(
+            request, db, found["business_id"], found["user_id"], request.client.host if request.client else "")
 
 
 def held_by(role: dict) -> frozenset[str]:

@@ -146,6 +146,7 @@ export function ShopPage({ code }: { code: string }) {
         </li>
       ))}</ul>
       {shown.length > 300 && <p className="quiet">Search to see the rest.</p>}
+      <p><a href={`#/privacy/${code}`}>Privacy notice</a></p>
       {chosen.length > 0 && <footer><span>{chosen.length} {chosen.length === 1 ? 'item' : 'items'}, <b>{rupees(total)}</b></span>
         <button className="primary" onClick={() => setOrdering(true)}>Order</button></footer>}
       {ordering && <Dialog title="Send your order" onClose={() => setOrdering(false)}>
@@ -168,6 +169,7 @@ function SendForm({ code, lines, onClose, onSent }: { code: string; lines: { ite
       <Text label="Phone" value={phone} onChange={setPhone} required type="tel" pattern="[0-9+ \-]{10,20}" autoComplete="tel" />
       <Field label="Address" hint="Leave it empty to collect from the shop"><textarea value={address} maxLength={500} autoComplete="street-address" onChange={(event) => setAddress(event.target.value)} /></Field>
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
+      <p className="quiet">The shop uses this to prepare and deliver your order, and erases it after a year. <a href={`#/privacy/${code}`} target="_blank" rel="noopener">Privacy notice</a></p>
     </Form>
   );
 }

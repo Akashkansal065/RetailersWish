@@ -326,7 +326,7 @@ def test_a_new_address_from_the_owner_closes_the_old_one(server, shop, outbox):
 
 def form(**more):
     return {"shop": "New Shop", "code": f"new-{uuid4().hex[:10]}", "name": "Neha", "phone": "98110 22222",
-            "username": "neha", "password": PASSWORD, **more}
+            "username": "neha", "password": PASSWORD, "agreed": True, **more}
 
 
 def test_sign_up_needs_a_code_and_keeps_the_address(server, outbox):

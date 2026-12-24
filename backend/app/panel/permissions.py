@@ -49,6 +49,10 @@ CATALOGUE = {
             "team": _tab("What our team did", "view"),
         },
     },
+    "privacy": {
+        "label": "Privacy",
+        "tabs": {"breaches": _tab("Data breaches, and telling the shops", "view", "edit")},
+    },
     "service": {
         "label": "Service",
         "tabs": {

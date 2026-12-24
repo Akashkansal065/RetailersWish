@@ -19,6 +19,8 @@ export function PrescriptionForm({ rx, doctors, customer, onClose, onSaved }: {
     doctor: '', doctor_reg: '', doctor_address: '', day: isoDay(), refill_on: null,
   });
   const [days, setDays] = useState<number | null>(null);
+  const [child, setChild] = useState(Boolean(rx?.guardian));
+  const reminds = Boolean(days || form.refill_on);
   const set = (part: Partial<Prescription>) => setForm((old) => ({ ...old, ...part }));
   const name = (doctor: string) => {
     const known = doctors.find((one) => one.doctor.toLowerCase() === doctor.trim().toLowerCase());
@@ -27,7 +29,8 @@ export function PrescriptionForm({ rx, doctors, customer, onClose, onSaved }: {
   return (
     <Dialog title="Doctor and patient" onClose={onClose}>
       <Form label="Add to the bill" onCancel={onClose} save={async () => onSaved({ ...form, patient: form.patient.trim(), doctor: form.doctor.trim(),
-        day: form.day || null, refill_on: days ? isoDay(days) : form.refill_on })}>
+        day: form.day || null, refill_on: days ? isoDay(days) : form.refill_on,
+        refill_ok: reminds && Boolean(form.refill_ok), ...(child ? {} : { guardian: '', guardian_proof: '' }) })}>
         <div className="two">
           <Text label="Patient" value={form.patient} onChange={(patient) => set({ patient })} required maxLength={120} autoFocus={!form.patient} />
           <Text label="Patient's phone" value={form.phone} onChange={(phone) => set({ phone })} type="tel" pattern={PHONE} hint="For the refill reminder" />
@@ -44,6 +47,13 @@ export function PrescriptionForm({ rx, doctors, customer, onClose, onSaved }: {
           <Amount label="Medicine lasts (days)" places={0} value={days} onChange={setDays} max={366}
             hint={days ? `Reminds you before ${day(isoDay(days))}` : form.refill_on ? `Runs out on ${day(form.refill_on)}` : 'Leave empty for no reminder'} />
         </div>
+        {reminds && <label className="check"><input type="checkbox" checked={form.refill_ok ?? false} onChange={(event) => set({ refill_ok: event.target.checked })} /> The patient agrees to a refill reminder. Without this there is none.</label>}
+        <label className="check"><input type="checkbox" checked={child} onChange={(event) => setChild(event.target.checked)} /> The patient is under 18</label>
+        {child && <div className="two">
+          <Text label="Parent or guardian who agrees" value={form.guardian ?? ''} onChange={(guardian) => set({ guardian })} required maxLength={120} />
+          <Text label="How you know them" value={form.guardian_proof ?? ''} onChange={(guardian_proof) => set({ guardian_proof })} required maxLength={120} list="proofs" hint="Never write down the number of an ID" />
+          <datalist id="proofs"><option value="Known customer, an adult" /><option value="Saw their ID" /><option value="DigiLocker" /></datalist>
+        </div>}
       </Form>
     </Dialog>
   );
@@ -138,7 +148,7 @@ export function RefillsPage() {
   const done = (row: Refill) => run(async () => { await post(`medical/refills/${row.id}/done`); reload(); });
   return (
     <Page title="Refill reminders">
-      <p className="quiet">Patients whose medicine runs out within a week, or ran out in the last month. Enter how many days it lasts when you add the doctor and patient to a bill.</p>
+      <p className="quiet">Patients whose medicine runs out within a week, or ran out in the last month. Enter how many days it lasts, and that the patient agrees, when you add the doctor and patient to a bill.</p>
       <Problem text={problem} />
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row) => row.id} empty="Nobody to remind now." columns={[
@@ -146,7 +156,8 @@ export function RefillsPage() {
           { title: 'Patient', get: (row) => row.patient, show: (row) => <>{row.patient}<small>{row.phone}</small></> },
           { title: 'Medicines', get: (row) => row.medicines, show: (row) => <>{row.medicines}<small>Bill {row.number} of {day(row.at)}, {row.doctor}</small></> },
           ...(can('medical.refills.edit') ? [{ title: ' ', get: () => '', show: (row: Refill) => <div className="actions">
-            {row.phone && <button onClick={() => whatsapp(row.phone, `Dear ${row.patient}, your medicines from ${me.business} may run out around ${day(row.refill_on)}. Reply here or visit us for a refill, and bring your prescription.`)}>WhatsApp</button>}
+            {row.phone && <button onClick={() => whatsapp(row.phone, `Dear ${row.patient}, your medicines from ${me.business} may run out around ${day(row.refill_on)}. Reply here or visit us for a refill, and bring your prescription. Reply STOP for no more reminders.`)}>WhatsApp</button>}
+            {row.phone && <button disabled={busy} onClick={() => void run(async () => { await post('medical/refill-stops', { phone: row.phone }); reload(); })}>Stop reminding</button>}
             <button disabled={busy} onClick={() => void done(row)}>Done</button></div> }] : []),
         ]} />
       )}

@@ -104,7 +104,8 @@ def counter_data(caller: Counter, code: str):
     ).fetchone()["number"]
     return {
         "business": caller.db.execute(
-            "SELECT name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
+            "SELECT code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
+            "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy, "
             "       point_spend, point_value, upi_id, medical, distributor, rx_ask "
             "FROM businesses"
         ).fetchone(),

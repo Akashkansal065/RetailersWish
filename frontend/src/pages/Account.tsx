@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { post } from '../api';
 import { asAddress, backFromGoogle, CodeForm, GoogleLink, loadProof, type Proof, type Ways } from '../codes';
 import { Dialog, Form, Loading, Page, Problem, Tag, Text, useAction, useLoad, useMe } from '../ui';
+import { MyDataDialog } from './Privacy';
 
 interface Login {
   email: string | null; email_proven: boolean; phone: string | null; phone_proven: boolean; google_email: string | null;
@@ -18,6 +19,7 @@ export function AccountPage() {
   const [proof, setProof] = useState<Proof>();
   const google = useAction();
   const [trouble, setTrouble] = useState('');
+  const [mine, setMine] = useState(false);
   useEffect(() => {
     const back = backFromGoogle();
     if (back?.problem) setTrouble(back.problem);
@@ -44,6 +46,8 @@ export function AccountPage() {
           <ChangePassword login={data} onSaved={reload} />
         </>}
       </div>
+      <div className="card narrow"><h2>Your personal data</h2><p>See what is kept about you.</p><button onClick={() => setMine(true)}>What we hold about you</button></div>
+      {mine && <MyDataDialog onClose={() => setMine(false)} />}
       {data && adding && <AddAddress kind={adding} login={data} onClose={close} onSaved={saved} />}
       {data && proof && <Dialog title="Connect Google" onClose={close}><Sure login={data} label="Connect" onClose={close}
         action={async (password) => { await post('me/addresses', { password }); saved(); }}><p>You can then sign in as <b>{me.name}</b> with the Google account <b>{proof.address}</b>.</p></Sure></Dialog>}

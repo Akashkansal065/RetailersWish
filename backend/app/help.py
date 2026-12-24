@@ -34,6 +34,7 @@ class Question(BaseModel):
     id: UUID
     subject: Name
     text: Message
+    privacy: bool = False  # about the person's own data, which has to be answered within 90 days
 
 
 @router.post("/api/help", status_code=204)
@@ -46,8 +47,8 @@ def ask(body: Question, caller: SignedIn):
     if today >= PER_DAY:
         raise HTTPException(429, "Your shop asked many questions today. Please add to one of them.")
     caller.db.execute(
-        "INSERT INTO tickets (id, business_id, user_id, subject) VALUES (%s, %s, %s, %s)",
-        (body.id, caller.business_id, caller.user_id, body.subject),
+        "INSERT INTO tickets (id, business_id, user_id, subject, privacy) VALUES (%s, %s, %s, %s, %s)",
+        (body.id, caller.business_id, caller.user_id, body.subject, body.privacy),
     )
     write(caller, body.id, body.text)
 
