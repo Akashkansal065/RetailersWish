@@ -166,6 +166,9 @@ def close_cash(body: Closing, caller: Annotated[Caller, needs("money.closing.edi
 def daybook(start: date, end: date, caller: Annotated[Caller, needs("money.daybook.view")]):
     """Every rupee in and out. A large period returns its newest 2,000 entries."""
     period = between(start, end)
+    # The amounts must add up for everyone, but who got a salary is not for everyone.
+    staff = [account for account, tab in (("salary", "salaries"), ("advance", "advances"))
+             if caller.can(f"staff.{tab}.view")]
     return {
         "totals": caller.db.execute(
             "SELECT method, coalesce(sum(amount) FILTER (WHERE amount > 0), 0)::bigint AS money_in, "
@@ -174,13 +177,15 @@ def daybook(start: date, end: date, caller: Annotated[Caller, needs("money.daybo
         ).fetchall(),
         "entries": caller.db.execute(
             "SELECT m.id, m.at, m.kind, m.method, m.amount, m.category, m.note, u.name AS by, "
-            "       d.number, coalesce(p.name, d.party_name, '') AS party, "
+            "       d.number, coalesce(p.name, d.party_name, w.name, '') AS party, "
             "       s.name AS store "
             "FROM money_entries m JOIN users u ON u.id = m.user_id "
             "JOIN stores s ON s.id = m.store_id "
             "LEFT JOIN documents d ON d.id = m.document_id "
             "LEFT JOIN party_entries e ON e.id = m.party_entry_id "
             "LEFT JOIN parties p ON p.id = e.party_id "
-            "WHERE m.at >= %s AND m.at < %s ORDER BY m.at DESC, m.seq DESC LIMIT 2000", period,
+            "LEFT JOIN staff_entries f ON f.id = coalesce(m.reverses, m.id) AND f.account = ANY (%s) "
+            "LEFT JOIN employees w ON w.id = f.employee_id "
+            "WHERE m.at >= %s AND m.at < %s ORDER BY m.at DESC, m.seq DESC LIMIT 2000", (staff, *period),
         ).fetchall(),
     }

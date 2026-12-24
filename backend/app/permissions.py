@@ -57,6 +57,7 @@ CATALOGUE = {
             "payments": _tab("Receive payments", "edit"),
             "limits": _tab("Prices, credit limits, and credit above the limit", "edit"),
             "points": _tab("Loyalty point corrections", "edit"),
+            "prices": _tab("Price lists", "view", "edit"),
         },
     },
     "suppliers": {
@@ -64,6 +65,22 @@ CATALOGUE = {
         "tabs": {
             "list": _tab("Suppliers and dues", "view", "edit"),
             "payments": _tab("Pay suppliers", "edit"),
+        },
+    },
+    "medical": {
+        "label": "Medical store",
+        "tabs": {
+            "register": _tab("Prescription and Schedule H1 register", "view"),
+            "refills": _tab("Refill reminders", "view", "edit"),
+        },
+    },
+    "field": {
+        "label": "Distribution",
+        "tabs": {
+            "orders": _tab("Take orders and collect money on own beats", "edit"),
+            "beats": _tab("Beats, and everyone's visits", "view", "edit"),
+            "collections": _tab("Money that salespeople collected", "view", "edit"),
+            "trips": _tab("Loading sheets and trips", "view", "edit"),
         },
     },
     "money": {
@@ -85,6 +102,7 @@ CATALOGUE = {
             "books": _tab("Profit and loss, balance sheet", "view"),
             "tally": _tab("Tally export", "view"),
             "commission": _tab("Sales and commission by salesperson", "view"),
+            "dues": _tab("Dues by age", "view"),
         },
     },
     "business": {"label": "Business", "tabs": {"details": _tab("Details", "view", "edit")}},
@@ -94,9 +112,19 @@ CATALOGUE = {
         "tabs": {
             "people": _tab("People", "view", "edit"),
             "salespeople": _tab("Salespeople", "view", "edit"),
+            "employees": _tab("Employees, without their pay", "view", "edit"),
+            "attendance": _tab("Attendance", "view", "edit"),
+            "advances": _tab("Advances to staff", "view", "edit"),
+            "salaries": _tab("Salaries and payslips", "view", "edit"),
             "roles": _tab("Roles and permissions", "view", "edit"),
+            "signins": _tab("Sign-ins, and signing people out", "view", "edit"),
         },
     },
+    "subscription": {
+        "label": "Subscription",
+        "tabs": {"plan": _tab("Plan, payments and invoices", "view", "edit")},
+    },
+    "help": {"label": "Help", "tabs": {"requests": _tab("Everyone's questions to support", "view")}},
     "history": {"label": "Change history", "tabs": {"changes": _tab("Changes", "view")}},
 }
 
@@ -113,8 +141,19 @@ WHOLE_BUSINESS = frozenset({
     "business.details.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
     "money.accounts.view", "money.accounts.edit", "money.bank.view", "money.bank.edit",
     "reports.books.view", "reports.tally.view",
-    "history.changes.view",
+    "history.changes.view", "staff.signins.view", "staff.signins.edit",
+    "subscription.plan.view", "subscription.plan.edit", "help.requests.view",
 })
+
+# A plan can never leave these tabs out. Without them nobody could run the shop or pay.
+IN_EVERY_PLAN = frozenset({
+    "billing.counter", "billing.bills", "items.list", "business.details", "stores.list",
+    "staff.people", "staff.roles", "staff.signins", "subscription.plan", "help.requests",
+    "history.changes",
+})
+
+# After the subscription has ended people can still look at everything, and do only this.
+KEPT_AFTER_END = frozenset({"subscription.plan.edit", "staff.signins.edit"})
 
 # The change history shows old and new values, so each entry also needs the view
 # permission of every tab that its data belongs to. Ledger tables are not listed:
@@ -126,10 +165,16 @@ HISTORY_NEEDS = {
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
     "salespeople": {"staff.salespeople.view"},
+    "employees": {"staff.employees.view", "staff.advances.view"},
     "batches": {"stock.batches.view"},
     "accounts": {"money.accounts.view"},
     "offers": {"billing.offers.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
+    "subscriptions": {"subscription.plan.view"},
+    "plan_payments": {"subscription.plan.view"},
+    "price_lists": {"customers.prices.view"},
+    "price_list_items": {"customers.prices.view"},
+    "beats": {"field.beats.view"},
 }
 
 _CASHIER = {
@@ -138,6 +183,9 @@ _CASHIER = {
     "billing.orders.view", "billing.orders.edit", "billing.deliveries.view",
     "billing.deliveries.edit",
 }
+
+# Added when a shop says that it is a distributor.
+FIELD_SALESPERSON = {"field.orders.edit"}
 
 # Every new business starts with these. All except Owner can be changed.
 STARTER_ROLES = {
@@ -158,10 +206,20 @@ STARTER_ROLES = {
         "reports.sales.view", "reports.profit.view", "reports.gst.view", "reports.commission.view",
         "staff.salespeople.view", "staff.salespeople.edit", "stores.list.edit",
         "staff.people.view", "staff.people.edit", "staff.roles.view",
+        # Not the salaries. An owner who wants a manager to pay them can add that.
+        "staff.employees.view", "staff.employees.edit", "staff.attendance.view",
+        "staff.attendance.edit", "staff.advances.view", "staff.advances.edit",
+        "medical.register.view", "medical.refills.view", "medical.refills.edit",
+        "customers.prices.view", "customers.prices.edit", "reports.dues.view",
+        "field.orders.edit", "field.beats.view", "field.beats.edit", "field.collections.view",
+        "field.collections.edit", "field.trips.view", "field.trips.edit",
     },
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {
         "staff.people.view", "staff.roles.view", "staff.salespeople.view",
+        "staff.signins.view", "help.requests.view",
+        # What patients take is not an accountant's business.
+        "medical.register.view", "medical.refills.view",
     } | {"money.accounts.edit", "money.bank.edit"},
 }
 
@@ -170,3 +228,9 @@ def complete(permissions: list[str]) -> list[str]:
     """Editing a tab is useless without seeing it, so "edit" brings "view" where the tab has one."""
     views = {p.removesuffix("edit") + "view" for p in permissions if p.endswith(".edit")}
     return sorted((views & ALL).union(permissions))
+
+
+def without_tabs(permissions: frozenset[str], left_out: list[str]) -> frozenset[str]:
+    """Take away the tabs, given as "feature.tab", that a plan does not have."""
+    gone = set(left_out) - IN_EVERY_PLAN
+    return frozenset(one for one in permissions if one.rsplit(".", 1)[0] not in gone)

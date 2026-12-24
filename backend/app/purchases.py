@@ -20,7 +20,7 @@ from app.core import (
     one_store,
 )
 from app.documents import Line
-from app.fields import MAX_AMOUNT, Note, Paise, Qty
+from app.fields import MAX_AMOUNT, Free, Note, Paise, Qty
 from app.money import Payment, record
 from app.parties import add_entry, find_party
 from app.sales import ReturnLine
@@ -37,6 +37,7 @@ Edit = Annotated[Caller, needs("purchases.bills.edit")]
 class PurchaseLine(BaseModel):
     item_id: UUID
     qty: Qty
+    free: Free = 0  # such as the one in 10 + 1
     price: Paise  # of one unit, before tax
     discount: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0
     gst_bp: Annotated[int, Field(ge=0, le=10000)]
@@ -95,7 +96,8 @@ def add_purchase(body: Purchase, caller: Edit):
     business = caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, name, hsn, unit, cost, price, mrp, tracks_batches FROM items WHERE id = ANY(%s)",
+            "SELECT id, name, hsn, unit, cost, price, mrp, tracks_batches, tracks_serials "
+            "FROM items WHERE id = ANY(%s)",
             ([line.item_id for line in body.lines],),
         )
     }
@@ -104,6 +106,8 @@ def add_purchase(body: Purchase, caller: Edit):
         item = items.get(line.item_id)
         if not item:
             raise HTTPException(422, f"Line {number} has an unknown item")
+        if line.free and item["tracks_serials"]:
+            raise HTTPException(422, f"Enter the free {item['name']} on its own line, at no price")
         gross = times(line.price, line.qty)
         if line.discount > gross:
             raise HTTPException(422, f"The discount on {item['name']} is more than its price")
@@ -117,7 +121,8 @@ def add_purchase(body: Purchase, caller: Edit):
             batch = batch_for(caller, line.item_id, line.batch, price, mrp)
         lines.append(Line(
             number, line.item_id, item["name"], item["hsn"], item["unit"], line.gst_bp, line.qty,
-            line.price, line.discount, tax, divide(spent * 1000, line.qty), batch,
+            line.price, line.discount, tax, divide(spent * 1000, line.qty + line.free), batch,
+            free=line.free,
         ))
     difference = body.total - sum(line.tax.total for line in lines)
     if abs(difference) > 1000:

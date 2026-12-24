@@ -3,6 +3,9 @@
 An item with batches keeps its stock per batch. When nobody says which batch goods
 came from, the one that expires first goes first. Goods that come back go to the
 batches they left from.
+
+Tablets sold loose are a fraction of a strip, which thousandths cannot always hold: one
+of fifteen is 0.0667. So a batch of strips always settles on a whole number of tablets.
 """
 
 from dataclasses import dataclass
@@ -16,6 +19,7 @@ from pydantic import BaseModel, StringConstraints
 
 from app.core import Caller, every_store, needs, today, update
 from app.fields import Paise
+from app.taxes import divide
 
 router = APIRouter()
 
@@ -30,6 +34,7 @@ class Move:
     qty: int
     batch: UUID | None = None
     id: UUID | None = None  # of the movement, to recognise a repeat
+    line: int | None = None  # of the document that moved it
 
 
 def enter(
@@ -38,24 +43,26 @@ def enter(
     """Write movements. back_from is the bill or transfer that these goods return from."""
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, tracks_batches, cost FROM items WHERE NOT is_service AND id = ANY(%s)",
+            "SELECT id, tracks_batches, cost, pack FROM items WHERE NOT is_service AND id = ANY(%s)",
             ([move.item_id for move in moves],),
         )
     }
     moves = [move for move in moves if move.item_id in items]
     tracked = {one["id"] for one in items.values() if one["tracks_batches"]}
-    rows, taken = [], {}
+    rows, taken, settled = [], {}, {}
     for move in moves:
         if move.item_id not in tracked or move.batch:
             pieces = [(move.batch if move.item_id in tracked else None, move.qty)]
         else:
             pieces = split(caller, store, move, back_from, taken)
+        if (pack := items[move.item_id]["pack"]) > 1:
+            pieces = whole_tablets(caller, store, move.item_id, pack, pieces, settled)
         for place, (batch, qty) in enumerate(pieces):
             if qty:
                 rows.append({
                     "id": move.id if move.id and place == 0 else uuid4(),
                     "business_id": caller.business_id, "store_id": store, "item_id": move.item_id,
-                    "qty": qty, "kind": kind, "batch_id": batch, "cost": items[move.item_id]["cost"],
+                    "qty": qty, "kind": kind, "batch_id": batch, "line": move.line, "cost": items[move.item_id]["cost"],
                     "user_id": caller.user_id,
                     **more,
                 })
@@ -70,6 +77,34 @@ def enter(
         )
 
 
+CRUMBS = 3  # thousandths. The smallest tablet, one of a hundred in a strip, is ten.
+
+
+def whole_tablets(
+    caller: Caller, store: UUID, item_id: UUID, pack: int, pieces: list, settled: dict
+) -> list:
+    """Move a hair more or less, so that what stays in each batch is a whole number of
+    tablets. settled holds what earlier lines of the same document left."""
+    if len(pieces) > 1 and abs(pieces[-1][1]) <= CRUMBS:  # Only rounding was left over.
+        pieces = [*pieces[:-2], (pieces[-2][0], pieces[-2][1] + pieces[-1][1])]
+    result = []
+    for batch, qty in pieces:
+        key = (item_id, batch)
+        if key not in settled:
+            settled[key] = caller.db.execute(
+                "SELECT coalesce(sum(qty), 0)::bigint AS n FROM stock_moves WHERE item_id = %s "
+                "AND store_id = %s AND batch_id IS NOT DISTINCT FROM %s", (item_id, store, batch),
+            ).fetchone()["n"]
+        after = settled[key] + qty
+        sign = 1 if after >= 0 else -1
+        nearest = sign * divide(divide(abs(after) * pack, 1000) * 1000, pack)
+        if abs(nearest - after) <= CRUMBS:
+            after = nearest
+        result.append((batch, after - settled[key]))
+        settled[key] = after
+    return result
+
+
 def split(caller: Caller, store: UUID, move: Move, back_from: UUID | None, taken: dict) -> list:
     """Share a quantity out over batches. taken holds what earlier lines of the same
     document already used, because their movements are not saved yet."""
@@ -78,11 +113,13 @@ def split(caller: Caller, store: UUID, move: Move, back_from: UUID | None, taken
         # What left with the original, less what has come back since.
         with every_store(caller):
             have = caller.db.execute(
-                "SELECT batch_id, (-%s * sum(qty))::bigint AS qty FROM stock_moves "
+                "SELECT batch_id, (-%s * sum(qty))::bigint AS qty, bool_or(line IS NULL) AS any_line "
+                "FROM stock_moves "
                 "WHERE item_id = %s AND (document_id = %s OR transfer_id = %s OR document_id IN "
                 "  (SELECT id FROM documents WHERE original_id = %s)) "
+                "  AND (%s::integer IS NULL OR line IS NULL OR line = %s) "
                 "GROUP BY batch_id ORDER BY batch_id",
-                (sign, move.item_id, back_from, back_from, back_from),
+                (sign, move.item_id, back_from, back_from, back_from, move.line, move.line),
             ).fetchall()
     elif sign > 0:
         return [(None, move.qty)]
@@ -96,7 +133,7 @@ def split(caller: Caller, store: UUID, move: Move, back_from: UUID | None, taken
         ).fetchall()
     left, pieces = abs(move.qty), []
     for row in have:
-        key = (move.item_id, row["batch_id"])
+        key = (move.item_id, row["batch_id"], move.line if back_from and not row["any_line"] else None)
         some = min(left, max(row["qty"] - taken.get(key, 0), 0))
         if some:
             taken[key] = taken.get(key, 0) + some
@@ -147,13 +184,20 @@ def batches(caller: Annotated[Caller, needs("stock.batches.view")]):
     """Batches in stock, or below zero, with what they are worth."""
     rows = caller.db.execute(
         "SELECT b.id, b.item_id, i.name AS item, i.unit, i.barcode, b.number, b.expires, b.price, "
-        "       b.mrp, i.cost, coalesce(sum(m.qty), 0)::bigint AS qty "
+        "       b.mrp, i.cost, i.pack, coalesce(sum(m.qty), 0)::bigint AS qty, "
+        "       d.id AS purchase_id, d.number AS purchase, coalesce(d.party_name, '') AS supplier "
         "FROM batches b JOIN items i ON i.id = b.item_id LEFT JOIN stock_moves m ON m.batch_id = b.id "
-        "GROUP BY b.id, i.id HAVING coalesce(sum(m.qty), 0) <> 0 "
+        # Who sold it to the shop, for giving expired goods back.
+        "LEFT JOIN LATERAL (SELECT d.id, d.number, d.party_name FROM stock_moves p "
+        "  JOIN documents d ON d.id = p.document_id WHERE p.batch_id = b.id AND p.kind = 'purchase' "
+        "  ORDER BY p.at DESC LIMIT 1) d ON true "
+        "GROUP BY b.id, i.id, d.id, d.number, d.party_name HAVING coalesce(sum(m.qty), 0) <> 0 "
         "ORDER BY b.expires NULLS LAST, i.name"
     ).fetchall()
     for row in rows:
         cost = row.pop("cost")
+        if not caller.can("purchases.bills.view"):
+            del row["purchase_id"], row["purchase"], row["supplier"]
         if caller.can("items.cost.view"):
             row["value"] = None if cost is None else round(max(row["qty"], 0) * cost / 1000)
     return rows

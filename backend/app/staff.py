@@ -3,7 +3,8 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Cookie, HTTPException, Query
+from psycopg import Connection
 from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
@@ -12,6 +13,7 @@ from app.fields import (
     Address,
     City,
     Gstin,
+    Licence,
     Name,
     Note,
     Password,
@@ -20,7 +22,14 @@ from app.fields import (
     StateCode,
     Username,
 )
-from app.permissions import ALL, CATALOGUE, HISTORY_NEEDS, complete
+from app.permissions import (
+    ALL,
+    CATALOGUE,
+    FIELD_SALESPERSON,
+    HISTORY_NEEDS,
+    complete,
+    without_tabs,
+)
 from app.security import hash_password, token_hash
 
 router = APIRouter()
@@ -56,13 +65,17 @@ class BusinessEdit(BaseModel):
     upi_id: UpiId = None
     online: Literal["off", "chosen", "all"] = None
     online_note: Note = None
+    medical: bool = None
+    distributor: bool = None
+    rx_ask: Literal["all", "H1"] = None
 
 
 @router.get("/api/business")
 def business(caller: Annotated[Caller, needs("business.details.view")]):
     return caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-        "       credit_days, point_spend, point_value, upi_id, online, online_note "
+        "       credit_days, point_spend, point_value, upi_id, online, online_note, "
+        "       medical, distributor, rx_ask "
         "FROM businesses"
     ).fetchone()
 
@@ -71,12 +84,19 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
 def edit_business(body: BusinessEdit, caller: Annotated[Caller, needs("business.details.edit")]):
     if body.gstin:
         body.state_code = body.gstin[:2]
+    before = caller.db.execute("SELECT distributor FROM businesses").fetchone()
     try:
         update(caller, "businesses", caller.business_id, body)
     except CheckViolation:
         raise HTTPException(
             422, "A GST scheme needs a GSTIN, and the state must match its first two digits"
         ) from None
+    if body.distributor and not before["distributor"]:
+        # Ready to give to the people who take orders outside. The shop may change it.
+        caller.db.execute(
+            "INSERT INTO roles (business_id, name, permissions) VALUES (%s, 'Field salesperson', %s) "
+            "ON CONFLICT DO NOTHING", (caller.business_id, sorted(FIELD_SALESPERSON)),
+        )
 
 
 class NewStore(BaseModel):
@@ -84,6 +104,9 @@ class NewStore(BaseModel):
     address: Address = ""
     city: City = ""
     pincode: Pincode = ""
+    drug_licence: Licence = ""
+    pharmacist: Licence = ""
+    fssai: Licence = ""
 
 
 class StoreEdit(BaseModel):
@@ -91,20 +114,27 @@ class StoreEdit(BaseModel):
     address: Address = None
     city: City = None
     pincode: Pincode = None
+    drug_licence: Licence = None
+    pharmacist: Licence = None
+    fssai: Licence = None
 
 
 @router.get("/api/stores")
 def stores(caller: Annotated[Caller, needs("stores.list.view")]):
-    return caller.db.execute("SELECT id, name, address, city, pincode FROM stores ORDER BY name").fetchall()
+    return caller.db.execute(
+        "SELECT id, name, address, city, pincode, drug_licence, pharmacist, fssai FROM stores ORDER BY name"
+    ).fetchall()
 
 
 @router.post("/api/stores", status_code=201)
 def add_store(body: NewStore, caller: Annotated[Caller, needs("stores.list.edit")]):
+    lock_staff(caller)
+    refuse_over_limit(caller, "stores")
     try:
+        values = body.model_dump() | {"business_id": caller.business_id}
         return caller.db.execute(
-            "INSERT INTO stores (business_id, name, address, city, pincode) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (caller.business_id, body.name, body.address, body.city, body.pincode),
+            f"INSERT INTO stores ({', '.join(values)}) "
+            f"VALUES ({', '.join(['%s'] * len(values))}) RETURNING id", list(values.values()),
         ).fetchone()
     except UniqueViolation:
         raise HTTPException(409, "Another store has this name") from None
@@ -143,6 +173,22 @@ class RoleEdit(BaseModel):
     permissions: Permissions = None
 
 
+def refuse_over_limit(caller: Caller, what: Literal["users", "stores"]) -> None:
+    """Whether the plan has room for one more."""
+    most = caller.db.execute(
+        "SELECT p.max_users AS users, p.max_stores AS stores, p.name "
+        "FROM subscriptions s JOIN plans p ON p.id = s.plan_id"
+    ).fetchone()
+    now = caller.db.execute(
+        "SELECT count(*) AS n FROM stores" if what == "stores"
+        else "SELECT count(*) AS n FROM users WHERE active"
+    ).fetchone()["n"]
+    if most[what] is not None and now >= most[what]:
+        label = {"users": "people who can sign in", "stores": "stores"}[what]
+        raise HTTPException(
+            402, f"The {most['name']} plan has room for {most[what]} {label}. Choose a larger plan for more.")
+
+
 def lock_staff(caller: Caller) -> None:
     """One staff or role change at a time, so each check below sees the latest state."""
     caller.db.execute("SELECT FROM businesses FOR UPDATE")
@@ -150,7 +196,7 @@ def lock_staff(caller: Caller) -> None:
 
 def refuse_more_access(caller: Caller, role: dict) -> None:
     """Nobody may give, change or take over access that they do not have themselves."""
-    if (role["is_owner"] and not caller.is_owner) or not held_by(role) <= caller.permissions:
+    if (role["is_owner"] and not caller.is_owner) or not held_by(role) <= caller.role_permissions:
         raise HTTPException(403, "This role has more access than yours")
 
 
@@ -165,8 +211,18 @@ def find_role(caller: Caller, role_id: UUID) -> dict:
 
 @router.get("/api/permissions")
 def permission_list(caller: Annotated[Caller, needs("staff.roles.view")]):
-    """Every feature, tab and action, for the screen that edits a role."""
-    return CATALOGUE
+    """Every feature, tab and action of the shop's plan, for the screen that edits a role."""
+    left_out = caller.db.execute(
+        "SELECT p.left_out FROM subscriptions s JOIN plans p ON p.id = s.plan_id"
+    ).fetchone()["left_out"]
+    offered = without_tabs(ALL, left_out)
+    shown = {
+        feature: {**entry, "tabs": {
+            tab: details for tab, details in entry["tabs"].items()
+            if any(f"{feature}.{tab}.{action}" in offered for action in details["actions"])
+        }} for feature, entry in CATALOGUE.items()
+    }
+    return {feature: entry for feature, entry in shown.items() if entry["tabs"]}
 
 
 @router.get("/api/roles")
@@ -247,14 +303,15 @@ class NewPassword(BaseModel):
 EditPeople = Annotated[Caller, needs("staff.people.edit")]
 
 
-def refuse_senior_user(caller: Caller, user_id: UUID) -> None:
+def refuse_senior_user(caller: Caller, user_id: UUID) -> dict:
     role = caller.db.execute(
-        "SELECT r.is_owner, r.permissions, u.store_id FROM users u "
-        "JOIN roles r ON r.id = u.role_id WHERE u.id = %s", (user_id,)
+        "SELECT r.is_owner, r.permissions, u.store_id, u.active FROM users u "
+        "JOIN roles r ON r.id = u.role_id WHERE u.id = %s AND u.removed_at IS NULL", (user_id,)
     ).fetchone()
     if not role or (caller.home and role["store_id"] != caller.home):
         raise HTTPException(404, "Not found")
     refuse_more_access(caller, role)
+    return role
 
 
 def refuse_other_store(caller: Caller, store_id: UUID | None) -> None:
@@ -282,9 +339,10 @@ def check_owners(caller: Caller) -> None:
 def users(caller: Annotated[Caller, needs("staff.people.view")]):
     return caller.db.execute(
         "SELECT u.id, u.username, u.name, u.role_id, r.name AS role, u.active, u.store_id, "
-        "       s.name AS store "
+        "       s.name AS store, u.blocked_reason, "
+        "       (SELECT max(x.last_seen) FROM sessions x WHERE x.user_id = u.id) AS last_seen "
         "FROM users u JOIN roles r ON r.id = u.role_id LEFT JOIN stores s ON s.id = u.store_id "
-        "WHERE %(home)s::uuid IS NULL OR u.store_id = %(home)s "
+        "WHERE u.removed_at IS NULL AND (%(home)s::uuid IS NULL OR u.store_id = %(home)s) "
         "ORDER BY u.active DESC, u.name", {"home": caller.home},
     ).fetchall()
 
@@ -292,6 +350,7 @@ def users(caller: Annotated[Caller, needs("staff.people.view")]):
 @router.post("/api/users", status_code=201)
 def add_user(body: NewUser, caller: EditPeople):
     lock_staff(caller)
+    refuse_over_limit(caller, "users")
     refuse_more_access(caller, find_role(caller, body.role_id))
     refuse_other_store(caller, body.store_id)
     try:
@@ -310,7 +369,9 @@ def add_user(body: NewUser, caller: EditPeople):
 @router.patch("/api/users/{user_id}", status_code=204)
 def edit_user(user_id: UUID, body: UserEdit, caller: EditPeople):
     lock_staff(caller)
-    refuse_senior_user(caller, user_id)
+    person = refuse_senior_user(caller, user_id)
+    if body.active and not person["active"]:
+        refuse_over_limit(caller, "users")
     if body.role_id:
         refuse_more_access(caller, find_role(caller, body.role_id))
     if "store_id" in body.model_fields_set:
@@ -319,6 +380,25 @@ def edit_user(user_id: UUID, body: UserEdit, caller: EditPeople):
     check_owners(caller)
     if body.active is False:
         end_sessions(caller, user_id)
+
+
+@router.delete("/api/users/{user_id}", status_code=204)
+def remove_user(user_id: UUID, caller: EditPeople):
+    lock_staff(caller)
+    refuse_senior_user(caller, user_id)
+    if user_id == caller.user_id:
+        raise HTTPException(409, "You cannot remove yourself")
+    take_out(caller.db, user_id)
+    check_owners(caller)
+
+
+def take_out(db: Connection, user_id: UUID) -> None:
+    """Bills and history keep the person's name, so the row stays. The username is free again."""
+    db.execute(
+        "UPDATE users SET active = false, removed_at = now(), "
+        "  username = 'removed-' || left(replace(id::text, '-', ''), 30) WHERE id = %s", (user_id,),
+    )
+    db.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
 
 
 @router.post("/api/users/{user_id}/password", status_code=204)
@@ -331,10 +411,42 @@ def reset_password(user_id: UUID, body: NewPassword, caller: EditPeople):
 
 def set_password(caller: Caller, user_id: UUID, password: str) -> None:
     done = caller.db.execute(
-        "UPDATE users SET password_hash = %s WHERE id = %s", (hash_password(password), user_id)
+        "UPDATE users SET password_hash = %s, new_password_due = false WHERE id = %s", (hash_password(password), user_id)
     )
     if not done.rowcount:
         raise HTTPException(404, "Not found")
+
+
+# ---- Sign-ins ----
+
+
+@router.get("/api/sign-ins")
+def sign_ins(caller: Annotated[Caller, needs("staff.signins.view")]):
+    """The latest, with wrong passwords. They are kept for 180 days."""
+    return caller.db.execute(
+        "SELECT i.id, i.at, i.ok, i.ip, i.device, u.name FROM sign_ins i "
+        "JOIN users u ON u.id = i.user_id ORDER BY i.id DESC LIMIT 1000"
+    ).fetchall()
+
+
+@router.get("/api/sessions")
+def open_sessions(
+    caller: Annotated[Caller, needs("staff.signins.view")], session: Annotated[str, Cookie()],
+):
+    return caller.db.execute(
+        "SELECT x.id, x.created_at, x.last_seen, x.ip, x.device, u.name, x.token_hash = %s AS mine "
+        "FROM sessions x JOIN users u ON u.id = x.user_id WHERE x.expires_at > now() "
+        "ORDER BY x.last_seen DESC", (token_hash(session),),
+    ).fetchall()
+
+
+@router.delete("/api/sessions/{session_id}", status_code=204)
+def sign_out_device(session_id: UUID, caller: Annotated[Caller, needs("staff.signins.edit")]):
+    found = caller.db.execute("SELECT user_id FROM sessions WHERE id = %s", (session_id,)).fetchone()
+    if not found:
+        raise HTTPException(404, "This device is already signed out")
+    refuse_senior_user(caller, found["user_id"])
+    caller.db.execute("DELETE FROM sessions WHERE id = %s", (session_id,))
 
 
 # ---- Change history ----

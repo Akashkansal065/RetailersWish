@@ -1,16 +1,21 @@
 // The sums behind the counter screen.
-import type { Batch, Credit, Item, Line, OfferUsed, Payment } from './api';
-import { parseDecimal } from './format';
-import { bestOffers, wholesaleFor, type Offer } from './offers';
+import type { Batch, Credit, Item, Line, OfferUsed, Payment, PriceList } from './api';
+import { ofTablets, parseDecimal, tablets } from './format';
+import { bestOffers, freeFor, priceFor, type Offer } from './offers';
 import { share, sum, times } from './taxes';
 
 export interface CartLine {
   item: Item; qty: number | null; discount: string;
   batch?: Batch; // Chosen by the cashier. Without it, the first to expire is sold.
   serials?: string[];
+  free?: number; // Typed by the cashier. Without it, the item's scheme decides.
   agreed?: number; // The price on the customer's order. Offers of the day do not change it.
 }
 export const keyOf = (line: CartLine) => line.item.id + (line.batch?.id ?? '');
+export const freeOf = (line: CartLine) => line.free ?? freeFor(line.item, line.qty ?? 0);
+/** Two quantities of an item together, or apart, without losing part of a tablet. */
+export const addQty = (item: Pick<Item, 'pack'>, one: number, other: number) => (item.pack > 1
+  ? ofTablets(Math.max(0, tablets(one, item.pack) + tablets(other, item.pack)), item.pack) : Math.max(0, one + other));
 /** The last day of a warranty that starts today. */
 export function warrantyEnd(months: number, from = new Date()): string {
   const last = new Date(Date.UTC(from.getFullYear(), from.getMonth() + months, 1));
@@ -33,11 +38,11 @@ export function discountOf(text: string, amount: number): number | null {
 
 /** The price of each line, and what the offers of the day take off it. */
 export interface Priced { price: number; wholesale: boolean; gross: number; off: number; offers: [string, number][] }
-export function priceCart(cart: CartLine[], offers: Offer[] = [], wholesale = false): Priced[] {
+export function priceCart(cart: CartLine[], offers: Offer[] = [], wholesale = false, list?: PriceList | null): Priced[] {
   const lines = cart.map(({ item, qty, batch, agreed }) => {
     if (agreed !== undefined) return { item, qty: qty ?? 0, wholesale: true, tag: false, price: agreed };
-    const cheap = wholesaleFor(item, qty ?? 0, wholesale);
-    return { item, qty: qty ?? 0, wholesale: cheap, tag: cheap, price: cheap ? item.wholesale_price! : batch?.price ?? item.price };
+    const [price, trade] = priceFor(item, qty ?? 0, batch?.price ?? item.price, wholesale, list);
+    return { item, qty: qty ?? 0, wholesale: trade, tag: trade, price };
   });
   const found = bestOffers(lines, offers);
   return lines.map((line, i) => ({
@@ -63,13 +68,15 @@ export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean
   const extra = discountOf(billDiscount, net);
   if (extra === null) return null;
   let upTo = 0;
-  return cart.map(({ item, qty, batch, serials }, place) => {
+  return cart.map((line, place) => {
+    const { item, qty, batch, serials } = line;
+    const free = freeOf(line);
     const before = share(extra, upTo, net);
     upTo += nets[place];
     return {
       item_id: item.id, name: item.name, hsn: item.hsn, unit: item.unit, gst_bp: taxed ? item.gst_bp : 0,
       qty: qty!, price: priced[place].price, discount: priced[place].off + own[place]! + share(extra, upTo, net) - before,
-      ...(batch ? { batch_id: batch.id } : {}), ...(serials?.length ? { serials } : {}),
+      ...(free ? { free } : {}), ...(batch ? { batch_id: batch.id } : {}), ...(serials?.length ? { serials } : {}),
       ...(item.warranty_months ? { warranty: warrantyEnd(item.warranty_months) } : {}),
     };
   });

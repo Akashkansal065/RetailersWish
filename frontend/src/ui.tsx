@@ -1,7 +1,7 @@
 // Shared building blocks for every screen.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { get, type Me, type StoreName } from './api';
-import { day, downloadCsv, isoDay, METHODS, parseDecimal, percent, plain, quantity, rupees, when } from './format';
+import { day, downloadCsv, isoDay, METHODS, ofTablets, parseDecimal, percent, plain, quantity, rupees, tablets, when } from './format';
 
 // ---- Who is signed in ----
 
@@ -204,6 +204,24 @@ export function NumberInput({ value, onChange, places, onEnter, ...rest }: {
   );
 }
 
+/** One box for most goods. Medicines have two: whole strips, and loose tablets. */
+export function QtyInput({ pack = 1, value, onChange, label, ...rest }: {
+  pack?: number; value: number | null; onChange: (value: number | null) => void; label: string;
+  onEnter?: (scanned?: string) => void; autoFocus?: boolean; required?: boolean;
+}) {
+  if (pack <= 1) return <NumberInput {...rest} places={3} aria-label={label} value={value} onChange={onChange} />;
+  const count = tablets(value ?? 0, pack);
+  const set = (whole: number | null, loose: number | null) => onChange(ofTablets((whole ?? 0) * pack + (loose ?? 0), pack) || null);
+  const whole = Math.floor(count / pack) || null, loose = count % pack || null;
+  return (
+    <span className="strips">
+      <NumberInput {...rest} places={0} aria-label={label} placeholder="Strips" value={whole} required={rest.required && !loose} onChange={(next) => set(next, loose)} />
+      <span>+</span>
+      <NumberInput places={0} aria-label={`Loose: ${label}`} placeholder="Loose" title={`${pack} in a strip`} value={loose} onEnter={rest.onEnter} onChange={(next) => set(whole, next)} />
+    </span>
+  );
+}
+
 export function Amount({ label, value, onChange, hint, places = 2, ...rest }: {
   label: string; value: number | null; onChange: (value: number | null) => void; hint?: ReactNode; places?: number;
 } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>) {
@@ -268,13 +286,13 @@ export function PeriodPick({ value, onChange }: { value: Period; onChange: (valu
 
 // ---- Search with a scanner ----
 
-interface Findable { id: string; name: string; barcode?: string | null; phone?: string; price?: number }
+interface Findable { id: string; name: string; barcode?: string | null; phone?: string; price?: number; salt?: string; rack?: string }
 
 export function matches<T extends Findable>(list: T[], text: string): T[] {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   return list.filter((one) => {
-    const all = `${one.name} ${one.barcode ?? ''} ${one.phone ?? ''}`.toLowerCase();
+    const all = `${one.name} ${one.barcode ?? ''} ${one.phone ?? ''} ${one.salt ?? ''}`.toLowerCase();
     return words.every((word) => all.includes(word));
   });
 }
@@ -327,7 +345,7 @@ export function Finder<T extends Findable>({ list, onPick, onUnknown, placeholde
             <li key={one.id} role="option" aria-selected={place === marked}
               onMouseDown={(event) => { event.preventDefault(); pick(one); }}>
               <span>{one.name}</span>
-              <small>{[one.barcode, one.phone, one.price != null ? rupees(one.price) : ''].filter(Boolean).join(' · ')}</small>
+              <small>{[one.salt, one.rack && `Rack ${one.rack}`, one.barcode, one.phone, one.price != null ? rupees(one.price) : ''].filter(Boolean).join(' · ')}</small>
             </li>
           ))}
         </ul>
@@ -389,7 +407,7 @@ export function Table<T>({ columns, rows, rowKey, onRow, name, empty = 'Nothing 
             {rows.slice(0, LIMIT).map((row, place) => (
               <tr key={rowKey(row, place)} className={onRow ? 'link' : ''} onClick={onRow && (() => onRow(row))}>
                 {columns.map((column, index) => (
-                  <td key={column.title} className={isNumber(column.kind) ? 'number' : ''}>
+                  <td key={column.title} className={isNumber(column.kind) ? 'number' : column.kind ? 'when' : ''}>
                     {onRow && index === 0
                       ? <button type="button" className="plain link" onClick={(e) => { e.stopPropagation(); onRow(row); }}>{cell(row, column)}</button>
                       : cell(row, column)}

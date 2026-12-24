@@ -1,0 +1,12 @@
+[
+{"item": {"id": "a", "wholesale_price": null, "wholesale_qty": null, "scheme_buy": 0, "scheme_free": 0}, "qty": 1000, "usual": 10000, "wholesale": false, "price_list": null, "expected": [10000, false, 0]},
+{"item": {"id": "a", "wholesale_price": 9000, "wholesale_qty": null, "scheme_buy": 0, "scheme_free": 0}, "qty": 1000, "usual": 10000, "wholesale": true, "price_list": null, "expected": [9000, true, 0]},
+{"item": {"id": "a", "wholesale_price": 9000, "wholesale_qty": 12000, "scheme_buy": 0, "scheme_free": 0}, "qty": 12000, "usual": 10000, "wholesale": false, "price_list": null, "expected": [9000, true, 0]},
+{"item": {"id": "a", "wholesale_price": 9000, "wholesale_qty": null, "scheme_buy": 0, "scheme_free": 0}, "qty": 1000, "usual": 10000, "wholesale": true, "price_list": {"base": "price", "less_bp": 333, "items": {}}, "expected": [9667, true, 0]},
+{"item": {"id": "a", "wholesale_price": 9000, "wholesale_qty": null, "scheme_buy": 0, "scheme_free": 0}, "qty": 1000, "usual": 10000, "wholesale": false, "price_list": {"base": "wholesale", "less_bp": 500, "items": {}}, "expected": [8550, true, 0]},
+{"item": {"id": "a", "wholesale_price": null, "wholesale_qty": null, "scheme_buy": 0, "scheme_free": 0}, "qty": 1000, "usual": 9999, "wholesale": false, "price_list": {"base": "wholesale", "less_bp": 1250, "items": {}}, "expected": [8749, true, 0]},
+{"item": {"id": "a", "wholesale_price": null, "wholesale_qty": null, "scheme_buy": 0, "scheme_free": 0}, "qty": 1000, "usual": 10000, "wholesale": false, "price_list": {"base": "price", "less_bp": 1000, "items": {"a": 0}}, "expected": [0, true, 0]},
+{"item": {"id": "a", "wholesale_price": null, "wholesale_qty": null, "scheme_buy": 10, "scheme_free": 1}, "qty": 29999, "usual": 100, "wholesale": false, "price_list": null, "expected": [100, false, 2000]},
+{"item": {"id": "a", "wholesale_price": null, "wholesale_qty": null, "scheme_buy": 12, "scheme_free": 2}, "qty": 24000, "usual": 100, "wholesale": true, "price_list": null, "expected": [100, false, 4000]},
+{"item": {"id": "a", "wholesale_price": null, "wholesale_qty": null, "scheme_buy": 10, "scheme_free": 1}, "qty": 9000, "usual": 100, "wholesale": false, "price_list": {"base": "price", "less_bp": 0, "items": {"b": 5}}, "expected": [100, true, 0]}
+]

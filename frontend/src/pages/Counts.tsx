@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { get, Offline, post, type Item } from '../api';
 import { read, write } from '../device';
-import { quantity, rupees, when } from '../format';
-import { Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, Problem, storeColumn, Table, Tag, Text, useLoad, useMe } from '../ui';
+import { packs, rupees, tablets, when } from '../format';
+import { Confirm, Dialog, Finder, Form, Loading, Page, Problem, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe } from '../ui';
 
 interface Count { id: string; name: string; at: string; store: string; store_id: string; by: string; ended_at: string | null; state: 'open' | 'finished' | 'cancelled'; items: number }
-interface Line { item_id: string; name: string; unit: string; barcode: string | null; counted: number; expected: number; last: string; value?: number | null }
-interface Whole extends Count { lines: Line[]; missed?: { item_id: string; name: string; unit: string; expected: number }[] }
+interface Line { item_id: string; name: string; unit: string; pack: number; barcode: string | null; counted: number; expected: number; last: string; value?: number | null }
+interface Whole extends Count { lines: Line[]; missed?: { item_id: string; name: string; unit: string; pack: number; expected: number }[] }
+/** Parts of a strip are rounded, so medicines differ only when the tablets do. */
+const differs = ({ counted, expected, pack }: Line) => (pack > 1 ? tablets(counted, pack) !== tablets(expected, pack) : counted !== expected);
 interface Entry { id: string; item_id: string; qty: number }
 const STATES = { open: 'Counting', finished: 'Finished', cancelled: 'Cancelled' };
 
@@ -96,7 +98,7 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
   const pending = new Map<string, number>();
   for (const one of waiting) pending.set(one.item_id, (pending.get(one.item_id) ?? 0) + one.qty);
   const counted = (itemId: string) => (data.lines.find((line) => line.item_id === itemId)?.counted ?? 0) + (pending.get(itemId) ?? 0);
-  const off = data.lines.filter((line) => line.counted !== line.expected);
+  const off = data.lines.filter(differs);
   const value = off.reduce((all, line) => all + (line.value ?? 0), 0);
   return (
     <Page title="Stock counts" actions={<>
@@ -112,7 +114,7 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
             onPick={(item) => { put(item, 1000); setLast({ item, qty: counted(item.id) + 1000 }); }} />
           {last && (
             <div className="done" role="status"><div><b>{last.item.name}</b></div>
-              <label>Counted so far <CountBox key={`${last.item.id}/${last.qty}`} name={last.item.name} qty={last.qty} onDone={(qty) => {
+              <label>Counted so far <CountBox key={`${last.item.id}/${last.qty}`} name={last.item.name} pack={last.item.pack} qty={last.qty} onDone={(qty) => {
                 if (qty > 1_000_000_000) { setProblem('That quantity is too large'); return; }
                 put(last.item, qty - counted(last.item.id));
                 setLast({ ...last, qty });
@@ -128,14 +130,14 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
       <p>{data.lines.length} items counted, {off.length} differ{can('items.cost.view') && off.length > 0 && `, worth ${rupees(value)} at cost`}.</p>
       <Table rows={data.lines} rowKey={(row) => row.item_id} name={`Count ${data.name}`} total={can('items.cost.view')} empty="Nothing scanned yet." columns={[
         { title: 'Item', get: (row) => row.name },
-        { title: 'Counted', get: (row) => row.counted, kind: 'qty' },
-        { title: 'Expected', get: (row) => row.expected, kind: 'qty' },
-        { title: 'Difference', get: (row) => row.counted - row.expected, kind: 'qty', show: (row) => (row.counted === row.expected ? '' : <Tag tone="warn">{row.counted > row.expected ? '+' : ''}{quantity(row.counted - row.expected)} {row.unit}</Tag>) },
+        { title: 'Counted', get: (row) => row.counted, kind: 'qty', show: (row) => packs(row.counted, row.pack) },
+        { title: 'Expected', get: (row) => row.expected, kind: 'qty', show: (row) => packs(row.expected, row.pack) },
+        { title: 'Difference', get: (row) => row.counted - row.expected, kind: 'qty', show: (row) => (!differs(row) ? '' : <Tag tone="warn">{row.counted > row.expected ? '+' : ''}{packs(row.counted - row.expected, row.pack, row.unit)}</Tag>) },
         ...(can('items.cost.view') ? [{ title: 'Worth', get: (row: Line) => row.value || null, kind: 'money' as const }] : []),
       ]} />
       {Boolean(data.missed?.length) && <details><summary>{data.missed!.length} items in stock were not counted</summary>
         <Table rows={data.missed!} rowKey={(row) => row.item_id} name="Not counted" columns={[
-          { title: 'Item', get: (row) => row.name }, { title: 'Expected', get: (row) => row.expected, kind: 'qty' }, { title: 'Unit', get: (row) => row.unit }]} /></details>}
+          { title: 'Item', get: (row) => row.name }, { title: 'Expected', get: (row) => row.expected, kind: 'qty', show: (row) => packs(row.expected, row.pack) }, { title: 'Unit', get: (row) => row.unit }]} /></details>}
       {ending === 'cancel' && <Confirm title="Cancel this count?" text="Nothing in stock changes. The count can't be opened again." label="Cancel count" onClose={() => setEnding(undefined)}
         action={async () => { await post(`counts/${id}/cancel`); setEnding(undefined); await reload(); }} />}
       {ending === 'finish' && <Finish id={id} off={off.length} onClose={() => setEnding(undefined)} onSaved={() => { setEnding(undefined); void reload(); }} />}
@@ -144,12 +146,14 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 /** A typed quantity counts once the cursor leaves the box, and not at every key. */
-function CountBox({ name, qty, onDone, onEnter }: { name: string; qty: number; onDone: (qty: number) => void; onEnter: (code?: string) => void }) {
+function CountBox({ name, pack, qty, onDone, onEnter }: { name: string; pack: number; qty: number; onDone: (qty: number) => void; onEnter: (code?: string) => void }) {
   const [typed, setTyped] = useState<number | null>(qty);
   const latest = useRef<number | null>(qty);
-  return <NumberInput places={3} aria-label={`Counted ${name}`} value={typed} onEnter={onEnter}
-    onChange={(value) => { latest.current = value; setTyped(value); }}
-    onBlur={() => { if (latest.current !== null && latest.current !== qty) onDone(latest.current); }} />;
+  return <span onBlur={(event) => {
+    if (event.currentTarget.contains(event.relatedTarget)) return; // From the strips to the loose tablets.
+    const now = latest.current ?? (pack > 1 ? 0 : null);
+    if (now !== null && now !== qty) onDone(now);
+  }}><QtyInput pack={pack} label={`Counted ${name}`} value={typed} onEnter={onEnter} onChange={(value) => { latest.current = value; setTyped(value); }} /></span>;
 }
 
 function Finish({ id, off, onClose, onSaved }: { id: string; off: number; onClose: () => void; onSaved: () => void }) {

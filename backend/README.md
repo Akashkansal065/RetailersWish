@@ -59,8 +59,46 @@ trigger.
   one store only that store's rows. `every_store` lifts this for one query.
 - The accounts are not stored twice. The `postings` view works them out from bills,
   purchases, money entries and journals, and every voucher in it adds up to nothing.
-- `/api/shop/...` is the only part that works without signing in, apart from the
-  sign-in itself. It answers only for a shop that opened its page.
+- `/api/shop/...` works without signing in, and answers only for a shop that opened its
+  page. The only other such routes are the sign-in, the sign-up and Razorpay's calls.
+
+## Subscriptions and the panel
+
+The panel (`app/panel`) is a second web server for the people who run the service. It has
+its own logins, its own permissions in `app/panel/permissions.py` and its own database
+role, `retailerswish_panel`. That role sees shops, people and subscriptions, but not items,
+bills or accounts. Customer details appear only in a shop's change history, which has its
+own permission.
+
+```sh
+psql retailerswish -c "CREATE ROLE rw_panel LOGIN PASSWORD 'choose-one' IN ROLE retailerswish_panel"
+uv run python -m app.admin panel-owner --username mayank --name Mayank
+export PANEL_DATABASE_URL=postgresql://rw_panel:choose-one@localhost/retailerswish
+export SECRETS_KEY=$(openssl rand -hex 32)   # keep it: the saved keys need the same one
+INSECURE_COOKIES=1 uv run uvicorn app.panel.main:app --port 8001
+```
+
+- Every change in the panel has to call `member.log(...)`, or it is undone.
+- `signed_in` in `app/core.py` takes away the tabs that a plan leaves out. After the last
+  day and the days of grace only `.view` permissions stay, and those in `KEPT_AFTER_END`.
+- A new tab is in every plan until someone takes it out of a plan in the panel.
+- `app/billing.py` works out prices and last days. A payment counts only when Razorpay
+  itself confirms it, either in answer to our question or in a signed call.
+- A key of an outside service goes in `KEYS` in `app/vault.py`, and is read with
+  `vault.load`. It is never sent to a screen.
+
+## Payroll
+
+- Employees are people the shop pays. A login (`users`) and a salesperson are separate,
+  and an employee can be linked to one of each.
+- Attendance and salaries are never edited: the newest mark of a day, and the newest
+  salary for a starting day, are the ones that count.
+- A payslip is worked out in `app/payroll.py`. Its cost is dated in the month that was
+  worked. Cancelling it puts everything back, and then a new one can be made.
+- The PF and ESI rates and limits are at the top of that file. They are the rules from
+  October 2026 on, so change them there when the government does. The shop's own charges to
+  the PF office (EDLI and administration), income tax (TDS) and the PF and ESI return files
+  are not worked out. Have an accountant check the first month.
 
 ## Backups
 
@@ -71,7 +109,7 @@ uv run python -m app.backup check backups/20261224-103000.dump
 
 `check` restores the backup into a temporary database and compares row counts.
 `daily` runs both every night, which the live setup in `../deploy` uses. Restoring on a new PostgreSQL server needs the
-`retailerswish_app` role first: `CREATE ROLE retailerswish_app NOLOGIN`.
+two roles first: `CREATE ROLE retailerswish_app NOLOGIN` and `CREATE ROLE retailerswish_panel NOLOGIN`.
 
 ## Tests
 

@@ -7,7 +7,8 @@ start for a pilot shop.
 ## You need
 
 - A Linux server with a public IP address, with ports 80 and 443 open.
-- A domain or subdomain whose A record points to that address.
+- Two subdomains whose A records point to that address: one for the shops, and one
+  for your own panel.
 - [Docker Engine](https://docs.docker.com/engine/install/) with the Compose plugin.
 
 ## Install
@@ -17,23 +18,46 @@ git clone https://github.com/Akashkansal065/RetailersWish.git
 cd RetailersWish
 cat > .env <<END
 DOMAIN=shop.example.com
+PANEL_DOMAIN=panel.example.com
 OWNER_PASSWORD=$(openssl rand -hex 24)
 WEB_PASSWORD=$(openssl rand -hex 24)
+PANEL_PASSWORD=$(openssl rand -hex 24)
+SECRETS_KEY=$(openssl rand -hex 32)
 END
 chmod 600 .env
 docker compose up -d --build
 ```
 
-Use your own domain. Keep a copy of `.env` somewhere safe, and never put it on GitHub.
+Use your own domains. Keep a copy of `.env` somewhere safe, and never put it on GitHub.
+The backups do not contain `SECRETS_KEY`. Without it, the saved Razorpay and GST keys
+cannot be read again and have to be typed in once more.
 
-Then create the shop. It asks for the owner's password.
+Then create your own login for the panel. It asks for a password.
+
+```sh
+docker compose run --rm -it setup python -m app.admin panel-owner --username mayank --name Mayank
+```
+
+## Before the first shop signs up
+
+Open `https://panel.example.com` and sign in.
+
+1. **My account:** turn on the code from your phone. This login reaches every shop.
+2. **Plans and prices:** give the plan a price, or make your own plans. Until then a shop
+   can try the service and not pay.
+3. **Settings:** the trial, the sign-up page, your phone and email for support, and what
+   goes on your invoices. Ask your accountant about the GST rate and the invoice.
+4. **Keys:** the Razorpay key ID and secret, then press "Check the keys". Start with test
+   keys. On Razorpay's site add a webhook with the address and event that this page shows.
+5. **Our team:** a login and a role for everyone who helps you. "Viewer" can only look.
+
+Shops then sign up at `https://shop.example.com`. You can also add one in the panel, or
+without a trial and without an end:
 
 ```sh
 docker compose run --rm -it setup python -m app.admin create-business \
     --code sharma-kirana --name "Sharma Kirana" --owner "Anita Sharma" --username anita
 ```
-
-Open `https://your-domain` and sign in with the shop code, username and password.
 
 ## Before the first real bill
 
@@ -98,10 +122,23 @@ docker compose up -d --build
 Counters keep billing while the server restarts. An open counter gets the new
 version the next time its page is opened.
 
+A server that was set up before the panel existed first needs `PANEL_DOMAIN`,
+`PANEL_PASSWORD` and `SECRETS_KEY` in its `.env`, made as under "Install". Its shops go on
+without an end date until you give them one in the panel.
+
 ## If someone forgets a password
 
-An owner or manager sets a new one on the Staff tab. For the last owner:
+An owner or manager sets a new one on the Staff tab. For the last owner, use "New
+password" in the panel. For your own panel login, or when your phone with the codes is
+lost, run `panel-owner` again as above.
+
+## Changing SECRETS_KEY
+
+Put a new key in front of the old one in `.env`, as `SECRETS_KEY=new,old`, and then:
 
 ```sh
-docker compose run --rm -it setup python -m app.admin reset-password --code sharma-kirana --username anita
+docker compose up -d
+docker compose run --rm setup python -m app.admin change-secrets-key
 ```
+
+After that, take the old one out and run `docker compose up -d` again.

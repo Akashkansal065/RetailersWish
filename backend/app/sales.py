@@ -14,8 +14,9 @@ import psycopg
 from fastapi import APIRouter, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
-from app import documents, serials
+from app import documents, medical, serials
 from app.core import (
+    IST,
     Caller,
     between,
     every_store,
@@ -30,13 +31,15 @@ from app.core import (
 from app.db import limit_to_store
 from app.deliveries import Delivery, add_delivery
 from app.documents import Line
-from app.fields import MAX_AMOUNT, Gstin, Name, Note, Paise, Qty, StateCode
+from app.dues import OVERDUE
+from app.fields import MAX_AMOUNT, Free, Gstin, Name, Note, Paise, Qty, StateCode
 from app.items import list_items
 from app.loyalty import Points, points_problem, settle_points, take_back_points
 from app.money import Payment, record
 from app.notes import give_back, late_flags
-from app.offers import for_counter, offers_problem, wholesale_for
+from app.offers import for_counter, free_for, offers_problem, price_for
 from app.parties import add_entry
+from app.price_lists import price_lists
 from app.serials import Serials
 from app.stock import batches_in_stock
 from app.taxes import inside, round_off, times
@@ -102,15 +105,16 @@ def counter_data(caller: Counter, code: str):
     return {
         "business": caller.db.execute(
             "SELECT name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-            "       point_spend, point_value, upi_id "
+            "       point_spend, point_value, upi_id, medical, distributor, rx_ask "
             "FROM businesses"
         ).fetchone(),
         "store": caller.db.execute(
-            "SELECT id, name, address FROM stores WHERE id = %s", (caller.store,)
+            "SELECT id, name, address, drug_licence, pharmacist, fssai FROM stores WHERE id = %s", (caller.store,)
         ).fetchone(),
         "items": list_items(caller, active_only=True),
         "customers": caller.db.execute(
-            "SELECT p.id, p.name, p.phone, p.gstin, p.wholesale, "
+            "SELECT p.id, p.name, p.phone, p.gstin, p.wholesale, p.address, p.drug_licence, "
+            f"      p.credit_days, p.price_list_id, {OVERDUE} AS overdue, "
             "       (p.credit_limit - coalesce(e.balance, 0))::bigint AS credit_left, "
             "       coalesce(q.points, 0)::bigint AS points "
             "FROM parties p "
@@ -121,6 +125,8 @@ def counter_data(caller: Counter, code: str):
             "WHERE p.kind = 'customer' AND p.active ORDER BY p.name"
         ).fetchall(),
         "offers": for_counter(caller),
+        "price_lists": price_lists(caller, active_only=True),
+        "doctors": medical.doctors(caller),
         "salespeople": caller.db.execute(
             "SELECT id, name FROM salespeople WHERE active ORDER BY name"
         ).fetchall(),
@@ -140,6 +146,7 @@ class BillLine(BaseModel):
     unit: Annotated[str, Field(max_length=10)]
     gst_bp: Annotated[int, Field(ge=0, le=10000)]
     qty: Qty
+    free: Free = 0
     price: Paise
     discount: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
     batch_id: UUID | None = None  # The one that expires first, unless the cashier chose.
@@ -176,6 +183,7 @@ class Bill(BaseModel):
     advance: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0  # part of what is unpaid here
     salesperson_id: UUID | None = None
     delivery: Delivery | None = None
+    rx: medical.Prescription | None = None
     note: Note = ""
 
     @property
@@ -201,7 +209,8 @@ def tax_lines(bill: Bill, items: dict[UUID, dict]) -> list[Line]:
         lines.append(Line(
             number, line.item_id, line.name, line.hsn, line.unit, line.gst_bp, line.qty,
             line.price, line.discount, inside(gross - line.discount, line.gst_bp, bill.interstate),
-            items[line.item_id]["cost"], line.batch_id,
+            items[line.item_id]["cost"], line.batch_id, free=line.free,
+            schedule=items[line.item_id]["schedule"],
         ))
     return lines
 
@@ -246,13 +255,21 @@ def things_to_check(
             ([line.batch_id for line in bill.lines if line.batch_id],),
         )
     }
+    price_list = None
+    if customer and customer["price_list_id"]:
+        price_list = next(
+            (one for one in price_lists(caller, True) if one["id"] == customer["price_list_id"]), None
+        )
     rows = []
     for line in bill.lines:
         item = items[line.item_id]
-        cheap = wholesale_for(item, line.qty, bool(customer and customer["wholesale"]))
+        usual = batches.get(line.batch_id, item["price"])
+        expected, cheap = price_for(
+            item, line.qty, usual, bool(customer and customer["wholesale"]), price_list
+        )
         rows.append({
             "item": item, "qty": line.qty, "price": line.price, "wholesale": cheap,
-            "expected": item["wholesale_price"] if cheap else batches.get(line.batch_id, item["price"]),
+            "expected": expected,
         })
     if any(
         row["price"] != row["expected"] and (row["item"]["id"], row["price"]) not in agreed
@@ -274,6 +291,11 @@ def things_to_check(
     typed = sum(line.discount for line in bill.lines) - sum(claimed.values())
     if typed * 100 > gross * business["discount_limit"] and "billing.discounts.edit" not in allowed:
         flags.append("Discount above the limit")
+    if "billing.discounts.edit" not in allowed and any(
+        line.free > free_for(items[line.item_id], line.qty) for line in bill.lines
+    ):
+        flags.append("More free goods than the scheme gives")
+    flags += medical.problems(caller, bill, items, customer)
     flags.append(offers_problem(caller, claimed, rows, bill.at))
     flags.append(points_problem(caller, bill))
     if (
@@ -282,6 +304,11 @@ def things_to_check(
         and "customers.limits.edit" not in allowed
     ):
         flags.append("Above the customer's credit limit")
+    if (
+        customer and bill.paid + bill.advance < bill.total and customer["overdue"] > 0
+        and "customers.limits.edit" not in allowed
+    ):
+        flags.append("The customer had overdue bills")
     now = datetime.now(UTC)
     if bill.at > now + timedelta(minutes=10):
         flags.append("The counter's clock was ahead")
@@ -290,10 +317,20 @@ def things_to_check(
     return [flag for flag in flags if flag]
 
 
+def due_day(bill: Bill, customer: dict | None) -> date | None:
+    """When the unpaid part is due. Later changes of the terms do not move it."""
+    if not customer or customer["credit_days"] is None or bill.paid + bill.advance >= bill.total:
+        return None
+    return bill.at.astimezone(IST).date() + timedelta(days=customer["credit_days"])
+
+
 def save_bill(caller: Caller, bill: Bill) -> str:
     request_hash = fingerprint(bill)
     if documents.saved_before(caller, bill.id, request_hash):
         return "already_saved"
+    # Bills that a counter made without internet, before the end, are still welcome.
+    if caller.closed_from and bill.at >= caller.closed_from:
+        raise Refused("the subscription has ended. Renew it, then press “Try again”")
     counter = caller.db.execute(
         "SELECT store_id FROM counters WHERE code = %s", (bill.counter,)
     ).fetchone()
@@ -303,7 +340,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         raise Refused("the cashier is not on this shop's staff")
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, price, gst_bp, cost, category, brand, wholesale_price, wholesale_qty "
+            "SELECT id, price, gst_bp, cost, category, brand, wholesale_price, wholesale_qty, "
+            "       schedule, scheme_buy, scheme_free "
             "FROM items WHERE id = ANY(%s)",
             ([line.item_id for line in bill.lines],),
         )
@@ -322,7 +360,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     customer = None
     if bill.party_id:
         customer = caller.db.execute(
-            "SELECT p.wholesale, p.credit_limit, coalesce((SELECT sum(amount) FROM party_entries e "
+            "SELECT p.wholesale, p.credit_limit, p.credit_days, p.price_list_id, p.drug_licence, "
+            f"  {OVERDUE} AS overdue, coalesce((SELECT sum(amount) FROM party_entries e "
             "  WHERE e.party_id = p.id), 0)::bigint AS balance "
             "FROM parties p WHERE p.id = %s AND p.kind = 'customer'", (bill.party_id,)
         ).fetchone()
@@ -353,6 +392,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "gst_scheme": bill.gst_scheme, "round_off": bill.round_off, "note": bill.note,
         "sale_order_id": bill.order_id, "advance": bill.advance,
         "salesperson_id": bill.salesperson_id,
+        "due": due_day(bill, customer),
         "flags": [*things_to_check(caller, bill, items, customer), *filter(None, problems),
                   *serials.problems(caller, bill)],
         "request_hash": request_hash,
@@ -371,6 +411,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         )
     settle_points(caller, bill)
     serials.sell(caller, bill)
+    if bill.rx:
+        medical.save(caller, bill.id, bill.rx)
     if bill.delivery:
         add_delivery(caller, bill.id, bill.delivery)
     if paid < bill.total:
@@ -382,7 +424,10 @@ def save_bill(caller: Caller, bill: Bill) -> str:
 
 
 @router.post("/api/bills")
-def receive_bills(bills: Annotated[list[dict], Field(max_length=100)], caller: Counter):
+def receive_bills(
+    bills: Annotated[list[dict], Field(max_length=100)],
+    caller: Annotated[Caller, needs("billing.counter.edit", after_end=True)],
+):
     """Save bills from a counter. Each is judged alone, so one bad bill cannot hold up
     the rest, and sending a bill again changes nothing. Each goes to its counter's store,
     even if the person sending it works elsewhere by now."""

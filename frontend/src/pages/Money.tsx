@@ -48,7 +48,7 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   return (
     <Form onCancel={onClose} save={async () => { await post('expenses', { id, amount, category, method, note }); onSaved(); }}>
       <Amount label="Amount" value={amount} onChange={setAmount} required autoFocus />
-      <Text label="For" value={category} onChange={setCategory} list="categories" required maxLength={120} hint="Choose one, or type your own" />
+      <Text label="For" value={category} onChange={setCategory} list="categories" required maxLength={120} hint={category === 'Salaries' ? 'Not for people who get a payslip here. Pay them under “Salaries”, or the cost counts twice.' : 'Choose one, or type your own'} />
       <datalist id="categories">{CATEGORIES.map((one) => <option key={one} value={one} />)}</datalist>
       <MethodPick value={method} onChange={setMethod} />
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
@@ -58,7 +58,7 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
 
 const KINDS: Record<string, string> = {
   sale: 'Bills', refund: 'Refunds to customers', customer_payment: 'Received from customers', supplier_payment: 'Paid to suppliers',
-  purchase: 'Paid with purchases', expense: 'Expenses', voucher: 'Gift vouchers sold', journal: 'Moved, or a journal entry', reversal: 'Cancelled entries',
+  purchase: 'Paid with purchases', expense: 'Expenses', voucher: 'Gift vouchers sold', journal: 'Moved, or a journal entry', reversal: 'Cancelled entries', salary: 'Salaries', staff_advance: 'Advances to staff',
 };
 
 interface ClosingData {
@@ -138,7 +138,7 @@ interface Book {
   entries: { id: string; at: string; kind: string; method: string; amount: number; category: string; note: string; by: string; number: string | null; party: string; store: string }[];
 }
 const ONE: Record<string, string> = {
-  sale: 'Bill', refund: 'Refund', customer_payment: 'Customer payment', supplier_payment: 'Supplier payment', purchase: 'Purchase', expense: 'Expense', voucher: 'Gift voucher', journal: 'Journal entry', reversal: 'Cancelled',
+  sale: 'Bill', refund: 'Refund', customer_payment: 'Customer payment', supplier_payment: 'Supplier payment', purchase: 'Purchase', expense: 'Expense', voucher: 'Gift voucher', journal: 'Journal entry', reversal: 'Cancelled', salary: 'Salary', staff_advance: 'Staff advance',
 };
 
 export function DaybookPage() {

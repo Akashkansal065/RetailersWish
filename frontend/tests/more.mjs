@@ -163,7 +163,7 @@ await run('more', 8124, async ({ server, device, go, scan, save, total, picture,
   await owner.getByText('Warranty until').waitFor();
   await picture(owner, 'serial');
   await go(owner, 'Batches and expiry');
-  await owner.getByText('B2').waitFor();
+  await owner.getByRole('cell', { name: 'B2', exact: true }).waitFor();
   await picture(owner, 'batches');
   done('batches with two MRPs, and a serial number with its warranty');
 

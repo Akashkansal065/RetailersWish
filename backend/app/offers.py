@@ -128,6 +128,31 @@ def wholesale_for(item: dict, qty: int, customer: bool) -> bool:
     return price is not None and (customer or (enough is not None and qty >= enough))
 
 
+def price_for(
+    item: dict, qty: int, usual: int, wholesale: bool, price_list: dict | None
+) -> tuple[int, bool]:
+    """What this customer pays for one, and whether that is a trade price, which no offer
+    lowers further. usual is the price of the batch or the item."""
+    if price_list:
+        own = price_list["items"].get(str(item["id"]))
+        if own is not None:
+            return own, True
+        base = usual
+        if price_list["base"] == "wholesale" and item["wholesale_price"] is not None:
+            base = item["wholesale_price"]
+        return base - share(base, price_list["less_bp"], 10000), True
+    if wholesale_for(item, qty, wholesale):
+        return item["wholesale_price"], True
+    return usual, False
+
+
+def free_for(item: dict, qty: int) -> int:
+    """The free pieces that come with this many, for a scheme such as 10 + 1."""
+    if not item["scheme_buy"]:
+        return 0
+    return qty // (item["scheme_buy"] * 1000) * item["scheme_free"] * 1000
+
+
 def share(amount: int, part: int, whole: int) -> int:
     return divide(amount * part, whole) if whole else 0
 

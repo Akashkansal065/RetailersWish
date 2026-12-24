@@ -5,3 +5,11 @@
 	}
 	reverse_proxy web:8000
 }
+
+{$PANEL_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy panel:8000
+}

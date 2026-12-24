@@ -40,6 +40,8 @@ class Line:
     cost: int | None
     batch: UUID | None = None
     serials: list[str] = field(default_factory=list)
+    free: int = 0  # given on top of qty, at no price
+    schedule: str = ""  # of a medicine, for the prescription register
 
 
 def saved_before(caller: Caller, document_id: UUID, request_hash: bytes) -> dict | None:
@@ -90,11 +92,11 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
     with caller.db.cursor() as cursor:
         cursor.executemany(
             "INSERT INTO document_lines VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-            "%s, %s, %s, %s, %s, %s)",
+            "%s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (caller.business_id, document["id"], one.line, one.item_id, one.name, one.hsn,
                  one.unit, one.gst_bp, one.qty, one.price, one.discount, *one.tax,
-                 one.tax.total, one.cost)
+                 one.tax.total, one.cost, one.free, one.schedule)
                 for one in lines
             ],
         )
@@ -102,7 +104,10 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
             return {key: document[key] for key in ("id", "number", "total")}
     stock.enter(
         caller, document["store_id"], document["kind"],
-        [stock.Move(one.item_id, STOCK[document["kind"]] * one.qty, one.batch) for one in lines],
+        [
+            stock.Move(one.item_id, STOCK[document["kind"]] * (one.qty + one.free), one.batch, line=one.line)
+            for one in lines
+        ],
         document.get("original_id"),
         document_id=document["id"], user_id=document["user_id"], at=document["at"],
     )
@@ -114,7 +119,9 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
     document = caller.db.execute(
         "SELECT d.*, u.name AS made_by, o.number AS original_number, "
         "       q.name AS salesperson, w.number AS order_number, y.address AS delivery_address, "
-        "       s.name AS store, s.address AS store_address, coalesce(p.phone, '') AS party_phone "
+        "       s.name AS store, s.address AS store_address, coalesce(p.phone, '') AS party_phone, "
+        "       s.drug_licence, s.pharmacist, s.fssai, coalesce(p.address, '') AS party_address, "
+        "       coalesce(p.drug_licence, '') AS party_licence "
         "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "LEFT JOIN documents o ON o.id = d.original_id "
         "LEFT JOIN salespeople q ON q.id = d.salesperson_id "
@@ -127,7 +134,8 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
     del document["request_hash"], document["business_id"]
     document["lines"] = caller.db.execute(
         "SELECT l.line, l.item_id, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.price, l.discount, "
-        "  l.taxable, l.cgst, l.sgst, l.igst, l.total, l.cost, coalesce(("
+        "  l.taxable, l.cgst, l.sgst, l.igst, l.total, l.cost, l.free, l.schedule, i.pack, i.case_size, "
+        "  i.brand, coalesce(("
         "    SELECT sum(r.qty) FROM document_lines r JOIN documents d ON d.id = r.document_id "
         "    WHERE d.original_id = l.document_id AND r.line = l.line), 0)::bigint AS returned, "
         "  CASE WHEN o.kind = 'sale' AND i.warranty_months > 0 THEN "
@@ -138,14 +146,18 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
     ).fetchall()
     numbers = serials.on_document(caller, document_id)
     batches = caller.db.execute(
-        "SELECT m.item_id, string_agg(DISTINCT b.number, ', ') AS numbers "
+        "SELECT m.item_id, m.line, b.number, b.expires, b.mrp, abs(sum(m.qty))::bigint AS qty "
         "FROM stock_moves m JOIN batches b ON b.id = m.batch_id WHERE m.document_id = %s "
-        "GROUP BY m.item_id", (document_id,),
+        "GROUP BY m.item_id, m.line, b.id ORDER BY b.number", (document_id,),
     ).fetchall()
-    batch_of = {row["item_id"]: row["numbers"] for row in batches}
     for line in document["lines"]:
         line["serials"] = numbers.get(line["line"], [])
-        line["batch"] = batch_of.get(line["item_id"], "")
+        # Movements from before lines were kept belong to every line of the item.
+        line["batches"] = [
+            {key: one[key] for key in ("number", "expires", "mrp", "qty")} for one in batches
+            if one["item_id"] == line["item_id"] and one["line"] in (None, line["line"])
+        ]
+        line["batch"] = ", ".join(one["number"] for one in line["batches"])
         if not caller.can("items.cost.view"):
             del line["cost"]
     document["payments"] = caller.db.execute(
@@ -168,6 +180,10 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
         "SELECT coalesce(sum(points) FILTER (WHERE kind = 'earned'), 0)::bigint AS n "
         "FROM point_entries WHERE document_id = %s", (document_id,),
     ).fetchone()["n"]
+    document["rx"] = caller.db.execute(
+        "SELECT patient, patient_address, phone, doctor, doctor_reg, doctor_address, day, refill_on "
+        "FROM prescriptions WHERE document_id = %s", (document_id,),
+    ).fetchone()
     document["changes"] = caller.db.execute(
         "SELECT id, kind, number, at, total FROM documents WHERE original_id = %s ORDER BY at",
         (document_id,),
@@ -181,7 +197,7 @@ def lines_left(caller: Caller, original_id: UUID) -> list[dict]:
     parts = ("discount", "taxable", "cgst", "sgst", "igst")
     returned = ", ".join(
         f"coalesce(sum(x.{part}) FILTER (WHERE d.kind IN ('sale_return', 'purchase_return')), 0)"
-        f"::bigint AS r_{part}" for part in ("qty", *parts)
+        f"::bigint AS r_{part}" for part in ("qty", "free", *parts)
     )
     changed = ", ".join(
         f"(l.{part} + coalesce(sum(CASE WHEN d.kind IN ('sale_debit', 'purchase_debit') THEN x.{part} "
@@ -190,7 +206,7 @@ def lines_left(caller: Caller, original_id: UUID) -> list[dict]:
     )
     return caller.db.execute(
         "SELECT l.line, l.item_id, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.price, l.cost, "
-        f"      {changed}, {returned} "
+        f"      l.free, l.schedule, {changed}, {returned} "
         "FROM document_lines l LEFT JOIN documents d ON d.original_id = l.document_id "
         "LEFT JOIN document_lines x ON x.document_id = d.id AND x.line = l.line "
         "WHERE l.document_id = %s GROUP BY l.document_id, l.line ORDER BY l.line", (original_id,),
@@ -203,7 +219,8 @@ def lines_to_return(
     """The lines of a return, and its rounding.
 
     Each amount is the returned share of the original. The last piece to come back
-    takes whatever is left, so returning everything always adds up to the bill.
+    takes whatever is left, so returning everything always adds up to the bill. Free
+    pieces come back in proportion, because they were only free with the rest.
     """
     rows = lines_left(caller, original["id"])
     if not set(wanted) <= {row["line"] for row in rows}:
@@ -223,10 +240,14 @@ def lines_to_return(
             return min(divide(row[part] * qty, row["qty"]), row[part] - row[f"r_{part}"])
 
         cgst = share("cgst")
+        free = row["free"] - row["r_free"]
+        if qty < left:  # Whole pieces only.
+            free = min(row["free"] * qty // row["qty"] // 1000 * 1000, free)
         lines.append(Line(
             row["line"], row["item_id"], row["name"], row["hsn"], row["unit"], row["gst_bp"],
             qty, row["price"], share("discount"),
-            Tax(share("taxable"), cgst, cgst, share("igst")), row["cost"],
+            Tax(share("taxable"), cgst, cgst, share("igst")), row["cost"], free=free,
+            schedule=row["schedule"],
         ))
     total = sum(line.tax.total for line in lines)
     if everything:

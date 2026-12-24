@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { get } from '../api';
-import { METHODS, day, download, rupees, STATES } from '../format';
+import { METHODS, day, download, rupees, STATES, whatsapp } from '../format';
 import {
   lastMonth, Loading, Page, PeriodPick, Pick, Problem, query, Table, thisMonth, Tile, useAction, useLoad, useMe, type Column,
 } from '../ui';
@@ -37,7 +37,7 @@ const GOODS: [string, string][] = [['item', 'Item'], ['category', 'Category'], [
 interface SalesRow { label: string; bills?: number; sales?: number; returns?: number; qty?: number; unit?: string; total: number }
 
 export function SalesPage() {
-  const { several } = useMe();
+  const { me, several } = useMe();
   const [period, setPeriod] = useState(thisMonth);
   const [by, setBy] = useState('day');
   const { data, error } = useLoad<SalesRow[]>(`reports/sales?${query(period)}&by=${by}`);
@@ -48,6 +48,8 @@ export function SalesPage() {
     brand: { title: 'Brand', get: (row: SalesRow) => row.label || 'Not set' },
     style: { title: 'Style', get: (row: SalesRow) => row.label || 'Items without sizes' },
     cashier: { title: 'Cashier', get: (row: SalesRow) => row.label },
+    customer: { title: 'Customer', get: (row: SalesRow) => row.label || 'Not named' },
+    beat: { title: 'Beat', get: (row: SalesRow) => row.label || 'Not on a beat' },
     store: { title: 'Store', get: (row: SalesRow) => row.label },
     payment: { title: 'Received by', get: (row: SalesRow) => METHODS[row.label] },
   }[by]!;
@@ -62,7 +64,7 @@ export function SalesPage() {
     <Page title="Sales report">
       <div className="filters">
         <PeriodPick value={period} onChange={setPeriod} />
-        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ...GOODS, ['cashier', 'Cashier'], ['payment', 'Payment method'], ...(several ? [['store', 'Store'] as [string, string]] : [])]} />
+        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ...GOODS, ['customer', 'Customer'], ...(me.distributor ? [['beat', 'Beat'] as [string, string]] : []), ['cashier', 'Cashier'], ['payment', 'Payment method'], ...(several ? [['store', 'Store'] as [string, string]] : [])]} />
       </div>
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row, place) => `${row.label}${place}`} name={`Sales by ${by}`} total empty="No sales in this period."
@@ -96,6 +98,34 @@ export function ProfitPage() {
           { title: 'Gross profit', get: (row) => row.sales - row.cost, kind: 'money' },
           { title: 'Margin %', get: (row) => (row.sales > 0 ? Math.round(((row.sales - row.cost) * 10000) / row.sales) : null), kind: 'rate' },
           { title: 'Cost not known', get: (row) => row.unknown_cost || null, kind: 'money' },
+        ]} />
+      )}
+    </Page>
+  );
+}
+
+interface Due { id: string; name: string; phone: string; credit_days: number | null; beat: string; balance: number; overdue: number; over_30: number; over_60: number; over_90: number; last_paid: string | null }
+
+export function DuesPage() {
+  const { me } = useMe();
+  const [kind, setKind] = useState('customer');
+  const { data, error } = useLoad<Due[]>(`reports/dues?kind=${kind}`);
+  const customers = kind === 'customer';
+  const age = (title: string, get: (row: Due) => number): Column<Due> => ({ title, get: (row) => get(row) || null, kind: 'money' });
+  return (
+    <Page title="Dues by age">
+      <div className="filters"><Pick label="Show" value={kind} onChange={setKind} options={[['customer', 'What customers owe'], ['supplier', 'What the shop owes suppliers']]} /></div>
+      <p className="quiet">Payments settle the oldest dues first.{customers && ' Overdue counts from the days agreed with each customer.'}</p>
+      {!data ? <Loading error={error} /> : (
+        <Table rows={data} rowKey={(row) => row.id} name="Dues by age" total empty="Nobody owes anything." columns={[
+          { title: customers ? 'Customer' : 'Supplier', get: (row) => row.name, show: (row) => <>{row.name}<small>{row.phone}</small></> },
+          ...(data.some((row) => row.beat) ? [{ title: 'Beat', get: (row: Due) => row.beat }] : []),
+          age('Up to 30 days', (row) => row.balance - row.over_30), age('31 to 60', (row) => row.over_30 - row.over_60),
+          age('61 to 90', (row) => row.over_60 - row.over_90), age('Over 90', (row) => row.over_90),
+          age('Balance', (row) => row.balance), ...(customers ? [age('Overdue', (row) => row.overdue)] : []),
+          { title: 'Last paid', get: (row) => row.last_paid, kind: 'day' },
+          ...(customers ? [{ title: ' ', get: () => '', show: (row: Due) => row.phone && <button className="plain link" onClick={() => whatsapp(row.phone,
+            `Dear ${row.name}, ${rupees(row.overdue || row.balance)} is ${row.overdue ? 'overdue' : 'due'} at ${me.business}. Please pay when you can. Thank you.`)}>Remind</button> }] : []),
         ]} />
       )}
     </Page>

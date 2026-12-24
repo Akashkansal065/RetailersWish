@@ -10,13 +10,13 @@ import {
 
 const SCHEMES: [string, string][] = [['regular', 'Regular (charges GST)'], ['composition', 'Composition'], ['unregistered', 'Not registered for GST']];
 
-export function BusinessPage() {
+export function BusinessPage({ onStores }: { onStores: () => void }) {
   const { can } = useMe();
   const { data, error, reload } = useLoad<Business & { code: string }>('business');
   return (
     <Page title="Business details">
       {!data ? <Loading error={error} /> : (
-        <div className="card narrow"><BusinessForm business={data} edit={can('business.details.edit')} onSaved={reload} /></div>
+        <div className="card narrow"><BusinessForm business={data} edit={can('business.details.edit')} onSaved={() => { reload(); onStores(); }} /></div>
       )}
     </Page>
   );
@@ -30,6 +30,11 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
     <fieldset disabled={!edit}>
       <p>Shop code for signing in: <b>{business.code}</b></p>
       <Text label="Business name" value={form.name} onChange={(name) => set({ name })} required maxLength={120} />
+      <div className="kinds" role="group" aria-label="Kind of shop"><span>What the shop also is</span>
+        <label className="check"><input type="checkbox" checked={form.medical} onChange={(e) => set({ medical: e.target.checked })} /> Medical store: prescriptions, loose tablets, medicine register, refill reminders</label>
+        <label className="check"><input type="checkbox" checked={form.distributor} onChange={(e) => set({ distributor: e.target.checked })} /> Distributor: beats, field orders, free goods, price lists, loading sheets</label></div>
+      {form.medical && <Pick label="Ask for the doctor and patient on" value={form.rx_ask} onChange={(value) => set({ rx_ask: value as Business['rx_ask'] })}
+        options={[['all', 'Every Schedule H, H1 and X medicine (what the law asks)'], ['H1', 'Only Schedule H1 and X']]} />}
       <Pick label="GST scheme" value={form.gst_scheme} onChange={(value) => set({ gst_scheme: value as Business['gst_scheme'] })} options={SCHEMES} />
       {form.gst_scheme !== 'unregistered' && <Text label="GSTIN" value={form.gstin} onChange={(gstin) => set({ gstin: gstin.toUpperCase() })} required maxLength={15} />}
       {form.gst_scheme === 'unregistered' && <Pick label="State" value={form.state_code} onChange={(state_code) => set({ state_code })}
@@ -58,9 +63,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask });
       setSaved(true);
       onSaved();
     }}>
@@ -70,7 +75,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   );
 }
 
-interface Store { id: string; name: string; address: string; city: string; pincode: string }
+interface Store { id: string; name: string; address: string; city: string; pincode: string; drug_licence: string; pharmacist: string; fssai: string }
 
 export function StorePage({ onStores }: { onStores: () => void }) {
   const [adding, setAdding] = useState(false);
@@ -90,6 +95,11 @@ export function StorePage({ onStores }: { onStores: () => void }) {
 }
 
 function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onSaved: () => void }) {
+  const { me } = useMe();
+  const [licences, setLicences] = useState({ drug_licence: store?.drug_licence ?? '', pharmacist: store?.pharmacist ?? '', fssai: store?.fssai ?? '' });
+  const licence = (label: string, field: keyof typeof licences, hint?: string) => (
+    <Text label={label} value={licences[field]} onChange={(value) => setLicences({ ...licences, [field]: value })} maxLength={120} hint={hint} />
+  );
   const [name, setName] = useState(store?.name ?? '');
   const [address, setAddress] = useState(store?.address ?? '');
   const [city, setCity] = useState(store?.city ?? '');
@@ -101,11 +111,13 @@ function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onS
       <Field label="Address on bills"><textarea value={address} maxLength={500} rows={4} onChange={(e) => setAddress(e.target.value)} /></Field>
       <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} hint="For e-way bills" />
         <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" /></div>
+      {(me.medical || licences.drug_licence) && <>{licence('Drug licence numbers', 'drug_licence', 'Printed on every bill, such as 20B-12345, 21B-12346')}{licence('Registered pharmacist', 'pharmacist', 'Name and registration number')}</>}
+      {licence('FSSAI licence number', 'fssai', 'For shops that sell food. Printed on bills.')}
     </fieldset>
   );
   if (!edit) return fields;
   return <Form save={async () => {
-    await (store ? patch(`stores/${store.id}`, { name, address, city, pincode }) : post('stores', { name, address, city, pincode }));
+    await (store ? patch(`stores/${store.id}`, { name, address, city, pincode, ...licences }) : post('stores', { name, address, city, pincode, ...licences }));
     setSaved(true);
     onSaved();
   }}>{fields}{saved && <p className="good" role="status">Saved.</p>}</Form>;
@@ -129,7 +141,7 @@ export function PrintingPage() {
 
 // ---- Staff ----
 
-interface Person { id: string; username: string; name: string; role_id: string; role: string; active: boolean; store_id: string | null; store: string | null }
+interface Person { id: string; username: string; name: string; role_id: string; role: string; active: boolean; store_id: string | null; store: string | null; blocked_reason: string | null; last_seen: string | null }
 interface Role { id: string; name: string; is_owner: boolean; permissions: string[]; people: number }
 
 export function StaffPage() {
@@ -137,10 +149,11 @@ export function StaffPage() {
   const { data, error, reload } = useLoad<Person[]>('users');
   const roles = useLoad<Role[]>(can('staff.roles.view') ? 'roles' : null);
   const [open, setOpen] = useState<Person | 'new'>();
+  const [removing, setRemoving] = useState<Person>();
   const edit = can('staff.people.edit');
   const close = () => setOpen(undefined);
   // Only roles that this person is allowed to give.
-  const choices = (roles.data ?? []).filter((role) => role.permissions.every((one) => me.permissions.includes(one)));
+  const choices = (roles.data ?? []).filter((role) => role.permissions.every((one) => me.may_give.includes(one)));
   return (
     <Page title="Staff" actions={edit && choices.length > 0 && <button className="primary" onClick={() => setOpen('new')}>Add person</button>}>
       {!data ? <Loading error={error} /> : (
@@ -149,15 +162,21 @@ export function StaffPage() {
           { title: 'Username', get: (row) => row.username },
           { title: 'Role', get: (row) => row.role },
           ...(me.stores.length > 1 ? [{ title: 'Store', get: (row: Person) => row.store ?? 'All stores' }] : []),
-          { title: 'Can sign in', get: (row) => (row.active ? 'Yes' : 'No'), show: (row) => (row.active ? 'Yes' : <Tag tone="warn">No</Tag>) },
+          { title: 'Can sign in', get: (row) => (row.active ? 'Yes' : 'No'), 
+            show: (row) => (row.blocked_reason != null ? <Tag tone="warn">Blocked by support</Tag> : row.active ? 'Yes' : <Tag tone="warn">No</Tag>) },
+          { title: 'Last here', get: (row) => row.last_seen, kind: 'time' },
         ]} />
       )}
-      {open && <PersonDialog person={open === 'new' ? undefined : open} roles={choices} onClose={close} onSaved={() => { close(); reload(); }} />}
+      {open && <PersonDialog person={open === 'new' ? undefined : open} roles={choices} onClose={close} onSaved={() => { close(); reload(); }}
+        onRemove={() => { setRemoving(open as Person); close(); }} />}
+      {removing && <Confirm title={`Remove ${removing.name}?`} label="Remove" onClose={() => setRemoving(undefined)}
+        text="They are signed out and leave this list. Their name stays on old bills and in the change history. This cannot be undone. To stop someone for a while, untick “Can sign in” instead."
+        action={async () => { await remove(`users/${removing.id}`); setRemoving(undefined); reload(); }} />}
     </Page>
   );
 }
 
-function PersonDialog({ person, roles, onClose, onSaved }: { person?: Person; roles: Role[]; onClose: () => void; onSaved: () => void }) {
+function PersonDialog({ person, roles, onClose, onSaved, onRemove }: { person?: Person; roles: Role[]; onClose: () => void; onSaved: () => void; onRemove: () => void }) {
   const { me } = useMe();
   const [name, setName] = useState(person?.name ?? '');
   const [store, setStore] = useState(person ? person.store_id ?? '' : me.store_id ?? '');
@@ -188,6 +207,8 @@ function PersonDialog({ person, roles, onClose, onSaved }: { person?: Person; ro
         <Text label={person ? 'New password' : 'Password'} type="password" value={password} onChange={setPassword} required={!person} minLength={8} autoComplete="new-password"
           hint={person ? 'Leave empty to keep the old one. A new one signs them out everywhere.' : 'At least 8 characters'} />
         {person && <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> Can sign in</label>}
+        {person && person.blocked_reason != null && <p className="warning">Blocked by RetailersWish support: {person.blocked_reason}</p>}
+        {person && person.id !== me.id && <button type="button" className="plain link" onClick={onRemove}>Remove this person</button>}
       </Form>
     </Dialog>
   );
@@ -197,16 +218,17 @@ function PersonDialog({ person, roles, onClose, onSaved }: { person?: Person; ro
 
 type Catalogue = Record<string, { label: string; tabs: Record<string, { label: string; actions: string[] }> }>;
 
-export function RolesPage() {
+/** The service's own panel uses this page too, for the roles of its team. */
+export function RolesPage({ permission = 'staff.roles.edit' }: { permission?: string }) {
   const { me, can } = useMe();
   const { data, error, reload } = useLoad<Role[]>('roles');
   const catalogue = useLoad<Catalogue>('permissions');
   const [open, setOpen] = useState<Role | 'new'>();
   const [removing, setRemoving] = useState<Role>();
   const close = () => setOpen(undefined);
-  const mayEdit = (role: Role) => can('staff.roles.edit') && !role.is_owner && role.permissions.every((one) => me.permissions.includes(one));
+  const mayEdit = (role: Role) => can(permission) && !role.is_owner && role.permissions.every((one) => me.may_give.includes(one));
   return (
-    <Page title="Roles and permissions" actions={can('staff.roles.edit') && <button className="primary" onClick={() => setOpen('new')}>Add role</button>}>
+    <Page title="Roles and permissions" actions={can(permission) && <button className="primary" onClick={() => setOpen('new')}>Add role</button>}>
       <p className="quiet">A role decides which tabs a person sees and what they may change.</p>
       {!data || !catalogue.data ? <Loading error={error ?? catalogue.error} /> : <>
         <Table rows={data} rowKey={(row) => row.id} onRow={setOpen} columns={[
@@ -229,7 +251,7 @@ export function RolesPage() {
 function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
   role?: Role; catalogue: Catalogue; edit: boolean; onClose: () => void; onSaved: () => void; onRemove: () => void;
 }) {
-  const { can } = useMe();
+  const { me } = useMe();
   const [name, setName] = useState(role?.name ?? '');
   const [chosen, setChosen] = useState(new Set(role?.permissions));
   const toggle = (feature: string, tab: string, action: string, on: boolean) => {
@@ -249,7 +271,7 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
     if (!catalogue[feature].tabs[tab].actions.includes(action)) return null;
     // People cannot give access that they do not have.
     return <input type="checkbox" aria-label={`${label}: ${action === 'view' ? 'see' : 'change'}`} checked={chosen.has(code)}
-      disabled={!edit || !can(code)} onChange={(event) => toggle(feature, tab, action, event.target.checked)} />;
+      disabled={!edit || !me.may_give.includes(code)} onChange={(event) => toggle(feature, tab, action, event.target.checked)} />;
   };
   const grid = (
     <table className="grid-table">
@@ -283,13 +305,13 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 
 // ---- Change history ----
 
-interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
-const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier' };
+export interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
+const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
-const HIDDEN = new Set(['id', 'business_id', 'created_at', 'password_hash', 'name']);
-const PAISE = new Set(['price', 'mrp', 'cost']);
+const HIDDEN = new Set(['invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name']);
+const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut']);
 
-function details({ before, after }: Change): string {
+export function details({ before, after }: Change): string {
   const show = (key: string, value: unknown) => {
     if (value == null || value === '') return 'empty';
     if (PAISE.has(key)) return `₹${Number(value) / 100}`;
@@ -300,7 +322,7 @@ function details({ before, after }: Change): string {
   };
   const label = (key: string) => (key === 'gst_bp' ? 'GST' : key.replaceAll('_', ' '));
   if (before && after) {
-    return Object.keys(after).filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key])).map((key) => {
+    return Object.keys(after).filter((key) => key !== 'invoice' && JSON.stringify(before[key]) !== JSON.stringify(after[key])).map((key) => {
       const old = before[key], next = after[key];
       if (Array.isArray(old) && Array.isArray(next)) {
         const added = next.filter((one) => !old.includes(one)), gone = old.filter((one) => !next.includes(one));
@@ -312,6 +334,11 @@ function details({ before, after }: Change): string {
   return Object.entries(after ?? before ?? {}).filter(([key, value]) => !HIDDEN.has(key) && !key.endsWith('_id') && value != null && value !== '')
     .map(([key, value]) => `${label(key)}: ${show(key, value)}`).join(', ');
 }
+
+export const whatChanged = (row: Change) => {
+  const table = TABLES[row.table_name] ?? row.table_name.replaceAll('_', ' ');
+  return `${ACTIONS[row.action.toLowerCase()] ?? row.action} ${table.toLowerCase()} ${(row.after?.name ?? row.before?.name ?? '') as string}`;
+};
 
 export function HistoryPage() {
   const { data, error } = useLoad<Change[]>('changes?limit=100');
@@ -326,7 +353,7 @@ export function HistoryPage() {
       <Table rows={rows} rowKey={(row) => String(row.id)} name="Change history" columns={[
         { title: 'Time', get: (row) => row.at, kind: 'time' },
         { title: 'By', get: (row) => row.by },
-        { title: 'What', get: (row) => `${ACTIONS[row.action.toLowerCase()] ?? row.action} ${TABLES[row.table_name].toLowerCase()} ${(row.after?.name ?? row.before?.name ?? '') as string}` },
+        { title: 'What', get: whatChanged },
         { title: 'Details', get: details },
       ]} />
       <Problem text={problem} />

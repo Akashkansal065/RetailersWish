@@ -11,6 +11,14 @@ export interface Me {
   shop_code: string; business_id: string; permissions: string[];
   store_id: string | null; // the only store this person works in, or null for every store
   stores: StoreName[];
+  medical: boolean; distributor: boolean; // What the shop sells, which decides the tabs it needs.
+  on_payroll: boolean; // Someone pays this person through the payroll, so they can see their own pay.
+  may_give: string[]; // what this person may put into a role, whatever the plan is
+  subscription: Standing; notices: { id: string; text: string }[]; new_password_due: boolean;
+}
+export interface Standing {
+  state: 'free' | 'active' | 'grace' | 'ended'; plan: string; trial: boolean; ends_on: string | null;
+  last_grace_day: string | null; days_left: number | null; support_phone: string; support_email: string;
 }
 export interface StoreName { id: string; name: string }
 
@@ -58,6 +66,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 
 export const get = <T>(path: string) => request<T>('GET', path);
 export const post = <T = void>(path: string, body?: unknown) => request<T>('POST', path, body);
+export const put = (path: string, body: unknown) => request<void>('PUT', path, body);
 export const patch = (path: string, body: unknown) => request<void>('PATCH', path, body);
 export const remove = (path: string) => request<void>('DELETE', path);
 
@@ -67,20 +76,34 @@ export interface Item {
   category: string; brand: string; style: string; size: string; colour: string;
   wholesale_price: number | null; wholesale_qty: number | null;
   tracks_batches: boolean; tracks_serials: boolean; warranty_months: number; is_service: boolean; online: boolean;
+  salt: string; schedule: '' | 'H' | 'H1' | 'X'; rack: string;
+  pack: number; // Tablets in a strip, or 1 for goods that are not sold loose.
+  case_size: number; scheme_buy: number; scheme_free: number;
 }
 export interface Business {
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
   state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
   upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
+  medical: boolean; distributor: boolean; rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
 }
-export interface Customer { id: string; name: string; phone: string; gstin: string | null; wholesale?: boolean; credit_left?: number | null; points?: number }
+export interface Customer { id: string; name: string; phone: string; gstin: string | null; wholesale?: boolean; credit_left?: number | null; points?: number;
+  address?: string; drug_licence?: string; credit_days?: number | null; price_list_id?: string | null; overdue?: number }
+export interface PriceList { id: string; name: string; base: 'price' | 'wholesale'; less_bp: number; active: boolean; items: Record<string, number> }
+/** Who prescribed the medicines on a bill, and for whom. */
+export interface Prescription {
+  patient: string; patient_address: string; phone: string; doctor: string; doctor_reg: string; doctor_address: string;
+  day: string | null; refill_on: string | null;
+}
+export interface Doctor { doctor: string; doctor_reg: string; doctor_address: string }
 export interface Payment { method: string; amount: number }
 export interface Line {
   item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number;
-  price: number; discount: number; batch_id?: string | null; serials?: string[];
+  price: number; discount: number; free?: number; batch_id?: string | null; serials?: string[];
   warranty?: string | null; // The last day.
 }
+/** What a bill prints about the goods besides their price. */
+export interface Goods { brand?: string; pack?: number; schedule?: string; batches?: { number: string; expires: string | null; mrp: number | null; qty: number }[] }
 export interface Batch { id: string; item_id: string; number: string; expires: string | null; price: number | null; mrp: number | null; qty: number }
 export interface Delivery { address: string; phone: string; due: string | null }
 export interface OfferUsed { id?: string; name: string; amount: number }
@@ -95,8 +118,10 @@ export interface Document {
   discount: number; taxable: number; cgst: number; sgst: number; igst: number; round_off: number;
   total: number; note: string; flags: string[]; payments: (Payment & { code?: string | null })[];
   offers?: OfferUsed[]; points?: number; // Points earned with this bill.
+  rx?: Prescription | null; due?: string | null; drug_licence?: string; pharmacist?: string; fssai?: string;
+  party_address?: string; party_licence?: string;
   party_phone: string; codes: { kind: 'einvoice' | 'eway'; number: string; ack: string; day: string | null; qr: string }[];
   advance?: number; salesperson?: string | null; order_number?: string | null; delivery_address?: string | null;
   changes: { id: string; kind: Kind; number: string; at: string; total: number }[];
-  lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number; batch?: string })[];
+  lines: (Line & Goods & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number; batch?: string })[];
 }

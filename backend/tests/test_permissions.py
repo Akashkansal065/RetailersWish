@@ -9,8 +9,10 @@ from app import main
 from app.main import app
 from app.permissions import ALL, HISTORY_NEEDS
 
-NO_SIGN_IN = {"/api/login", "/api/health", "/api/shop/{code}", "/api/shop/{code}/orders"}
-ANY_SIGNED_IN = {"/api/logout", "/api/me", "/api/me/password"}
+NO_SIGN_IN = {"/api/login", "/api/health", "/api/shop/{code}", "/api/shop/{code}/orders",
+              "/api/sign-up", "/api/razorpay"}
+ANY_SIGNED_IN = {"/api/logout", "/api/me", "/api/me/password", "/api/me/pay", "/api/help",
+                 "/api/help/{ticket}", "/api/help/{ticket}/close", "/api/screen-problem"}
 ID = "00000000-0000-0000-0000-000000000000"
 
 
@@ -59,7 +61,7 @@ def test_no_route_was_left_without_a_permission():
 
 def test_every_permission_guards_something():
     # These change what a route shows or records, and have their own tests.
-    inside_routes = {"items.cost.view", "billing.discounts.edit", "customers.limits.edit"}
+    inside_routes = {"items.cost.view", "billing.discounts.edit", "help.requests.view"}
     assert frozenset().union(*(needed for _, _, needed in GUARDED)) == ALL - inside_routes
 
 

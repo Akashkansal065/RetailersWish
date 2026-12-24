@@ -1,11 +1,21 @@
 # RetailersWish
 
-An ERP for general retail shops in India: billing that also works without
+An ERP for retail shops, medical stores and distributors in India: billing that also works without
 internet, barcodes and labels, items, stock, purchases, customer and supplier
 dues, expenses, cash closing, accounts and reports. It handles several stores, sizes
 and colours, batches, serial numbers, offers, loyalty points, orders, deliveries and
 an online page where customers order. It makes files for GSTR-1, e-invoices, e-way
-bills and Tally. Every tab has its own permissions, set for each role.
+bills and Tally. It also keeps staff attendance and advances, and makes
+salaries and payslips. Every tab has its own permissions, set for each role.
+
+Medical stores get prescriptions, loose tablets, the Schedule H1 register and refill
+reminders. Distributors get beats, field orders on a phone, free goods, price lists,
+collections and loading sheets.
+
+Shops sign up by themselves, start with a free trial and pay for a plan through
+Razorpay. Each owner has an admin area for staff, roles, sign-ins and the subscription.
+Whoever runs the service has a separate panel for all shops, plans, payments, support
+questions, errors and encrypted keys, with roles for a support team.
 
 It is ready to try in one pilot shop. It has not yet been used in a real shop,
 so check printed bills, the accounts and the government files with an accountant
@@ -14,7 +24,7 @@ first.
 - `deploy`: how to put it on a live server, with HTTPS and nightly backups.
 - `backend`: the server (Python, FastAPI, PostgreSQL).
 - `frontend`: the screens (TypeScript, React).
-- `shared`: tax examples that the server and the screens must both get right.
+- `shared`: tax, offer and price examples that the server and the screens must both get right.
 - `trials/offline-billing`: the first rough trial, kept for reference. It has no
   logins, and the live server does not include it.
 
