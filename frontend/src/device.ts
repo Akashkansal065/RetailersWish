@@ -1,12 +1,12 @@
 // What a counter keeps on its own device so that it can bill without internet.
-import { get as fetchFrom, post, type Batch, type Business, type Credit, type Customer, type Item, type Line, type Me, type OfferUsed, type Payment } from './api';
+import { get as fetchFrom, post, type Batch, type Business, type Credit, type Customer, type Delivery, type Item, type Line, type Me, type OfferUsed, type Payment } from './api';
 import { financialYear } from './format';
 import type { Offer } from './offers';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
 export interface CounterData {
   business: Business; store: { id: string; name: string; address: string }; items: Item[]; customers: Customer[];
-  offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
+  salespeople?: { id: string; name: string }[]; offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
   last_seq: { year: string; seq: number };
 }
 export interface Counter { code: string; name: string; business_id: string }
@@ -15,6 +15,7 @@ export interface Bill {
   party_id: string | null; party_name: string; party_gstin: string | null; place: string;
   interstate: boolean; gst_scheme: Business['gst_scheme']; lines: Line[]; round_off: number;
   total: number; payments: Payment[]; credits?: Credit[]; points?: Points | null; offers?: OfferUsed[]; note: string;
+  order_id?: string | null; advance?: number; salesperson_id?: string | null; delivery?: Delivery | null;
 }
 export interface Points { points: number; amount: number }
 export interface StoredBill {
@@ -109,6 +110,7 @@ export async function refreshData(counter: Counter): Promise<CounterData> {
 
 export interface Draft {
   lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; points: Points | null; offers: OfferUsed[]; note: string;
+  order: { id: string } | null; advance: number; salesperson: string; delivery: Delivery | null;
 }
 
 export function totals(lines: Line[], interstate: boolean) {
@@ -150,6 +152,7 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
           party_gstin: draft.customer?.gstin ?? null,
           place: draft.place, interstate, gst_scheme: business.gst_scheme,
           lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note,
+          order_id: draft.order?.id ?? null, advance: draft.advance, salesperson_id: draft.salesperson || null, delivery: draft.delivery,
         },
       };
       stored.bill.id = stored.id;

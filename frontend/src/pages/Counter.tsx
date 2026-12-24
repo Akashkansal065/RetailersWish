@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, get, Offline, post, type Batch, type Credit, type Customer, type Document, type Item, type Payment } from '../api';
+import { ApiError, get, Offline, post, type Batch, type Credit, type Customer, type Delivery, type Document, type Item, type Payment } from '../api';
 import { billLines, keyOf, offersUsed, priceCart, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy } from '../cart';
 import {
   read, recentBills, refreshData, retryRefused, sendBills, storeBill, takeCounter, totals, unsent, write,
@@ -11,20 +11,23 @@ import { fromCounter, printDocument, shopDetails, usePrinters } from '../printin
 import { sum } from '../taxes';
 import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, Tag, Text, useMe, useTyping } from '../ui';
 import { asRefund, MoneyBack, useReturn } from './Bills';
+import { DeliveryForm } from './Deliveries';
 import { PartyForm } from './Parties';
+import { OrderForm } from './SaleOrders';
 
-interface Cart {
+export interface Cart {
   lines: CartLine[]; customer: Customer | null; discount: string; place: string; note: string; paying: Paying;
   credits: Credit[]; exchange: Exchange | null; points: number | null;
+  order: { id: string; number: string; advance: number } | null; salesperson: string; delivery: Delivery | null;
 }
 /** Old goods coming back while this bill sells their replacement. */
 interface Exchange { id: string; code: string; bill_id: string; number: string; lines: { line: number; qty: number }[]; total: number; dues: boolean; how: string }
-const EMPTY: Cart = {
+export const EMPTY: Cart = {
   lines: [], customer: null, discount: '', place: '', note: '',
   paying: { by: 'cash', cash: null, upi: null, card: null },
-  credits: [], exchange: null, points: null,
+  credits: [], exchange: null, points: null, order: null, salesperson: '', delivery: null,
 };
-interface Held { at: string; cart: Cart }
+export interface Held { at: string; cart: Cart }
 
 export function CounterPage() {
   const { me, store } = useMe();
@@ -108,7 +111,7 @@ function Billing({ counter, data, problem, onRefresh }: {
   const [waiting, setWaiting] = useState<StoredBill[]>([]);
   const [online, setOnline] = useState(true);
   const [error, setError] = useState('');
-  const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | 'credit' | 'exchange' | null>(null);
+  const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | 'credit' | 'exchange' | 'order' | 'delivery' | null>(null);
   const [choosing, setChoosing] = useState<{ item: Item; batches: Batch[] }>();
   const [printers] = usePrinters();
   const scan = useRef<HTMLInputElement>(null);
@@ -170,7 +173,9 @@ function Billing({ counter, data, problem, onRefresh }: {
   const worth = business.point_spend ? business.point_value : 0;
   const mostPoints = worth ? Math.max(0, Math.min(customer?.points ?? 0, Math.floor(unpaid / worth))) : 0;
   const points = Math.min(cart.points ?? 0, mostPoints);
-  const settled = settleUp(unpaid - points * worth, cart.paying);
+  // An advance is already on the customer's account, so this part of the bill goes there too.
+  const advance = customer && cart.order ? Math.min(cart.order.advance, unpaid - points * worth) : 0;
+  const settled = settleUp(unpaid - points * worth - advance, cart.paying);
   const spare = cart.exchange ? cart.exchange.total - back : 0;
   const gross = sum(priced.map((line) => line.gross));
   const overLimit = (sums.discount - sum(given.map((one) => one.amount))) * 100 > gross * business.discount_limit && !can('billing.discounts.edit');
@@ -181,7 +186,7 @@ function Billing({ counter, data, problem, onRefresh }: {
       : lines.some((line) => line.item.tracks_serials && (line.serials?.length ?? 0) * 1000 !== line.qty) ? 'Scan the serial number of each piece.'
       : overLimit ? `Your discount limit is ${business.discount_limit}%.`
         : settled.error ?? (settled.due <= 0 ? '' : !customer ? 'Choose a customer to give credit.'
-          : customer.credit_left != null && settled.due > customer.credit_left && !can('customers.limits.edit')
+          : customer.credit_left != null && settled.due + advance > customer.credit_left && !can('customers.limits.edit')
             ? `${customer.name} may only take ${rupees(Math.max(0, customer.credit_left))} more on credit.` : '');
 
   /** Goods with several MRPs need a choice, and expired goods are stopped here. */
@@ -250,11 +255,11 @@ function Billing({ counter, data, problem, onRefresh }: {
         paidWith = [...(back ? [{ code, amount: back }] : []), ...credits];
       }
       const stored = await storeBill(
-        { lines: bill!, offers: given, points: points ? { points, amount: points * worth } : null, customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
+        { lines: bill!, order: cart.order, advance, salesperson: cart.salesperson, delivery: cart.delivery, offers: given, points: points ? { points, amount: points * worth } : null, customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
         counter, business, me,
       );
       setLast({ stored, returned: cart.exchange?.id, kept: cart.exchange?.how === 'credit' ? spare : 0, change: settled.change + (cart.exchange && !['dues', 'credit'].includes(cart.exchange.how) ? spare : 0) });
-      setCart(EMPTY);
+      setCart({ ...EMPTY, salesperson: cart.salesperson }); // Often the same person helps the next customer.
       setWaiting(await unsent(me.business_id));
       if (printers.auto) printDocument(fromCounter(stored), data, printers.paper);
       scan.current?.focus();
@@ -369,7 +374,7 @@ function Billing({ counter, data, problem, onRefresh }: {
           <div className="customer">
             <div><b>{customer.name}</b><small>{[customer.phone, customer.gstin, customer.wholesale && 'Wholesale',
               worth > 0 && `${customer.points ?? 0} points`, customer.credit_left != null && `Credit left ${rupees(customer.credit_left)}`].filter(Boolean).join(' · ')}</small></div>
-            <button className="plain" onClick={() => setCart((old) => ({ ...old, customer: null, points: null }))}>Remove</button>
+            <button className="plain" onClick={() => setCart((old) => ({ ...old, customer: null, points: null, order: null }))}>Remove</button>
           </div>
         ) : (
           <div>
@@ -378,6 +383,12 @@ function Billing({ counter, data, problem, onRefresh }: {
             {can('customers.list.edit') && <button className="plain link" onClick={() => setDialog('customer')}>New customer</button>}
           </div>
         )}
+        {Boolean(data.salespeople?.length) && <Pick label="Salesperson" value={cart.salesperson} onChange={(salesperson) => setCart((old) => ({ ...old, salesperson }))}
+          options={[['', 'Nobody'], ...data.salespeople!.map((one): [string, string] => [one.id, one.name])]} />}
+        {cart.order && <div className="pay-line off"><span>For {cart.order.number}</span>
+          <button className="plain" aria-label="Remove the order" onClick={() => setCart((old) => ({ ...old, order: null, lines: old.lines.map((line) => ({ ...line, agreed: undefined })) }))}>✕</button></div>}
+        {cart.delivery && <div className="pay-line off"><span>Deliver to {cart.delivery.address}</span>
+          <button className="plain" aria-label="Remove the delivery" onClick={() => setCart((old) => ({ ...old, delivery: null }))}>✕</button></div>}
         <Text label="Discount on the whole bill" placeholder="₹ or %" value={cart.discount}
           onChange={(discount) => setCart((old) => ({ ...old, discount }))} />
         {business.gst_scheme === 'regular' && business.state_code && (
@@ -405,7 +416,8 @@ function Billing({ counter, data, problem, onRefresh }: {
           <label className="pay-line"><span>Use points (up to {mostPoints}){points > 0 && <b> {rupees(-points * worth)}</b>}</span>
             <NumberInput places={0} aria-label="Points to use" value={cart.points} onChange={(value) => setCart((old) => ({ ...old, points: value }))} /></label>
         )}
-        {(cart.exchange || cart.credits.length > 0 || points > 0) && <div className="pay-line off"><span><b>To pay</b></span><b data-testid="to-pay">{rupees(settled.due + sum(settled.payments.map((one) => one.amount)))}</b></div>}
+        {advance > 0 && <div className="pay-line off"><span>Paid in advance</span><b>{rupees(-advance)}</b></div>}
+        {(cart.exchange || cart.credits.length > 0 || points > 0 || advance > 0) && <div className="pay-line off"><span><b>To pay</b></span><b data-testid="to-pay">{rupees(settled.due + sum(settled.payments.map((one) => one.amount)))}</b></div>}
         <div className="segments wide" role="group" aria-label="Payment">
           {([['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['split', 'Split or credit']] as [PayBy, string][]).map(([by, label]) => (
             <button key={by} aria-pressed={cart.paying.by === by} onClick={() => pay({ by })}>{label}</button>
@@ -434,6 +446,10 @@ function Billing({ counter, data, problem, onRefresh }: {
         <div className="actions">
           {can('billing.returns.edit') && <button onClick={() => setDialog('exchange')} disabled={Boolean(cart.exchange)}>Replacement</button>}
           <button onClick={() => setDialog('credit')}>Use store credit</button>
+        </div>
+        <div className="actions">
+          {can('billing.orders.edit') && <button onClick={() => setDialog('order')} disabled={!bill || !lines.length || Boolean(cart.order || cart.exchange)}>Quotation or order</button>}
+          <button onClick={() => setDialog('delivery')}>Home delivery</button>
         </div>
       </aside>
 
@@ -466,6 +482,10 @@ function Billing({ counter, data, problem, onRefresh }: {
           {lines.length > 0 && <p className="quiet">The bill on the screen will be held when you open another.</p>}
         </Dialog>
       )}
+      {dialog === 'order' && bill && <OrderForm lines={bill} total={sums.total} customer={customer} salesperson={cart.salesperson} onClose={() => setDialog(null)}
+        onSaved={() => { setDialog(null); setCart(EMPTY); void onRefresh(); }} />}
+      {dialog === 'delivery' && <DeliveryForm delivery={cart.delivery} phone={customer?.phone ?? ''} onClose={() => setDialog(null)}
+        onSaved={(delivery) => { setCart((old) => ({ ...old, delivery })); setDialog(null); }} />}
       {dialog === 'credit' && <UseCredit used={cart.credits.map((one) => one.code)} onClose={() => setDialog(null)}
         onFound={(credit) => { setCart((old) => ({ ...old, credits: [...old.credits, credit] })); setDialog(null); }} />}
       {dialog === 'exchange' && <StartExchange onClose={() => setDialog(null)}

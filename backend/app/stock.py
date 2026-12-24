@@ -36,6 +36,13 @@ def enter(
     caller: Caller, store: UUID, kind: str, moves: list[Move], back_from: UUID | None = None, **more
 ) -> None:
     """Write movements. back_from is the bill or transfer that these goods return from."""
+    services = {
+        row["id"] for row in caller.db.execute(
+            "SELECT id FROM items WHERE is_service AND id = ANY(%s)",
+            ([move.item_id for move in moves],),
+        )
+    }
+    moves = [move for move in moves if move.item_id not in services]
     tracked = {
         row["id"] for row in caller.db.execute(
             "SELECT id FROM items WHERE tracks_batches AND id = ANY(%s)",

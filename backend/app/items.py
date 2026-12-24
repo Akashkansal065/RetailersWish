@@ -52,6 +52,7 @@ class NewItem(BaseModel):
     wholesale_price: Paise | None = None
     # Anyone buying this many gets the wholesale price, not only wholesale customers.
     wholesale_qty: Qty | None = None
+    is_service: bool = False  # such as a delivery charge or a repair, with no stock
     tracks_batches: bool = False
     tracks_serials: bool = False
     warranty_months: Annotated[int, Field(ge=0, le=600)] = 0
@@ -76,6 +77,7 @@ class ItemEdit(BaseModel):
     brand: Label = None
     wholesale_price: Paise | None = None
     wholesale_qty: Qty | None = None
+    is_service: bool = None
     tracks_batches: bool = None
     tracks_serials: bool = None
     warranty_months: Annotated[int, Field(ge=0, le=600)] = None
@@ -99,7 +101,7 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
     return caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
         f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
-        "       i.tracks_batches, i.tracks_serials, i.warranty_months, "
+        "       i.tracks_batches, i.tracks_serials, i.warranty_months, i.is_service, "
         f"      i.active{extra} "
         "FROM items i LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_moves GROUP BY item_id"
@@ -406,7 +408,7 @@ def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
         "       coalesce(sum(m.qty), 0)::bigint AS stock, coalesce((" + ON_THE_WAY + "), 0)"
         "         ::bigint AS on_the_way "
         "FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id "
-        "GROUP BY i.id HAVING i.active OR coalesce(sum(m.qty), 0) <> 0 ORDER BY i.name"
+        "WHERE NOT i.is_service GROUP BY i.id HAVING i.active OR coalesce(sum(m.qty), 0) <> 0 ORDER BY i.name"
     ).fetchall()
     for row in rows:
         cost = row.pop("cost")

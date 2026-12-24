@@ -15,6 +15,8 @@ CATALOGUE = {
         "tabs": {
             "counter": _tab("Make bills", "edit"),
             "bills": _tab("Everyone's bills", "view"),
+            "orders": _tab("Quotations and customer orders", "view", "edit"),
+            "deliveries": _tab("Home deliveries", "view", "edit"),
             "offers": _tab("Offers and combos", "view", "edit"),
             "discounts": _tab("Discounts above the limit", "edit"),
             "returns": _tab("Customer returns, credit and debit notes", "view", "edit"),
@@ -76,6 +78,7 @@ CATALOGUE = {
             "sales": _tab("Sales", "view"),
             "profit": _tab("Gross profit", "view"),
             "gst": _tab("GST summary", "view"),
+            "commission": _tab("Sales and commission by salesperson", "view"),
         },
     },
     "business": {"label": "Business", "tabs": {"details": _tab("Details", "view", "edit")}},
@@ -84,6 +87,7 @@ CATALOGUE = {
         "label": "Staff",
         "tabs": {
             "people": _tab("People", "view", "edit"),
+            "salespeople": _tab("Salespeople", "view", "edit"),
             "roles": _tab("Roles and permissions", "view", "edit"),
         },
     },
@@ -113,6 +117,7 @@ HISTORY_NEEDS = {
     "users": {"staff.people.view"},
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
+    "salespeople": {"staff.salespeople.view"},
     "batches": {"stock.batches.view"},
     "offers": {"billing.offers.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
@@ -121,6 +126,8 @@ HISTORY_NEEDS = {
 _CASHIER = {
     "billing.counter.edit", "items.list.view", "stock.levels.view", "customers.list.view",
     "business.details.view", "stores.list.view", "stock.serials.view",
+    "billing.orders.view", "billing.orders.edit", "billing.deliveries.view",
+    "billing.deliveries.edit",
 }
 
 # Every new business starts with these. All except Owner can be changed.
@@ -138,12 +145,13 @@ STARTER_ROLES = {
         "customers.points.edit", "suppliers.list.view",
         "suppliers.list.edit", "suppliers.payments.edit", "money.expenses.view",
         "money.expenses.edit", "money.closing.view", "money.closing.edit", "money.daybook.view",
-        "reports.sales.view", "reports.profit.view", "reports.gst.view", "stores.list.edit",
+        "reports.sales.view", "reports.profit.view", "reports.gst.view", "reports.commission.view",
+        "staff.salespeople.view", "staff.salespeople.edit", "stores.list.edit",
         "staff.people.view", "staff.people.edit", "staff.roles.view",
     },
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {
-        "staff.people.view", "staff.roles.view",
+        "staff.people.view", "staff.roles.view", "staff.salespeople.view",
     },
 }
 

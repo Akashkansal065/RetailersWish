@@ -8,6 +8,7 @@ export interface CartLine {
   item: Item; qty: number | null; discount: string;
   batch?: Batch; // Chosen by the cashier. Without it, the first to expire is sold.
   serials?: string[];
+  agreed?: number; // The price on the customer's order. Offers of the day do not change it.
 }
 export const keyOf = (line: CartLine) => line.item.id + (line.batch?.id ?? '');
 /** The last day of a warranty that starts today. */
@@ -33,13 +34,14 @@ export function discountOf(text: string, amount: number): number | null {
 /** The price of each line, and what the offers of the day take off it. */
 export interface Priced { price: number; wholesale: boolean; gross: number; off: number; offers: [string, number][] }
 export function priceCart(cart: CartLine[], offers: Offer[] = [], wholesale = false): Priced[] {
-  const lines = cart.map(({ item, qty, batch }) => {
+  const lines = cart.map(({ item, qty, batch, agreed }) => {
+    if (agreed !== undefined) return { item, qty: qty ?? 0, wholesale: true, tag: false, price: agreed };
     const cheap = wholesaleFor(item, qty ?? 0, wholesale);
-    return { item, qty: qty ?? 0, wholesale: cheap, price: cheap ? item.wholesale_price! : batch?.price ?? item.price };
+    return { item, qty: qty ?? 0, wholesale: cheap, tag: cheap, price: cheap ? item.wholesale_price! : batch?.price ?? item.price };
   });
   const found = bestOffers(lines, offers);
   return lines.map((line, i) => ({
-    price: line.price, wholesale: line.wholesale, gross: times(line.price, line.qty),
+    price: line.price, wholesale: line.tag, gross: times(line.price, line.qty),
     offers: found[i], off: sum(found[i].map(([, amount]) => amount)),
   }));
 }

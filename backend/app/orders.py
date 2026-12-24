@@ -89,7 +89,7 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
         "  (coalesce(o.qty, 0) + coalesce(t.qty, 0))::bigint AS coming "
         "FROM items i LEFT JOIN stock s ON s.item_id = i.id "
         "LEFT JOIN ordered o ON o.item_id = i.id LEFT JOIN sent t ON t.item_id = i.id "
-        "WHERE i.active ORDER BY i.name",
+        "WHERE i.active AND NOT i.is_service ORDER BY i.name",
         {"store": store, "since": datetime.now(UTC) - timedelta(days=30)},
     ).fetchall()
     found = []

@@ -113,9 +113,13 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
     """One document with its lines, payments, and how much of each line came back."""
     document = caller.db.execute(
         "SELECT d.*, u.name AS made_by, o.number AS original_number, "
+        "       q.name AS salesperson, w.number AS order_number, y.address AS delivery_address, "
         "       s.name AS store, s.address AS store_address "
         "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "LEFT JOIN documents o ON o.id = d.original_id "
+        "LEFT JOIN salespeople q ON q.id = d.salesperson_id "
+        "LEFT JOIN sale_orders w ON w.id = d.sale_order_id "
+        "LEFT JOIN deliveries y ON y.document_id = d.id "
         "WHERE d.id = %s AND d.kind = ANY(%s)", (document_id, list(kinds)),
     ).fetchone()
     if not document:

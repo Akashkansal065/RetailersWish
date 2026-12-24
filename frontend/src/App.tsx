@@ -15,6 +15,9 @@ import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
 import { VouchersPage } from './pages/Vouchers';
+import { DeliveriesPage } from './pages/Deliveries';
+import { SaleOrdersPage } from './pages/SaleOrders';
+import { CommissionPage, SalespeoplePage } from './pages/Salespeople';
 import { StylesPage } from './pages/Styles';
 import { SerialsPage } from './pages/Serials';
 import { MovesPage, StockPage } from './pages/Stock';
@@ -28,6 +31,8 @@ const TABS: Tab[] = [
   { path: 'home', label: 'Today', group: '', page: HomePage, needs: ['reports.sales.view'] },
   { path: 'counter', label: 'Make bills', group: 'Billing', page: CounterPage, needs: ['billing.counter.edit'] },
   { path: 'bills', label: 'Bills', group: 'Billing', page: BillsPage, needs: ['billing.bills.view', 'billing.counter.edit'] },
+  { path: 'sale-orders', label: 'Quotations and orders', group: 'Billing', page: SaleOrdersPage, needs: ['billing.orders.view'] },
+  { path: 'deliveries', label: 'Home deliveries', group: 'Billing', page: DeliveriesPage, needs: ['billing.deliveries.view'] },
   { path: 'returns', label: 'Returns and notes', group: 'Billing', page: ReturnsPage, needs: ['billing.returns.view'] },
   { path: 'vouchers', label: 'Credit and vouchers', group: 'Billing', page: VouchersPage, needs: ['billing.vouchers.view'] },
   { path: 'offers', label: 'Offers', group: 'Billing', page: OffersPage, needs: ['billing.offers.view'] },
@@ -51,9 +56,11 @@ const TABS: Tab[] = [
   { path: 'sales', label: 'Sales', group: 'Reports', page: SalesPage, needs: ['reports.sales.view'] },
   { path: 'profit', label: 'Gross profit', group: 'Reports', page: ProfitPage, needs: ['reports.profit.view'] },
   { path: 'gst', label: 'GST summary', group: 'Reports', page: GstPage, needs: ['reports.gst.view'] },
+  { path: 'commission', label: 'Commission', group: 'Reports', page: CommissionPage, needs: ['reports.commission.view'] },
   { path: 'business', label: 'Business details', group: 'Settings', page: BusinessPage, needs: ['business.details.view'] },
   { path: 'store', label: 'Stores', group: 'Settings', page: StorePage, needs: ['stores.list.view'] },
   { path: 'staff', label: 'Staff', group: 'Settings', page: StaffPage, needs: ['staff.people.view'] },
+  { path: 'salespeople', label: 'Salespeople', group: 'Settings', page: SalespeoplePage, needs: ['staff.salespeople.view'] },
   { path: 'roles', label: 'Roles and permissions', group: 'Settings', page: RolesPage, needs: ['staff.roles.view'] },
   { path: 'history', label: 'Change history', group: 'Settings', page: HistoryPage, needs: ['history.changes.view'] },
   { path: 'printing', label: 'Printing', group: 'Settings', page: PrintingPage },

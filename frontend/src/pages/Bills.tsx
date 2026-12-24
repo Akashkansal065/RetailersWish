@@ -68,7 +68,7 @@ export function DocumentDialog({ path, onClose, extra }: {
   const bought = doc.kind.startsWith('purchase');
   const left = doc.lines.some((line) => line.returned < line.qty);
   const mayChange = (doc.kind === 'sale' && can('billing.returns.edit')) || (doc.kind === 'purchase' && can('purchases.bills.edit'));
-  const paid = doc.payments.reduce((all, one) => all + one.amount, 0);
+  const paid = doc.payments.reduce((all, one) => all + one.amount, doc.advance ?? 0);
   return (
     <Dialog title={`${TITLES[doc.kind]} ${doc.number}`} onClose={onClose} wide>
       {doc.flags.length > 0 && <div className="warning"><b>Please check:</b> {doc.flags.join('. ')}.</div>}
@@ -80,6 +80,9 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.place && <><dt>Place of supply</dt><dd>{STATES[doc.place]}</dd></>}
         {Boolean(doc.offers?.length) && <><dt>Offers</dt><dd>{doc.offers!.map((one) => `${one.name}, ${rupees(one.amount)}`).join('; ')}</dd></>}
         {Boolean(doc.points) && <><dt>Points earned</dt><dd>{doc.points}</dd></>}
+        {doc.salesperson && <><dt>Sold by</dt><dd>{doc.salesperson}</dd></>}
+        {doc.order_number && <><dt>Order</dt><dd>{doc.order_number}</dd></>}
+        {doc.delivery_address && <><dt>Deliver to</dt><dd>{doc.delivery_address}</dd></>}
         {doc.note && <><dt>Note</dt><dd>{doc.note}</dd></>}
         {doc.changes.length > 0 && <><dt>Changed by</dt><dd>{doc.changes.map((one) => (
           <div key={one.id}>{TITLES[one.kind]} {one.number}, {rupees(one.total)}, {when(one.at)}</div>))}</dd></>}
@@ -99,6 +102,7 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.round_off !== 0 && <><dt>Round off</dt><dd>{rupees(doc.round_off)}</dd></>}
         <dt><b>Total</b></dt><dd><b>{rupees(doc.total)}</b></dd>
         {doc.payments.map((one, place) => <Pair key={place} label={METHODS[one.method]} amount={one.amount} />)}
+        {Boolean(doc.advance) && <Pair label="Paid in advance" amount={doc.advance!} />}
         {paid < doc.total && <Pair label={/return|credit/.test(doc.kind) ? 'Taken off dues' : 'Added to dues'} amount={doc.total - paid} />}
       </dl>
       <Problem text={problem} />

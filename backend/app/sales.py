@@ -28,6 +28,7 @@ from app.core import (
     today,
 )
 from app.db import limit_to_store
+from app.deliveries import Delivery, add_delivery
 from app.documents import Line
 from app.fields import MAX_AMOUNT, Gstin, Name, Note, Paise, Qty, StateCode
 from app.items import list_items
@@ -120,6 +121,9 @@ def counter_data(caller: Counter, code: str):
             "WHERE p.kind = 'customer' AND p.active ORDER BY p.name"
         ).fetchall(),
         "offers": for_counter(caller),
+        "salespeople": caller.db.execute(
+            "SELECT id, name FROM salespeople WHERE active ORDER BY name"
+        ).fetchall(),
         "batches": batches_in_stock(caller),
         "serials": serials.for_counter(caller),
         "last_seq": {"year": year, "seq": int(last.rsplit("/", 1)[1]) if last else 0},
@@ -168,6 +172,10 @@ class Bill(BaseModel):
     points: Points | None = None  # paid with loyalty points
     # How much of the discounts came from offers. The rest was typed by the cashier.
     offers: Annotated[list[OfferUsed], Field(max_length=100)] = []
+    order_id: UUID | None = None  # the customer order or quotation that this bill is for
+    advance: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0  # part of what is unpaid here
+    salesperson_id: UUID | None = None
+    delivery: Delivery | None = None
     note: Note = ""
 
     @property
@@ -213,6 +221,8 @@ def check_sums(bill: Bill, lines: list[Line]) -> None:
         raise Refused("the offers are more than the discount")
     if bill.paid > bill.total:
         raise Refused("the payments are more than the total")
+    if bill.advance > bill.total - bill.paid:
+        raise Refused("the advance is more than what is left to pay")
 
 
 def things_to_check(
@@ -225,6 +235,11 @@ def things_to_check(
         "WHERE u.id = %s", (bill.user_id,),
     ).fetchone()
     allowed = held_by(role)
+    agreed = {
+        (row["item_id"], row["price"]) for row in caller.db.execute(
+            "SELECT item_id, price FROM sale_order_lines WHERE order_id = %s", (bill.order_id,)
+        )
+    }
     batches = {
         row["id"]: row["price"] for row in caller.db.execute(
             "SELECT id, price FROM batches WHERE price IS NOT NULL AND id = ANY(%s)",
@@ -239,7 +254,10 @@ def things_to_check(
             "item": item, "qty": line.qty, "price": line.price, "wholesale": cheap,
             "expected": item["wholesale_price"] if cheap else batches.get(line.batch_id, item["price"]),
         })
-    if any(row["price"] != row["expected"] for row in rows):
+    if any(
+        row["price"] != row["expected"] and (row["item"]["id"], row["price"]) not in agreed
+        for row in rows
+    ):
         flags.append("Price differs from the item list")
     business = caller.db.execute(
         "SELECT gst_scheme, state_code, discount_limit FROM businesses"
@@ -318,6 +336,14 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "SELECT count(*) AS n FROM offers WHERE id = ANY(%s)", ([one.id for one in bill.offers],)
     ).fetchone()["n"] < len(bill.offers):
         raise Refused("an offer on the bill is not in this shop's list")
+    if bill.order_id and not caller.db.execute(
+        "SELECT 1 FROM sale_orders WHERE id = %s", (bill.order_id,)
+    ).fetchone():
+        raise Refused("the customer's order is not in this shop's list")
+    if bill.salesperson_id and not caller.db.execute(
+        "SELECT 1 FROM salespeople WHERE id = %s", (bill.salesperson_id,)
+    ).fetchone():
+        raise Refused("the salesperson is not in this shop's list")
 
     problems = [problem_with(caller, credit, bill.at) for credit in bill.credits]
     documents.save(caller, {
@@ -325,6 +351,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "at": bill.at, "user_id": bill.user_id, "party_id": bill.party_id,
         "party_name": bill.party_name, "party_gstin": bill.party_gstin, "place": bill.place,
         "gst_scheme": bill.gst_scheme, "round_off": bill.round_off, "note": bill.note,
+        "sale_order_id": bill.order_id, "advance": bill.advance,
+        "salesperson_id": bill.salesperson_id,
         "flags": [*things_to_check(caller, bill, items, customer), *filter(None, problems),
                   *serials.problems(caller, bill)],
         "request_hash": request_hash,
@@ -343,6 +371,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         )
     settle_points(caller, bill)
     serials.sell(caller, bill)
+    if bill.delivery:
+        add_delivery(caller, bill.id, bill.delivery)
     if paid < bill.total:
         add_entry(
             caller, bill.party_id, bill.total - paid, "document",

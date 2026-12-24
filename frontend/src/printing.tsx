@@ -43,7 +43,9 @@ export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
 export interface Shop { business: Business; store: { name: string; address: string } }
 type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_name' | 'party_gstin' | 'place'
   | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
-  & { payments: Document['payments']; offers?: Document['offers']; points?: number; lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
+  & { payments: Document['payments']; offers?: Document['offers']; points?: number;
+    advance?: number; delivery_address?: string | null; delivery?: { address: string } | null; heading?: string; until?: string;
+    lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
 
 export function fromCounter({ bill, cashier, earned }: StoredBill): Printable {
   return {
@@ -68,6 +70,7 @@ export async function shopDetails(me: Me, doc: Pick<Document, 'store' | 'store_a
 }
 
 function titleOf(doc: Printable): string {
+  if (doc.heading) return doc.heading;
   if (doc.kind === 'sale_return' || doc.kind === 'sale_credit') return 'Credit Note';
   if (doc.kind !== 'sale') return 'Debit Note';
   if (doc.gst_scheme === 'unregistered') return 'Bill';
@@ -114,7 +117,8 @@ function Totals({ doc }: { doc: Printable }) {
         {doc.payments.map((payment, place) => (
           <tr key={place}><td>{refund ? 'Refunded by' : 'Paid by'} {METHODS[payment.method].toLowerCase().replace('upi', 'UPI')}</td><td>{money(payment.amount)}</td></tr>
         ))}
-        {paid < doc.total && <tr><td>{refund ? 'Taken off dues' : 'Balance due'}</td><td>{money(doc.total - paid)}</td></tr>}
+        {Boolean(doc.advance) && <tr><td>Paid in advance</td><td>{money(doc.advance!)}</td></tr>}
+        {!(doc.heading && !doc.advance) && paid + (doc.advance ?? 0) < doc.total && <tr><td>{refund ? 'Taken off dues' : 'Balance due'}</td><td>{money(doc.total - paid - (doc.advance ?? 0))}</td></tr>}
       </tbody></table>
       {doc.gst_scheme === 'regular' && (
         <table className="taxes">
@@ -137,6 +141,8 @@ const Details = ({ doc }: { doc: Printable }) => (
     {doc.party_name && <p>To: <b>{doc.party_name}</b></p>}
     {doc.party_gstin && <p>GSTIN {doc.party_gstin}</p>}
     {doc.place && <p>Place of supply: {doc.place} {STATES[doc.place]}</p>}
+    {doc.until && <p>{doc.until}</p>}
+    {(doc.delivery_address ?? doc.delivery?.address) && <p>Deliver to: {doc.delivery_address ?? doc.delivery!.address}</p>}
     {doc.made_by && <p>By {doc.made_by}</p>}
   </div>
 );
@@ -152,6 +158,7 @@ const Bars = ({ code }: { code: string }) => {
 
 /** A bill's number as a barcode finds it again for a return. Store credit has its own code to spend. */
 function Codes({ doc, narrow }: { doc: Printable; narrow: boolean }) {
+  if (doc.heading) return null;
   const credit = doc.kind.startsWith('sale_') && doc.payments.find((payment) => payment.code);
   if (credit) {
     return <div className="codes"><p>Store credit {rupees(credit.amount)}. Show this code to spend what is left.</p><Bars code={credit.code!} /><p>{credit.code}</p></div>;
@@ -319,6 +326,42 @@ export function printOrder(order: WholeOrder, business: Business) {
 export const orderText = (order: WholeOrder, business: string) => [
   `Order ${order.number} from ${business}`, ...(order.expected ? [`Needed by ${day(order.expected)}`] : []), '',
   ...order.lines.map((line) => `${line.line}. ${line.name}: ${quantity(line.qty)} ${line.unit}`), ...(order.note ? ['', order.note] : []),
+].join('\n');
+
+// ---- Quotations and customer orders ----
+
+export interface SaleOrder {
+  id: string; kind: 'quote' | 'order'; number: string; at: string; party_id: string | null; party_name: string; phone: string; due: string | null;
+  address: string; note: string; total: number; advance: number; salesperson_id: string | null; store: string; made_by: string;
+  state: 'open' | 'partly' | 'billed' | 'closed';
+}
+export interface WholeSaleOrder extends SaleOrder {
+  store_address: string; refunded: boolean;
+  lines: { line: number; item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number; price: number; discount: number; billed: number }[];
+  bills: { id: string; number: string; at: string; total: number; advance: number }[];
+}
+
+export function printSaleOrder(order: WholeSaleOrder, shop: Shop, paper: Printers['paper']) {
+  const taxed = shop.business.gst_scheme === 'regular';
+  const lines = order.lines.map((line) => {
+    const total = times(line.price, line.qty) - line.discount;
+    const gst_bp = taxed ? line.gst_bp : 0;
+    return { ...line, gst_bp, total, ...inside(total, gst_bp, false) };
+  });
+  printDocument({
+    kind: 'sale', heading: order.kind === 'quote' ? 'Quotation' : 'Order', number: order.number, at: order.at, made_by: order.made_by,
+    party_name: order.party_name, party_gstin: null, place: '', gst_scheme: shop.business.gst_scheme, original_number: null,
+    until: order.due ? `${order.kind === 'quote' ? 'Valid until' : 'Ready by'} ${day(order.due)}` : undefined, delivery_address: order.address,
+    round_off: order.total - sum(lines.map((line) => line.total)), total: order.total, note: order.note, payments: [], advance: order.advance, lines,
+  }, shop, paper);
+}
+
+/** The same as a message. */
+export const saleOrderText = (order: WholeSaleOrder, business: string) => [
+  `${order.kind === 'quote' ? 'Quotation' : 'Order'} ${order.number} from ${business}`, '',
+  ...order.lines.map((line) => `${line.line}. ${line.name}: ${quantity(line.qty)} ${line.unit}, ${rupees(times(line.price, line.qty) - line.discount)}`), '',
+  `Total ${rupees(order.total)}`, ...(order.advance ? [`Advance received ${rupees(order.advance)}`] : []),
+  ...(order.due ? [`${order.kind === 'quote' ? 'Valid until' : 'Ready by'} ${day(order.due)}`] : []), ...(order.note ? [order.note] : []),
 ].join('\n');
 
 // ---- Barcode labels ----

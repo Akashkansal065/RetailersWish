@@ -72,7 +72,7 @@ def ledger_entries(caller: Caller, party_id: UUID, before: datetime | None) -> l
     return caller.db.execute(
         "SELECT e.id, e.at, e.kind, e.amount, e.note, u.name AS by, d.number, "
         "       d.kind AS document_kind, d.total AS document_total, "
-        "       (SELECT method FROM money_entries m WHERE m.party_entry_id = e.id) AS method, "
+        "       (SELECT method FROM money_entries m WHERE m.party_entry_id = e.id LIMIT 1) AS method, "
         "       EXISTS (SELECT FROM party_entries r WHERE r.reverses = e.id) AS cancelled "
         "FROM party_entries e JOIN users u ON u.id = e.user_id "
         "LEFT JOIN documents d ON d.id = e.document_id "
@@ -91,6 +91,32 @@ def check_terms(caller: Caller, body: BaseModel, now: dict | None = None) -> Non
     }
     if changed and not caller.can("customers.limits.edit"):
         raise HTTPException(403, "Your role does not allow changing prices or credit limits")
+
+
+def reverse_payment(caller: Caller, party_id: UUID, entry_id: UUID) -> None:
+    """Undo a payment in the ledger and in the cash or bank it went to."""
+    lock(caller, entry_id)
+    entry = caller.db.execute(
+        "SELECT e.amount, e.note, "
+        "       EXISTS (SELECT FROM party_entries r WHERE r.reverses = e.id) AS cancelled "
+        "FROM party_entries e WHERE e.id = %s AND e.party_id = %s AND e.kind = 'payment'",
+        (entry_id, party_id),
+    ).fetchone()
+    if not entry:
+        raise HTTPException(404, "Not found")
+    if entry["cancelled"]:
+        return
+    add_entry(
+        caller, party_id, -entry["amount"], "reversal", reverses=entry_id,
+        note=f"Cancels: {entry['note']}"[:300],
+    )
+    money = caller.db.execute(
+        "SELECT * FROM money_entries WHERE party_entry_id = %s", (entry_id,)
+    ).fetchall()
+    if not money:
+        raise HTTPException(409, "This payment belongs to another store")
+    for one in money:
+        reverse_money(caller, one)
 
 
 def add_routes(kind: str) -> None:
@@ -173,27 +199,7 @@ def add_routes(kind: str) -> None:
                  name=f"cancel {kind} payment")
     def cancel_payment(party_id: UUID, entry_id: UUID, caller: pay):
         find_party(caller, party_id, kind)
-        lock(caller, entry_id)
-        entry = caller.db.execute(
-            "SELECT e.amount, e.note, "
-            "       EXISTS (SELECT FROM party_entries r WHERE r.reverses = e.id) AS cancelled "
-            "FROM party_entries e WHERE e.id = %s AND e.party_id = %s AND e.kind = 'payment'",
-            (entry_id, party_id),
-        ).fetchone()
-        if not entry:
-            raise HTTPException(404, "Not found")
-        if entry["cancelled"]:
-            return
-        add_entry(
-            caller, party_id, -entry["amount"], "reversal", reverses=entry_id,
-            note=f"Cancels: {entry['note']}"[:300],
-        )
-        money = caller.db.execute(
-            "SELECT * FROM money_entries WHERE party_entry_id = %s", (entry_id,)
-        ).fetchone()
-        if not money:
-            raise HTTPException(409, "This payment belongs to another store")
-        reverse_money(caller, money)
+        reverse_payment(caller, party_id, entry_id)
 
 
 add_routes("customer")
