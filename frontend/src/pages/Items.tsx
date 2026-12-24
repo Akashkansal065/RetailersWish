@@ -25,13 +25,17 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   const [low, setLow] = useState<number | null>(item?.low_stock ?? 0);
   const [opening, setOpening] = useState<number | null>(null);
   const [active, setActive] = useState(item?.active ?? true);
+  const [more, setMore] = useState({ category: item?.category ?? '', brand: item?.brand ?? '', style: item?.style ?? '', size: item?.size ?? '', colour: item?.colour ?? '' });
+  const extra = (label: string, field: keyof typeof more) => (
+    <Text label={label} value={more[field]} onChange={(value) => setMore({ ...more, [field]: value })} maxLength={field === 'style' ? 120 : 60} />
+  );
   const [create, setCreate] = useState(false);
   const nameBox = useRef<HTMLInputElement>(null);
   const showCost = can('items.cost.view');
 
   async function save() {
     const body = {
-      name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0,
+      name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -71,12 +75,17 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
         {showCost && <Amount label="Cost price" value={cost} onChange={setCost} hint="Before tax. Each purchase updates it." />}
         <Amount label="Warn when stock falls to" places={3} value={low} onChange={setLow} />
       </Field2>
+      <details open={Boolean(more.style)}><summary>Category, brand, size and colour</summary>
+        <Field2>{extra('Category', 'category')}{extra('Brand', 'brand')}</Field2>
+        {extra('Style (the name shared by all its sizes)', 'style')}
+        <Field2>{extra('Size', 'size')}{extra('Colour', 'colour')}</Field2>
+      </details>
       {item ? <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> On sale</label>
         : <Amount label="Stock now" places={3} value={opening} onChange={setOpening} hint="What is on the shelf today" />}
     </Form>
   );
 }
-const Field2 = ({ children }: { children: React.ReactNode }) => <div className="two">{children}</div>;
+export const Field2 = ({ children }: { children: React.ReactNode }) => <div className="two">{children}</div>;
 
 export function ItemsPage() {
   const { can } = useMe();
@@ -158,6 +167,8 @@ export function ItemsPage() {
           { title: 'GST %', get: (row) => row.gst_bp, kind: 'rate', show: (row) => percent(row.gst_bp) },
           { title: 'HSN', get: (row) => row.hsn },
           { title: 'Unit', get: (row) => row.unit },
+          ...(rows.some((row) => row.category) ? [{ title: 'Category', get: (row: Item) => row.category }] : []),
+          ...(rows.some((row) => row.brand) ? [{ title: 'Brand', get: (row: Item) => row.brand }] : []),
           ...(can('stock.levels.view') ? [{ title: 'Stock', get: (row: Item) => row.stock, kind: 'qty' as const }] : []),
         ]} />
       </>}
@@ -194,7 +205,7 @@ function ImportItems({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
     if (answer.saved) onSaved();
     else setResult(answer);
   });
-  const columns = ['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock',
+  const columns = ['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour',
     ...(can('items.cost.view') ? ['Cost price'] : [])];
   return (
     <Dialog title="Import items" onClose={onClose}>

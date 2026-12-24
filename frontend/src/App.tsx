@@ -12,6 +12,7 @@ import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
 import { VouchersPage } from './pages/Vouchers';
+import { StylesPage } from './pages/Styles';
 import { MovesPage, StockPage } from './pages/Stock';
 import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext, Text } from './ui';
@@ -26,6 +27,7 @@ const TABS: Tab[] = [
   { path: 'returns', label: 'Returns and notes', group: 'Billing', page: ReturnsPage, needs: ['billing.returns.view'] },
   { path: 'vouchers', label: 'Credit and vouchers', group: 'Billing', page: VouchersPage, needs: ['billing.vouchers.view'] },
   { path: 'items', label: 'Items', group: 'Goods', page: ItemsPage, needs: ['items.list.view'] },
+  { path: 'styles', label: 'Sizes and colours', group: 'Goods', page: StylesPage, needs: ['items.list.view'] },
   { path: 'labels', label: 'Barcode labels', group: 'Goods', page: LabelsPage, needs: ['items.list.view'] },
   { path: 'stock', label: 'Stock on hand', group: 'Goods', page: StockPage, needs: ['stock.levels.view'] },
   { path: 'moves', label: 'Stock movements', group: 'Goods', page: MovesPage, needs: ['stock.adjustments.view'] },

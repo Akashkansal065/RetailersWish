@@ -57,7 +57,7 @@ def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
 
 @router.get("/api/reports/sales")
 def sales_report(
-    start: date, end: date, by: Literal["day", "item", "cashier", "payment", "store"],
+    start: date, end: date, by: Literal["day", "item", "category", "brand", "style", "cashier", "payment", "store"],
     caller: Annotated[Caller, needs("reports.sales.view")],
 ):
     period = dates(start, end)
@@ -69,13 +69,14 @@ def sales_report(
             "  JOIN documents d ON d.id = e.document_id) all_payments "
             "WHERE at >= %(start)s AND at < %(end)s GROUP BY method ORDER BY method", period,
         ).fetchall()
-    if by == "item":
+    if by in ("item", "category", "brand", "style"):
+        label, group = ("i.name", "i.id") if by == "item" else (f"i.{by}", f"i.{by}")
         return caller.db.execute(
-            f"SELECT i.name AS label, i.unit, sum({SIGN} * l.qty)::bigint AS qty, "
+            f"SELECT {label} AS label, max(i.unit) AS unit, sum({SIGN} * l.qty)::bigint AS qty, "
             f"       sum({SIGN} * l.total)::bigint AS total "
             "FROM document_lines l JOIN documents d ON d.id = l.document_id "
             f"JOIN items i ON i.id = l.item_id WHERE {SALES} "
-            "GROUP BY i.id ORDER BY total DESC, i.name", period,
+            f"GROUP BY {group} ORDER BY total DESC, 1", period,
         ).fetchall()
     label = {"day": DAY, "cashier": "u.name", "store": "s.name"}[by]
     group = {"day": DAY, "cashier": "u.id", "store": "s.id"}[by]
@@ -93,13 +94,12 @@ def sales_report(
 
 @router.get("/api/reports/profit")
 def profit_report(
-    start: date, end: date, by: Literal["day", "item"],
+    start: date, end: date, by: Literal["day", "item", "category", "brand", "style"],
     caller: Annotated[Caller, needs("reports.profit.view")],
 ):
     """Sales before tax, less what the goods cost. Lines with no known cost are left out
     of the profit and shown separately."""
-    label = DAY if by == "day" else "i.name"
-    group = DAY if by == "day" else "i.id"
+    label, group = {"day": (DAY, DAY), "item": ("i.name", "i.id")}.get(by, (f"i.{by}", f"i.{by}"))
     return caller.db.execute(
         f"SELECT {label} AS label, "
         f"  coalesce(sum({SIGN} * l.taxable) FILTER (WHERE l.cost IS NOT NULL), 0)::bigint AS sales, "

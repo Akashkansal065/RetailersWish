@@ -31,6 +31,8 @@ export function HomePage() {
   );
 }
 
+const GOODS: [string, string][] = [['item', 'Item'], ['category', 'Category'], ['brand', 'Brand'], ['style', 'Style']];
+
 interface SalesRow { label: string; bills?: number; sales?: number; returns?: number; qty?: number; unit?: string; total: number }
 
 export function SalesPage() {
@@ -41,11 +43,14 @@ export function SalesPage() {
   const first: Column<SalesRow> = {
     day: { title: 'Day', get: (row: SalesRow) => row.label, show: (row: SalesRow) => day(row.label) },
     item: { title: 'Item', get: (row: SalesRow) => row.label },
+    category: { title: 'Category', get: (row: SalesRow) => row.label || 'Not set' },
+    brand: { title: 'Brand', get: (row: SalesRow) => row.label || 'Not set' },
+    style: { title: 'Style', get: (row: SalesRow) => row.label || 'Items without sizes' },
     cashier: { title: 'Cashier', get: (row: SalesRow) => row.label },
     store: { title: 'Store', get: (row: SalesRow) => row.label },
     payment: { title: 'Received by', get: (row: SalesRow) => METHODS[row.label] },
   }[by]!;
-  const middle: Column<SalesRow>[] = by === 'item'
+  const middle: Column<SalesRow>[] = ['item', 'category', 'brand', 'style'].includes(by)
     ? [{ title: 'Quantity', get: (row) => row.qty, kind: 'qty' }, { title: 'Unit', get: (row) => row.unit }]
     : by === 'payment' ? [] : [
       { title: 'Bills', get: (row) => row.bills, kind: 'count' },
@@ -56,13 +61,13 @@ export function SalesPage() {
     <Page title="Sales report">
       <div className="filters">
         <PeriodPick value={period} onChange={setPeriod} />
-        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ['item', 'Item'], ['cashier', 'Cashier'], ['payment', 'Payment method'], ...(several ? [['store', 'Store'] as [string, string]] : [])]} />
+        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ...GOODS, ['cashier', 'Cashier'], ['payment', 'Payment method'], ...(several ? [['store', 'Store'] as [string, string]] : [])]} />
       </div>
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row, place) => `${row.label}${place}`} name={`Sales by ${by}`} total empty="No sales in this period."
           columns={[first, ...middle, { title: by === 'payment' ? 'Received less refunds' : 'Net sales', get: (row) => row.total, kind: 'money' }]} />
       )}
-      {by === 'item' && <p className="quiet">Item amounts are before each bill's round-off to the rupee, so they can differ slightly from the other views.</p>}
+      {['item', 'category', 'brand', 'style'].includes(by) && <p className="quiet">Item amounts are before each bill's round-off to the rupee, so they can differ slightly from the other views.</p>}
     </Page>
   );
 }
@@ -78,13 +83,13 @@ export function ProfitPage() {
     <Page title="Gross profit">
       <div className="filters">
         <PeriodPick value={period} onChange={setPeriod} />
-        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ['item', 'Item']]} />
+        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ...GOODS]} />
       </div>
       <p className="quiet">Sales before tax, less what the goods cost. Expenses such as rent are not taken off.</p>
       {unknown !== 0 && <div className="warning">{rupees(unknown)} of sales had no cost price, so they are left out. Add the cost on the Items screen for future bills.</div>}
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row, place) => `${row.label}${place}`} name={`Profit by ${by}`} total empty="No sales in this period." columns={[
-          { title: by === 'day' ? 'Day' : 'Item', get: (row) => row.label, show: (row) => (by === 'day' ? day(row.label) : row.label) },
+          { title: by === 'day' ? 'Day' : Object.fromEntries(GOODS)[by], get: (row) => row.label || 'Not set', show: (row) => (by === 'day' ? day(row.label) : row.label || 'Not set') },
           { title: 'Sales before tax', get: (row) => row.sales, kind: 'money' },
           { title: 'Cost', get: (row) => row.cost, kind: 'money' },
           { title: 'Gross profit', get: (row) => row.sales - row.cost, kind: 'money' },

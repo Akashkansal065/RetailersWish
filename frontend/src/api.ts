@@ -63,6 +63,7 @@ export const remove = (path: string) => request<void>('DELETE', path);
 export interface Item {
   id: string; name: string; barcode: string | null; unit: string; hsn: string; gst_bp: number;
   price: number; mrp: number | null; cost?: number | null; low_stock: number; active: boolean; stock?: number;
+  category: string; brand: string; style: string; size: string; colour: string;
 }
 export interface Business {
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;

@@ -126,3 +126,4 @@ nav select.store { color: #1d2b2c; background: #fff; }
 .pay-line.off { grid-template-columns: 1fr auto auto; align-items: center; } .pay-line.off b { text-align: right; }
 td .plain.link + .plain.link { margin-left: .8rem; }
 .filters input.short { width: 4.5rem; }
+.matrix input { width: 5rem; } .matrix tbody th { font-weight: 600; text-align: left; white-space: nowrap; }

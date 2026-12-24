@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
-from psycopg.errors import UniqueViolation
+from psycopg.errors import CheckViolation, UniqueViolation
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError
 
 from app.core import Caller, every_store, lock, needs, one_store, update
@@ -31,6 +31,7 @@ Unit = Annotated[
 ]
 Hsn = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^([0-9]{4,8})?$")]
 Rate = Annotated[int, Field(ge=0, le=10000)]
+Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 Level = Annotated[int, Field(ge=0, le=1_000_000_000)]
 
 
@@ -45,6 +46,12 @@ class NewItem(BaseModel):
     mrp: Paise | None = None
     cost: Paise | None = None
     low_stock: Level = 0
+    category: Label = ""
+    brand: Label = ""
+    # Items that differ only in size or colour share a style.
+    style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+    size: Label = ""
+    colour: Label = ""
     opening: Level = 0
 
 
@@ -58,6 +65,11 @@ class ItemEdit(BaseModel):
     mrp: Paise | None = None
     cost: Paise | None = None
     low_stock: Level = None
+    category: Label = None
+    brand: Label = None
+    style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = None
+    size: Label = None
+    colour: Label = None
     active: bool = None
 
 
@@ -74,7 +86,7 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
         extra += ", coalesce(s.qty, 0)::bigint AS stock"
     return caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
-        f"      i.active{extra} "
+        f"      i.category, i.brand, i.style, i.size, i.colour, i.active{extra} "
         "FROM items i LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_moves GROUP BY item_id"
         ") s ON s.item_id = i.id WHERE i.active OR NOT %s ORDER BY i.name", (active_only,),
@@ -119,8 +131,63 @@ def add_item(body: NewItem, caller: EditItems):
     try:
         insert_item(caller, body)
     except UniqueViolation:
-        raise HTTPException(409, "Another item has this name or barcode") from None
+        raise HTTPException(409, "Another item has this name, barcode, or size and colour") from None
+    except CheckViolation:
+        raise HTTPException(422, "A size or colour needs a style name") from None
     return {"id": body.id}
+
+
+class NewItems(BaseModel):
+    items: Annotated[list[NewItem], Field(min_length=1, max_length=500)]
+
+
+@router.post("/api/items/many", status_code=204)
+def add_items(body: NewItems, caller: EditItems):
+    """All the sizes and colours of a style. Either every item is saved or none is."""
+    for item in body.items:
+        refuse_cost(caller, item)
+    lock(caller, "item import")
+    known = caller.db.execute(
+        "SELECT id FROM items WHERE id = ANY(%s)", ([item.id for item in body.items],)
+    ).fetchall()
+    saved = {row["id"] for row in known}
+    for item in body.items:
+        if item.id in saved:
+            continue
+        try:
+            insert_item(caller, item)
+        except UniqueViolation:
+            raise HTTPException(409, f"{item.name}: another item has this name, barcode, or "
+                                "size and colour. Nothing was saved.") from None
+        except CheckViolation:
+            raise HTTPException(422, "A size or colour needs a style name") from None
+
+
+class StyleEdit(BaseModel):
+    """Changes every size and colour of a style together."""
+
+    style: Name
+    price: Paise = None
+    mrp: Paise | None = None
+    gst_bp: Rate = None
+    hsn: Hsn = None
+    low_stock: Level = None
+    category: Label = None
+    brand: Label = None
+    active: bool = None
+
+
+@router.patch("/api/styles", status_code=204)
+def edit_style(body: StyleEdit, caller: EditItems):
+    values = body.model_dump(exclude_unset=True, exclude={"style"})
+    if not values:
+        return
+    done = caller.db.execute(
+        f"UPDATE items SET {', '.join(f'{name} = %s' for name in values)} "
+        "WHERE style <> '' AND lower(style) = lower(%s)", (*values.values(), body.style),
+    )
+    if not done.rowcount:
+        raise HTTPException(404, "No such style")
 
 
 @router.patch("/api/items/{item_id}", status_code=204)
@@ -129,7 +196,9 @@ def edit_item(item_id: UUID, body: ItemEdit, caller: EditItems):
     try:
         update(caller, "items", item_id, body)
     except UniqueViolation:
-        raise HTTPException(409, "Another item has this name or barcode") from None
+        raise HTTPException(409, "Another item has this name, barcode, or size and colour") from None
+    except CheckViolation:
+        raise HTTPException(422, "A size or colour needs a style name") from None
 
 
 # ---- Barcodes ----
@@ -180,7 +249,8 @@ COLUMNS = {
     "gst %": "gst_bp", "gst": "gst_bp", "gst rate": "gst_bp",
     "selling price": "price", "price": "price", "mrp": "mrp",
     "cost price": "cost", "cost": "cost", "low stock": "low_stock",
-    "opening stock": "opening", "stock": "opening",
+    "opening stock": "opening", "stock": "opening", "category": "category", "brand": "brand",
+    "style": "style", "size": "size", "colour": "colour", "color": "colour",
 }
 SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000, "opening": 1000}
 
@@ -301,8 +371,11 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
                 update(caller, "items", item_id, ItemEdit(**sent))
         except UniqueViolation:
             raise HTTPException(
-                409, "Two items would end up with the same name or barcode. Nothing was saved."
+                409, "Two items would end up with the same name, barcode, or size and colour. "
+                "Nothing was saved."
             ) from None
+        except CheckViolation:
+            raise HTTPException(422, "A size or colour needs a style. Nothing was saved.") from None
         result["saved"] = True
     return result
 
@@ -321,7 +394,8 @@ ON_THE_WAY = (
 def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
     show_cost = caller.can("items.cost.view")
     rows = caller.db.execute(
-        "SELECT i.id, i.name, i.barcode, i.unit, i.low_stock, i.cost, "
+        "SELECT i.id, i.name, i.barcode, i.unit, i.low_stock, i.cost, i.category, i.brand, "
+        "       i.style, i.size, i.colour, "
         "       coalesce(sum(m.qty), 0)::bigint AS stock, coalesce((" + ON_THE_WAY + "), 0)"
         "         ::bigint AS on_the_way "
         "FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id "
