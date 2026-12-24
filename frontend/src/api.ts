@@ -11,6 +11,7 @@ export interface Me {
   shop_code: string; business_id: string; permissions: string[];
   store_id: string | null; // the only store this person works in, or null for every store
   stores: StoreName[];
+  on_payroll: boolean; // Someone pays this person through the payroll, so they can see their own pay.
 }
 export interface StoreName { id: string; name: string }
 

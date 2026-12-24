@@ -62,6 +62,19 @@ trigger.
 - `/api/shop/...` is the only part that works without signing in, apart from the
   sign-in itself. It answers only for a shop that opened its page.
 
+## Payroll
+
+- Employees are people the shop pays. A login (`users`) and a salesperson are separate,
+  and an employee can be linked to one of each.
+- Attendance and salaries are never edited: the newest mark of a day, and the newest
+  salary for a starting day, are the ones that count.
+- A payslip is worked out in `app/payroll.py`. Its cost is dated in the month that was
+  worked. Cancelling it puts everything back, and then a new one can be made.
+- The PF and ESI rates and limits are at the top of that file. They are the rules from
+  October 2026 on, so change them there when the government does. The shop's own charges to
+  the PF office (EDLI and administration), income tax (TDS) and the PF and ESI return files
+  are not worked out. Have an accountant check the first month.
+
 ## Backups
 
 ```sh

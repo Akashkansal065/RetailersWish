@@ -284,10 +284,10 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 // ---- Change history ----
 
 interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
-const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier' };
+const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
 const HIDDEN = new Set(['id', 'business_id', 'created_at', 'password_hash', 'name']);
-const PAISE = new Set(['price', 'mrp', 'cost']);
+const PAISE = new Set(['price', 'mrp', 'cost', 'advance_cut']);
 
 function details({ before, after }: Change): string {
   const show = (key: string, value: unknown) => {

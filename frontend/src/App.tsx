@@ -8,6 +8,7 @@ import { CountsPage } from './pages/Counts';
 import { ItemsPage } from './pages/Items';
 import { LabelsPage } from './pages/Labels';
 import { ClosingPage, DaybookPage, ExpensesPage } from './pages/Money';
+import { AdvancesPage, AttendancePage, EmployeesPage, MyPayPage, SalariesPage } from './pages/Payroll';
 import { PartiesPage } from './pages/Parties';
 import { OffersPage } from './pages/Offers';
 import { OrdersPage } from './pages/Orders';
@@ -29,7 +30,7 @@ import { MovesPage, StockPage } from './pages/Stock';
 import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext, Text } from './ui';
 
-interface Tab { path: string; label: string; group: string; page: (props: { onStores: () => void }) => ReactNode; needs?: string[]; hidden?: boolean; severalStores?: boolean }
+interface Tab { path: string; label: string; group: string; page: (props: { onStores: () => void }) => ReactNode; needs?: string[]; hidden?: boolean; severalStores?: boolean; onPayroll?: boolean }
 
 // Hiding a tab is only a convenience. The server checks the same permissions on every request.
 const TABS: Tab[] = [
@@ -56,6 +57,11 @@ const TABS: Tab[] = [
   { path: 'new-purchase', label: 'Add supplier bill', group: 'Goods', page: NewPurchasePage, needs: ['purchases.bills.edit'], hidden: true },
   { path: 'customers', label: 'Customers', group: 'People', page: () => <PartiesPage key="customer" kind="customer" />, needs: ['customers.list.view'] },
   { path: 'suppliers', label: 'Suppliers', group: 'People', page: () => <PartiesPage key="supplier" kind="supplier" />, needs: ['suppliers.list.view'] },
+  { path: 'attendance', label: 'Attendance', group: 'Payroll', page: AttendancePage, needs: ['staff.attendance.view'] },
+  { path: 'advances', label: 'Advances', group: 'Payroll', page: AdvancesPage, needs: ['staff.advances.view'] },
+  { path: 'salaries', label: 'Salaries', group: 'Payroll', page: SalariesPage, needs: ['staff.salaries.view'] },
+  { path: 'employees', label: 'Employees', group: 'Payroll', page: EmployeesPage, needs: ['staff.employees.view'] },
+  { path: 'my-pay', label: 'My pay', group: 'Payroll', page: MyPayPage, onPayroll: true },
   { path: 'expenses', label: 'Expenses', group: 'Money', page: ExpensesPage, needs: ['money.expenses.view'] },
   { path: 'closing', label: 'Cash closing', group: 'Money', page: ClosingPage, needs: ['money.closing.view'] },
   { path: 'daybook', label: 'Day book', group: 'Money', page: DaybookPage, needs: ['money.daybook.view'] },
@@ -160,7 +166,7 @@ function Shell({ me, store, onStore, onStores, onOut }: {
   me: Me; store: StoreName | null; onStore: (id: string | null) => void; onStores: () => void; onOut: () => void;
 }) {
   const tabs = TABS.filter((tab) => (!tab.needs || tab.needs.some((one) => me.permissions.includes(one)))
-    && (!tab.severalStores || me.stores.length > 1));
+    && (!tab.severalStores || me.stores.length > 1) && (!tab.onPayroll || me.on_payroll));
   const [path, setPath] = useState(here);
   const [menu, setMenu] = useState(false);
   const [leaving, setLeaving] = useState<number>();

@@ -7,9 +7,10 @@ npm run build      # the server then serves dist/
 npm test           # tax sums, discounts, payments, barcodes
 npm run test:day   # a full shop day in a real browser, against a real server
 npm run test:more  # the other features, the same way
+npm run test:payroll  # attendance, advances and salaries, the same way
 ```
 
-`test:day` and `test:more` need PostgreSQL, uv, `pdftoppm` and [Playwright](https://playwright.dev)
+`test:day`, `test:more` and `test:payroll` need PostgreSQL, uv, `pdftoppm` and [Playwright](https://playwright.dev)
 with Chromium. They save pictures of the screens and prints in `tests/out`.
 
 - `src/device.ts` keeps bills on the counter until the server has them. A bill and

@@ -69,6 +69,10 @@ def edit_salesperson(person_id: UUID, body: SalespersonEdit, caller: Edit):
 def commission(
     start: date, end: date, caller: Annotated[Caller, needs("reports.commission.view")]
 ):
+    return commissions(caller, start, end)
+
+
+def commissions(caller: Caller, start: date, end: date) -> list[dict]:
     """Sales before tax by salesperson, less returns of what they sold, and the commission
     at the current rate."""
     rows = caller.db.execute(

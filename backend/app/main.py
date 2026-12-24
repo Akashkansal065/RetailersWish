@@ -16,6 +16,7 @@ from app import (
     counts,
     deliveries,
     einvoice,
+    employees,
     gstr1,
     items,
     loyalty,
@@ -25,6 +26,7 @@ from app import (
     online,
     orders,
     parties,
+    payroll,
     purchases,
     reports,
     sale_orders,
@@ -60,7 +62,7 @@ ROUTERS = [m.router for m in (
     staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
     reports, offers, loyalty, stock, serials, counts,
     sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1,
-    online, einvoice,
+    online, einvoice, employees, payroll,
 )]
 for router in ROUTERS:
     app.include_router(router)
@@ -138,7 +140,8 @@ def me(caller: SignedIn):
     """The permissions tell the screens which features and tabs to show."""
     user = caller.db.execute(
         "SELECT u.id, u.username, u.name, r.name AS role, b.name AS business, "
-        "       b.code AS shop_code, b.id AS business_id "
+        "       b.code AS shop_code, b.id AS business_id, "
+        "       EXISTS (SELECT FROM employees e WHERE e.user_id = u.id) AS on_payroll "
         "FROM users u JOIN businesses b ON b.id = u.business_id JOIN roles r ON r.id = u.role_id "
         "WHERE u.id = %s",
         (caller.user_id,),

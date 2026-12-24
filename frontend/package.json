@@ -7,7 +7,8 @@
     "build": "tsc && vite build",
     "test": "vitest run",
     "test:day": "node tests/shop_day.mjs",
-    "test:more": "node tests/more.mjs"
+    "test:more": "node tests/more.mjs",
+    "test:payroll": "node tests/payroll.mjs"
   },
   "dependencies": {
     "qrcode-generator": "^2.0.4",

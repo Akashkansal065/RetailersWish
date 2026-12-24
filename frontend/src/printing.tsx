@@ -310,6 +310,47 @@ export function printTransfer(doc: Transfer & { lines: TransferLine[] }, busines
     </div>, 210, 297);
 }
 
+// ---- Payslips ----
+
+export interface Payslip {
+  id: string; number: string; month: string; note: string; name: string; title: string; joined: string; store: string; store_address: string;
+  pay_type: 'monthly' | 'daily' | null; rate: number | null; days: Record<string, number>; half_days: number; overtime_minutes: number;
+  salary: number; overtime: number; commission: number; bonus: number; deduction: number; gross: number;
+  pf: number; esi: number; ptax: number; employer_pf: number; employer_esi: number; recovered: number; net: number;
+}
+
+export function printPayslip(slip: Payslip, business: string) {
+  const [year, month] = slip.month.split('-').map(Number);
+  const name = new Date(Date.UTC(year, month - 1)).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const earned: [string, number][] = [['Salary', slip.salary], ['Overtime', slip.overtime], ['Commission', slip.commission], ['Bonus', slip.bonus]];
+  const off: [string, number][] = [['PF', slip.pf], ['ESI', slip.esi], ['Professional tax', slip.ptax], ['Advance taken back', slip.recovered], ['Other', slip.deduction]];
+  const left = earned.filter(([, amount]) => amount), right = off.filter(([, amount]) => amount);
+  printOn(
+    <div className="sheet payslip">
+      <h1>{business}</h1>
+      <p>{slip.store_address || (slip.store !== business && slip.store)}</p>
+      <h2>Payslip for {name}</h2>
+      <div className="details">
+        <p>Name: <b>{slip.name}</b></p>{slip.title && <p>Work: {slip.title}</p>}<p>Joined: {day(slip.joined)}</p>
+        <p>No. {slip.number}</p><p>Days paid: <b>{slip.half_days / 2}</b></p>
+        <p>Absent: {slip.days.absent}, half days: {slip.days.half}, paid leave: {slip.days.leave}</p>
+      </div>
+      <table className="lines">
+        <thead><tr><th>Earned</th><th>Amount</th><th>Taken off</th><th>Amount</th></tr></thead>
+        <tbody>{Array.from({ length: Math.max(left.length, right.length, 1) }, (_, place) => (
+          <tr key={place}>{[left[place], right[place]].flatMap((one, side) => [
+            <td key={`${side}n`}>{one?.[0]}</td>, <td key={side}>{one && money(one[1])}</td>])}</tr>
+        ))}</tbody>
+        <tfoot><tr><td><b>Total</b></td><td><b>{money(sum(left.map(([, amount]) => amount)))}</b></td>
+          <td><b>Total</b></td><td><b>{money(sum(right.map(([, amount]) => amount)))}</b></td></tr></tfoot>
+      </table>
+      <table className="sums"><tbody><tr className="grand"><td>To pay</td><td>{rupees(slip.net)}</td></tr></tbody></table>
+      {slip.employer_pf + slip.employer_esi > 0 && <p>Paid by the shop on top: {[slip.employer_pf && `PF ${rupees(slip.employer_pf)}`, slip.employer_esi && `ESI ${rupees(slip.employer_esi)}`].filter(Boolean).join(', ')}</p>}
+      {slip.note && <p>{slip.note}</p>}
+      <p className="sign">Signature</p>
+    </div>, 210, 297);
+}
+
 // ---- Purchase orders ----
 
 export interface Order {

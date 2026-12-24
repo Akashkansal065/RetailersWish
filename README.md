@@ -5,7 +5,8 @@ internet, barcodes and labels, items, stock, purchases, customer and supplier
 dues, expenses, cash closing, accounts and reports. It handles several stores, sizes
 and colours, batches, serial numbers, offers, loyalty points, orders, deliveries and
 an online page where customers order. It makes files for GSTR-1, e-invoices, e-way
-bills and Tally. Every tab has its own permissions, set for each role.
+bills and Tally. It also keeps staff attendance and advances, and makes
+salaries and payslips. Every tab has its own permissions, set for each role.
 
 It is ready to try in one pilot shop. It has not yet been used in a real shop,
 so check printed bills, the accounts and the government files with an accountant

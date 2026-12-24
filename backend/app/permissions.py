@@ -94,6 +94,10 @@ CATALOGUE = {
         "tabs": {
             "people": _tab("People", "view", "edit"),
             "salespeople": _tab("Salespeople", "view", "edit"),
+            "employees": _tab("Employees, without their pay", "view", "edit"),
+            "attendance": _tab("Attendance", "view", "edit"),
+            "advances": _tab("Advances to staff", "view", "edit"),
+            "salaries": _tab("Salaries and payslips", "view", "edit"),
             "roles": _tab("Roles and permissions", "view", "edit"),
         },
     },
@@ -126,6 +130,7 @@ HISTORY_NEEDS = {
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
     "salespeople": {"staff.salespeople.view"},
+    "employees": {"staff.employees.view", "staff.advances.view"},
     "batches": {"stock.batches.view"},
     "accounts": {"money.accounts.view"},
     "offers": {"billing.offers.view"},
@@ -158,6 +163,9 @@ STARTER_ROLES = {
         "reports.sales.view", "reports.profit.view", "reports.gst.view", "reports.commission.view",
         "staff.salespeople.view", "staff.salespeople.edit", "stores.list.edit",
         "staff.people.view", "staff.people.edit", "staff.roles.view",
+        # Not the salaries. An owner who wants a manager to pay them can add that.
+        "staff.employees.view", "staff.employees.edit", "staff.attendance.view",
+        "staff.attendance.edit", "staff.advances.view", "staff.advances.edit",
     },
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {

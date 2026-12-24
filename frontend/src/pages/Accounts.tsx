@@ -67,7 +67,7 @@ const SOURCES: Record<string, string> = {
   sale: 'Bill', sale_return: 'Return', sale_credit: 'Credit note', sale_debit: 'Debit note', purchase: 'Purchase', purchase_return: 'Purchase return',
   purchase_credit: 'Debit note to supplier', purchase_debit: 'Supplier charged more', refund: 'Refund', customer_payment: 'Customer payment',
   supplier_payment: 'Supplier payment', expense: 'Expense', voucher: 'Credit or voucher', points: 'Points', closing: 'Cash closing', opening: 'Start',
-  journal: 'Journal entry',
+  journal: 'Journal entry', payslip: 'Payslip', salary: 'Salary', staff_advance: 'Staff advance',
 };
 interface Entries { opening: number; closing: number; entries: { at: string; source: string; ref: string; amount: number; note: string; number: string; party: string }[] }
 

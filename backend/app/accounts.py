@@ -59,12 +59,17 @@ BUILT_IN = {
     "upi": ("UPI money to arrive in the bank", "receivable", True),
     "card": ("Card money to arrive in the bank", "receivable", True),
     "customers": ("Customer dues", "receivable", False),
+    "staff_advances": ("Advances to staff", "receivable", False),
     "equipment": ("Equipment and furniture", "fixed", True),
     "capital": ("Owner's money put in", "capital", True),
     "drawings": ("Owner's money taken out", "capital", True),
     "opening": ("Balances from before this software", "capital", True),
     "loans": ("Loans taken", "loan", True),
     "suppliers": ("Supplier dues", "payable", False),
+    "salaries_due": ("Salaries to pay", "payable", False),
+    "pf_due": ("PF to deposit", "payable", True),
+    "esi_due": ("ESI to deposit", "payable", True),
+    "ptax_due": ("Professional tax to deposit", "payable", True),
     "vouchers": ("Store credit and gift vouchers", "payable", False),
     "clearing": ("Bills that do not add up", "payable", False),
     "out_cgst": ("CGST on sales", "tax", True),
@@ -77,6 +82,7 @@ BUILT_IN = {
     "other_income": ("Other income", "income", True),
     "purchases": ("Purchases", "cost", False),
     "opening_stock": ("Stock from before this software", "cost", False),
+    "staff_funds": ("PF and ESI paid by the shop", "expense", True),
     "bank_charges": ("Bank and card charges", "expense", True),
     "interest": ("Interest paid", "expense", True),
     "depreciation": ("Depreciation", "expense", True),
@@ -96,7 +102,8 @@ def all_accounts(caller: Caller) -> dict[str, dict]:
     for row in caller.db.execute(
         "SELECT DISTINCT category FROM money_entries WHERE kind = 'expense' "
         "  AND category NOT IN ('Cash taken by owner', 'Cash put in the bank') UNION "
-        "SELECT substr(account, 9) FROM journal_lines WHERE account LIKE 'expense:%' ORDER BY 1"
+        "SELECT substr(account, 9) FROM journal_lines WHERE account LIKE 'expense:%' UNION "
+        "SELECT 'Salaries' WHERE EXISTS (SELECT FROM payslips) ORDER BY 1"
     ):
         code = EXPENSE + row["category"]
         found[code] = {"code": code, "name": row["category"], "group": "expense", "manual": True,
