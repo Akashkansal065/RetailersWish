@@ -10,32 +10,33 @@ from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
 
-def open_pool() -> ConnectionPool:
+def open_pool(variable: str = "DATABASE_URL", group: str = "retailerswish_app") -> ConnectionPool:
     pool = ConnectionPool(
-        os.environ["DATABASE_URL"], min_size=1, max_size=10, open=False,
+        os.environ[variable], min_size=1, max_size=10, open=False,
         kwargs={"row_factory": dict_row},
     )
     pool.open(wait=True)
     try:
-        refuse_powerful_role(pool)
+        refuse_powerful_role(pool, variable, group)
     except BaseException:
         pool.close()
         raise
     return pool
 
 
-def refuse_powerful_role(pool: ConnectionPool) -> None:
+def refuse_powerful_role(pool: ConnectionPool, variable: str, group: str) -> None:
     """Row level security is silently skipped for superusers and table owners."""
     with pool.connection() as db:
         row = db.execute(
             "SELECT bool_or(r.rolsuper OR r.rolbypassrls OR EXISTS ("
             "    SELECT FROM pg_tables t WHERE t.schemaname = 'public' AND t.tableowner = r.rolname"
-            ")) AS powerful FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'MEMBER')"
+            ") OR (r.rolname IN ('retailerswish_app', 'retailerswish_panel') AND r.rolname <> %s)"
+            ") AS powerful FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'MEMBER')", (group,)
         ).fetchone()
     if row["powerful"]:
         raise RuntimeError(
-            "DATABASE_URL uses a role that can see every business. "
-            "Use a login that is only a member of retailerswish_app."
+            f"{variable} uses a role that can see every business. "
+            f"Use a login that is only a member of {group}."
         )
 
 

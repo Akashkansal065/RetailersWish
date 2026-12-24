@@ -13,7 +13,7 @@ from psycopg import Connection
 from pydantic import BaseModel
 
 from app.db import act_as, limit_to_store, transaction
-from app.permissions import ALL, WHOLE_BUSINESS
+from app.permissions import ALL, KEPT_AFTER_END, WHOLE_BUSINESS, without_tabs
 from app.security import token_hash
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -25,7 +25,10 @@ class Caller:
     user_id: UUID
     business_id: UUID
     is_owner: bool
-    permissions: frozenset[str]
+    permissions: frozenset[str]  # what the role allows, the plan includes, and the end leaves
+    role_permissions: frozenset[str]  # what the role allows, whatever the plan is
+    plan_permissions: frozenset[str]  # what would be allowed if the subscription had not ended
+    closed_from: datetime | None  # when the subscription and its days of grace were over
     home: UUID | None  # the only store this person may work in, or None for every store
     store: UUID | None  # the store this request is about, or None for every store
 
@@ -45,10 +48,21 @@ def signed_in(
         if not found:
             raise HTTPException(401, "Please sign in")
         act_as(db, found["business_id"], found["user_id"])
+        request.state.who = (found["business_id"], found["user_id"])  # for the list of problems
+        db.execute(
+            # A request that runs at the same time already says that they are here.
+            "UPDATE sessions SET last_seen = now() WHERE token_hash = ("
+            "  SELECT token_hash FROM sessions WHERE token_hash = %s "
+            "  AND last_seen < now() - interval '5 minutes' FOR UPDATE SKIP LOCKED)",
+            (token_hash(session),),
+        )
         # Read on every request, so a changed role takes effect at once.
         role = db.execute(
-            "SELECT r.is_owner, r.permissions, u.store_id FROM users u "
-            "JOIN roles r ON r.id = u.role_id WHERE u.id = %s", (found["user_id"],)
+            "SELECT r.is_owner, r.permissions, u.store_id, p.left_out, "
+            "  CASE WHEN subscription_over(s.ends_on) THEN s.ends_on + x.grace_days END AS last_day "
+            "FROM users u JOIN roles r ON r.id = u.role_id "
+            "JOIN subscriptions s ON s.business_id = u.business_id JOIN plans p ON p.id = s.plan_id "
+            "CROSS JOIN service_settings x WHERE u.id = %s", (found["user_id"],)
         ).fetchone()
         home = role["store_id"]
         if x_store and home and x_store != home:
@@ -57,9 +71,14 @@ def signed_in(
             raise HTTPException(404, "No such store")
         store = x_store or home
         limit_to_store(db, store)
-        permissions = held_by(role) - (WHOLE_BUSINESS if home else frozenset())
+        by_role = held_by(role) - (WHOLE_BUSINESS if home else frozenset())
+        by_plan = without_tabs(by_role, role["left_out"])
+        ended = role["last_day"]
+        now = by_plan if not ended else frozenset(
+            one for one in by_plan if one.endswith(".view") or one in KEPT_AFTER_END)
         yield Caller(
-            db, found["user_id"], found["business_id"], role["is_owner"], permissions, home, store
+            db, found["user_id"], found["business_id"], role["is_owner"], now, by_role, by_plan,
+            day_start(ended + timedelta(days=1)) if ended else None, home, store,
         )
 
 
@@ -72,13 +91,20 @@ def held_by(role: dict) -> frozenset[str]:
 SignedIn = Annotated[Caller, Depends(signed_in, scope="function")]
 
 
-def needs(*permissions: str):
-    """Allow a route only to people whose role has one of these permissions."""
+def needs(*permissions: str, after_end: bool = False):
+    """Allow a route only to people whose role has one of these permissions. With after_end
+    it stays open when the subscription has ended, and the route decides what to accept."""
     if not permissions or not ALL.issuperset(permissions):
         raise ValueError(f"{permissions} is not in app/permissions.py")
 
     def check(caller: SignedIn) -> Caller:
         if not caller.permissions.intersection(permissions):
+            if caller.plan_permissions.intersection(permissions):
+                if after_end:
+                    return caller
+                raise HTTPException(402, "The subscription has ended, so you can look but not change anything")
+            if caller.role_permissions.intersection(permissions):
+                raise HTTPException(402, "Your plan does not include this")
             raise HTTPException(403, "Your role does not allow this")
         return caller
 

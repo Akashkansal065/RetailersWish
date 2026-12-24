@@ -294,6 +294,9 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     request_hash = fingerprint(bill)
     if documents.saved_before(caller, bill.id, request_hash):
         return "already_saved"
+    # Bills that a counter made without internet, before the end, are still welcome.
+    if caller.closed_from and bill.at >= caller.closed_from:
+        raise Refused("the subscription has ended. Renew it, then press “Try again”")
     counter = caller.db.execute(
         "SELECT store_id FROM counters WHERE code = %s", (bill.counter,)
     ).fetchone()
@@ -382,7 +385,10 @@ def save_bill(caller: Caller, bill: Bill) -> str:
 
 
 @router.post("/api/bills")
-def receive_bills(bills: Annotated[list[dict], Field(max_length=100)], caller: Counter):
+def receive_bills(
+    bills: Annotated[list[dict], Field(max_length=100)],
+    caller: Annotated[Caller, needs("billing.counter.edit", after_end=True)],
+):
     """Save bills from a counter. Each is judged alone, so one bad bill cannot hold up
     the rest, and sending a bill again changes nothing. Each goes to its counter's store,
     even if the person sending it works elsewhere by now."""

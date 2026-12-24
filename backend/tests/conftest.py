@@ -50,10 +50,16 @@ def database():
         os.environ["DATABASE_URL"] = make_conninfo(
             SERVER, host=APP_HOST, user=name, password="test", dbname=name
         )
+        server.execute(f"CREATE ROLE {name}_panel LOGIN PASSWORD 'test' IN ROLE retailerswish_panel")
+        os.environ["PANEL_DATABASE_URL"] = make_conninfo(
+            SERVER, host=APP_HOST, user=f"{name}_panel", password="test", dbname=name
+        )
+        os.environ["SECRETS_KEY"] = "11" * 32
         os.environ["INSECURE_COOKIES"] = "1"
         yield
         server.execute(f"DROP DATABASE {name} WITH (FORCE)")
         server.execute(f"DROP ROLE {name}")
+        server.execute(f"DROP ROLE {name}_panel")
 
 
 @pytest.fixture
@@ -190,3 +196,50 @@ def shop(server):
 @pytest.fixture
 def other_shop(server):
     return Shop(server)
+
+
+@pytest.fixture
+def panel_server():
+    from app.panel.main import app
+
+    with TestClient(app) as client:
+        yield client.app
+
+
+class Panel:
+    """The service's own panel, with one owner. sign_in() gives a separate browser."""
+
+    def __init__(self, app):
+        self.app = app
+        self.username = f"owner-{uuid4().hex[:10]}"
+        done = run_admin("panel-owner", "--username", self.username, "--name", "Mayank")
+        assert done.returncode == 0, done.stderr
+        self.owner = self.sign_in(self.username)
+
+    def try_sign_in(self, username, password=PASSWORD, code=""):
+        browser = TestClient(self.app)
+        return browser, browser.post(
+            "/api/login", json={"username": username, "password": password, "code": code})
+
+    def sign_in(self, username, password=PASSWORD, code=""):
+        browser, reply = self.try_sign_in(username, password, code)
+        assert reply.status_code == 204, reply.text
+        return browser
+
+    def member(self, *permissions):
+        """A person on the team whose role has exactly these permissions."""
+        name = f"m-{uuid4().hex[:10]}"
+        role = self.ok("POST", "/api/roles", json={"name": name, "permissions": permissions})["id"]
+        self.ok("POST", "/api/people", json={
+            "username": name, "name": name, "role_id": role, "password": PASSWORD})
+        return self.sign_in(name)
+
+    def ok(self, method, path, who=None, **more):
+        reply = (who or self.owner).request(method, path, **more)
+        assert reply.status_code < 300, reply.text
+        return reply.json() if reply.content else None
+
+
+@pytest.fixture
+def panel(panel_server):
+    return Panel(panel_server)

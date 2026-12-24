@@ -17,23 +17,34 @@ export async function startServer(port) {
   run(['python', '-m', 'app.admin', 'create-business', '--code', 'asha-stores', '--name', 'Asha Stores', '--owner', 'Asha Rao', '--username', 'asha'],
     { input: `${PASSWORD}\n` });
 
-  const env = { ...process.env, DATABASE_URL: `postgresql://${name}:test@127.0.0.1/${name}`, INSECURE_COOKIES: '1' };
-  const child = spawn(`${backend}/.venv/bin/uvicorn`, ['app.main:app', '--port', String(port), '--log-level', 'warning'], { cwd: backend, env, stdio: 'inherit' });
-  const url = `http://localhost:${port}`;
-  for (let tries = 0; ; tries++) {
-    if (await fetch(`${url}/api/health`).then((answer) => answer.ok, () => false)) break;
-    if (tries > 100) throw new Error('The server did not start');
-    await new Promise((done) => setTimeout(done, 100));
+  const env = {
+    ...process.env, DATABASE_URL: `postgresql://${name}:test@127.0.0.1/${name}`, INSECURE_COOKIES: '1', SECRETS_KEY: '11'.repeat(32),
+    PANEL_DATABASE_URL: `postgresql://${name}_panel:test@127.0.0.1/${name}`, RAZORPAY_API: `http://127.0.0.1:${port + 2}`,
+  };
+  const children = [];
+  async function serve(app, at) {
+    children.push(spawn(`${backend}/.venv/bin/uvicorn`, [app, '--port', String(at), '--log-level', 'warning'], { cwd: backend, env, stdio: 'inherit' }));
+    const url = `http://localhost:${at}`;
+    for (let tries = 0; ; tries++) {
+      if (await fetch(`${url}/api/health`).then((answer) => answer.ok, () => false)) return url;
+      if (tries > 100) throw new Error('The server did not start');
+      await new Promise((done) => setTimeout(done, 100));
+    }
   }
+  const url = await serve('app.main:app', port);
   return {
     url,
+    /** The service's own panel, with one owner. */
+    async panel(username) {
+      sql('postgres', `CREATE ROLE ${name}_panel LOGIN PASSWORD 'test' IN ROLE retailerswish_panel`);
+      run(['python', '-m', 'app.admin', 'panel-owner', '--username', username, '--name', 'Mayank'], { input: `${PASSWORD}\n` });
+      return serve('app.panel.main:app', port + 1);
+    },
     sql: (text) => sql(name, text),
     async stop() {
-      const closed = new Promise((done) => child.once('exit', done));
-      child.kill();
-      await closed;
+      await Promise.all(children.map((child) => new Promise((done) => { child.once('exit', done); child.kill(); })));
       sql('postgres', `DROP DATABASE ${name} WITH (FORCE)`);
-      sql('postgres', `DROP ROLE ${name}`);
+      sql('postgres', `SET client_min_messages = warning; DROP ROLE IF EXISTS ${name}, ${name}_panel`);
     },
   };
 }
