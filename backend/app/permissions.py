@@ -57,6 +57,7 @@ CATALOGUE = {
             "payments": _tab("Receive payments", "edit"),
             "limits": _tab("Prices, credit limits, and credit above the limit", "edit"),
             "points": _tab("Loyalty point corrections", "edit"),
+            "prices": _tab("Price lists", "view", "edit"),
         },
     },
     "suppliers": {
@@ -64,6 +65,22 @@ CATALOGUE = {
         "tabs": {
             "list": _tab("Suppliers and dues", "view", "edit"),
             "payments": _tab("Pay suppliers", "edit"),
+        },
+    },
+    "medical": {
+        "label": "Medical store",
+        "tabs": {
+            "register": _tab("Prescription and Schedule H1 register", "view"),
+            "refills": _tab("Refill reminders", "view", "edit"),
+        },
+    },
+    "field": {
+        "label": "Distribution",
+        "tabs": {
+            "orders": _tab("Take orders and collect money on own beats", "edit"),
+            "beats": _tab("Beats, and everyone's visits", "view", "edit"),
+            "collections": _tab("Money that salespeople collected", "view", "edit"),
+            "trips": _tab("Loading sheets and trips", "view", "edit"),
         },
     },
     "money": {
@@ -85,6 +102,7 @@ CATALOGUE = {
             "books": _tab("Profit and loss, balance sheet", "view"),
             "tally": _tab("Tally export", "view"),
             "commission": _tab("Sales and commission by salesperson", "view"),
+            "dues": _tab("Dues by age", "view"),
         },
     },
     "business": {"label": "Business", "tabs": {"details": _tab("Details", "view", "edit")}},
@@ -130,6 +148,9 @@ HISTORY_NEEDS = {
     "accounts": {"money.accounts.view"},
     "offers": {"billing.offers.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
+    "price_lists": {"customers.prices.view"},
+    "price_list_items": {"customers.prices.view"},
+    "beats": {"field.beats.view"},
 }
 
 _CASHIER = {
@@ -138,6 +159,9 @@ _CASHIER = {
     "billing.orders.view", "billing.orders.edit", "billing.deliveries.view",
     "billing.deliveries.edit",
 }
+
+# Added when a shop says that it is a distributor.
+FIELD_SALESPERSON = {"field.orders.edit"}
 
 # Every new business starts with these. All except Owner can be changed.
 STARTER_ROLES = {
@@ -158,10 +182,16 @@ STARTER_ROLES = {
         "reports.sales.view", "reports.profit.view", "reports.gst.view", "reports.commission.view",
         "staff.salespeople.view", "staff.salespeople.edit", "stores.list.edit",
         "staff.people.view", "staff.people.edit", "staff.roles.view",
+        "medical.register.view", "medical.refills.view", "medical.refills.edit",
+        "customers.prices.view", "customers.prices.edit", "reports.dues.view",
+        "field.orders.edit", "field.beats.view", "field.beats.edit", "field.collections.view",
+        "field.collections.edit", "field.trips.view", "field.trips.edit",
     },
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {
         "staff.people.view", "staff.roles.view", "staff.salespeople.view",
+        # What patients take is not an accountant's business.
+        "medical.register.view", "medical.refills.view",
     } | {"money.accounts.edit", "money.bank.edit"},
 }
 

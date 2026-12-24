@@ -4,7 +4,7 @@ import csv
 import io
 import zipfile
 from decimal import Decimal, InvalidOperation
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -34,6 +34,14 @@ Hsn = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^([0-9]{
 Rate = Annotated[int, Field(ge=0, le=10000)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 Level = Annotated[int, Field(ge=0, le=1_000_000_000)]
+Salt = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+# Schedules of the Drugs Rules that need a doctor's prescription.
+Schedule = Annotated[
+    Literal["", "H", "H1", "X"],
+    BeforeValidator(lambda value: value.strip().upper() if isinstance(value, str) else value),
+]
+Pack = Annotated[int, Field(ge=1, le=100)]  # how many a strip holds, when they are sold loose
+Count = Annotated[int, Field(ge=0, le=100_000)]
 
 
 class NewItem(BaseModel):
@@ -61,6 +69,13 @@ class NewItem(BaseModel):
     style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
     size: Label = ""
     colour: Label = ""
+    salt: Salt = ""  # what a medicine contains, to find others with the same
+    schedule: Schedule = ""
+    pack: Pack = 1
+    rack: Label = ""
+    case_size: Count = 0
+    scheme_buy: Count = 0  # buy this many and get scheme_free more at no price
+    scheme_free: Count = 0
     opening: Level = 0
 
 
@@ -86,6 +101,13 @@ class ItemEdit(BaseModel):
     style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = None
     size: Label = None
     colour: Label = None
+    salt: Salt = None
+    schedule: Schedule = None
+    pack: Pack = None
+    rack: Label = None
+    case_size: Count = None
+    scheme_buy: Count = None
+    scheme_free: Count = None
     active: bool = None
 
 
@@ -104,6 +126,7 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
         f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
         "       i.tracks_batches, i.tracks_serials, i.warranty_months, i.is_service, i.online, "
+        "       i.salt, i.schedule, i.pack, i.rack, i.case_size, i.scheme_buy, i.scheme_free, "
         f"      i.active{extra} "
         "FROM items i LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_moves GROUP BY item_id"
@@ -261,9 +284,13 @@ COLUMNS = {
     "opening stock": "opening", "stock": "opening", "category": "category", "brand": "brand",
     "wholesale price": "wholesale_price", "wholesale from": "wholesale_qty",
     "style": "style", "size": "size", "colour": "colour", "color": "colour",
+    "salt": "salt", "composition": "salt", "schedule": "schedule", "tablets in a strip": "pack",
+    "rack": "rack", "units in a case": "case_size", "scheme buy": "scheme_buy",
+    "scheme free": "scheme_free", "company": "brand",
 }
 SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000,
-         "opening": 1000, "wholesale_price": 100, "wholesale_qty": 1000}
+         "opening": 1000, "wholesale_price": 100, "wholesale_qty": 1000,
+         "pack": 1, "case_size": 1, "scheme_buy": 1, "scheme_free": 1}
 
 
 def read_rows(data: bytes) -> list[tuple]:
@@ -406,7 +433,7 @@ def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
     show_cost = caller.can("items.cost.view")
     rows = caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.low_stock, i.cost, i.category, i.brand, "
-        "       i.style, i.size, i.colour, i.tracks_batches, "
+        "       i.style, i.size, i.colour, i.tracks_batches, i.pack, i.rack, "
         "       coalesce(sum(m.qty), 0)::bigint AS stock, coalesce((" + ON_THE_WAY + "), 0)"
         "         ::bigint AS on_the_way "
         "FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id "

@@ -57,7 +57,7 @@ def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
 
 @router.get("/api/reports/sales")
 def sales_report(
-    start: date, end: date, by: Literal["day", "item", "category", "brand", "style", "cashier", "payment", "store"],
+    start: date, end: date, by: Literal["day", "item", "category", "brand", "style", "cashier", "payment", "store", "customer", "beat"],
     caller: Annotated[Caller, needs("reports.sales.view")],
 ):
     period = dates(start, end)
@@ -80,8 +80,10 @@ def sales_report(
             f"JOIN items i ON i.id = l.item_id WHERE {SALES} "
             f"GROUP BY {group} ORDER BY total DESC, 1", period,
         ).fetchall()
-    label = {"day": DAY, "cashier": "u.name", "store": "s.name"}[by]
-    group = {"day": DAY, "cashier": "u.id", "store": "s.id"}[by]
+    label = {"day": DAY, "cashier": "u.name", "store": "s.name",
+             "customer": "coalesce(p.name, '')", "beat": "coalesce(b.name, '')"}[by]
+    group = {"day": DAY, "cashier": "u.id", "store": "s.id",
+             "customer": "p.id", "beat": "b.id"}[by]
     return caller.db.execute(
         f"SELECT {label} AS label, count(*) FILTER (WHERE d.kind = 'sale') AS bills, "
         "  coalesce(sum(d.total) FILTER (WHERE d.kind IN ('sale', 'sale_debit')), 0)::bigint AS sales, "
@@ -89,7 +91,8 @@ def sales_report(
         "    ::bigint AS returns, "
         f" sum({SIGN} * d.total)::bigint AS total "
         f"FROM documents d JOIN users u ON u.id = d.user_id "
-        f"JOIN stores s ON s.id = d.store_id WHERE {SALES} "
+        f"JOIN stores s ON s.id = d.store_id LEFT JOIN parties p ON p.id = d.party_id "
+        f"LEFT JOIN beats b ON b.id = p.beat_id WHERE {SALES} "
         f"GROUP BY {group} ORDER BY 1", period,
     ).fetchall()
 
@@ -105,7 +108,7 @@ def profit_report(
     return caller.db.execute(
         f"SELECT {label} AS label, "
         f"  coalesce(sum({SIGN} * l.taxable) FILTER (WHERE l.cost IS NOT NULL), 0)::bigint AS sales, "
-        f"  coalesce(round(sum({SIGN} * l.cost * l.qty / 1000.0)), 0)::bigint AS cost, "
+        f"  coalesce(round(sum({SIGN} * l.cost * (l.qty + l.free) / 1000.0)), 0)::bigint AS cost, "
         f"  coalesce(sum({SIGN} * l.taxable) FILTER (WHERE l.cost IS NULL), 0)::bigint AS unknown_cost "
         "FROM document_lines l JOIN documents d ON d.id = l.document_id "
         f"JOIN items i ON i.id = l.item_id WHERE {SALES} GROUP BY {group} ORDER BY 1", dates(start, end),

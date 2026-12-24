@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.core import Caller, between, every_store, fingerprint, lock, needs, one_store
 from app.documents import next_number
-from app.fields import MAX_AMOUNT, Address, Note, Paise, Phone, Qty
+from app.fields import MAX_AMOUNT, Address, Free, Note, Paise, Phone, Qty
 from app.money import Payment, record
 from app.parties import add_entry, find_party, reverse_payment
 from app.taxes import round_off, times
@@ -28,6 +28,7 @@ Edit = Annotated[Caller, needs("billing.orders.edit")]
 class SaleOrderLine(BaseModel):
     item_id: UUID
     qty: Qty
+    free: Free = 0
     price: Paise
     discount: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0
 
@@ -56,9 +57,11 @@ LINES = (
 LISTING = (
     "SELECT o.id, o.kind, o.number, o.at, o.party_id, o.party_name, o.phone, o.due, o.address, "
     "  o.note, o.total, o.advance, o.salesperson_id, s.name AS store, u.name AS made_by, "
+    "  coalesce(a.name, '') AS beat, "
     "  CASE WHEN e.order_id IS NOT NULL THEN 'closed' WHEN b.left_over = 0 THEN 'billed' "
     "       WHEN b.billed > 0 THEN 'partly' ELSE 'open' END AS state "
     "FROM sale_orders o JOIN stores s ON s.id = o.store_id JOIN users u ON u.id = o.user_id "
+    "LEFT JOIN parties p ON p.id = o.party_id LEFT JOIN beats a ON a.id = p.beat_id "
     "LEFT JOIN sale_order_ends e ON e.order_id = o.id "
     "CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE billed < qty) AS left_over, "
     f"  sum(billed) AS billed FROM ({LINES} WHERE l.order_id = o.id) x) b "
@@ -86,7 +89,7 @@ def sale_order(order_id: UUID, caller: See):
     if not found:
         raise HTTPException(404, "Not found")
     found["lines"] = caller.db.execute(
-        f"SELECT line, item_id, name, hsn, unit, gst_bp, qty, price, discount, billed FROM ({LINES} "
+        f"SELECT line, item_id, name, hsn, unit, gst_bp, qty, price, discount, free, billed FROM ({LINES} "
         "WHERE l.order_id = %s) x ORDER BY line", (order_id,),
     ).fetchall()
     found["bills"] = caller.db.execute(
@@ -101,6 +104,10 @@ def sale_order(order_id: UUID, caller: See):
 
 @router.post("/api/sale-orders", status_code=201)
 def add_sale_order(body: SaleOrder, caller: Edit):
+    return save_order(caller, body)
+
+
+def save_order(caller: Caller, body: SaleOrder) -> dict:
     request_hash = fingerprint(body)
     lock(caller, body.id)
     with every_store(caller):
@@ -146,10 +153,10 @@ def add_sale_order(body: SaleOrder, caller: Edit):
     )
     with caller.db.cursor() as cursor:
         cursor.executemany(
-            "INSERT INTO sale_order_lines VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "INSERT INTO sale_order_lines VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (caller.business_id, body.id, place, line.item_id, item["name"], item["hsn"],
-                 item["unit"], item["gst_bp"], line.qty, line.price, line.discount)
+                 item["unit"], item["gst_bp"], line.qty, line.price, line.discount, line.free)
                 for place, line in enumerate(body.lines, start=1)
                 for item in [items[line.item_id]]
             ],

@@ -15,16 +15,20 @@ from app import (
     bank,
     counts,
     deliveries,
+    dues,
     einvoice,
+    field,
     gstr1,
     items,
     loyalty,
+    medical,
     money,
     notes,
     offers,
     online,
     orders,
     parties,
+    price_lists,
     purchases,
     reports,
     sale_orders,
@@ -35,6 +39,7 @@ from app import (
     stock,
     tally,
     transfers,
+    trips,
     vouchers,
 )
 from app.core import SignedIn
@@ -60,7 +65,7 @@ ROUTERS = [m.router for m in (
     staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
     reports, offers, loyalty, stock, serials, counts,
     sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1,
-    online, einvoice,
+    online, einvoice, medical, price_lists, dues, field, trips,
 )]
 for router in ROUTERS:
     app.include_router(router)
@@ -138,7 +143,8 @@ def me(caller: SignedIn):
     """The permissions tell the screens which features and tabs to show."""
     user = caller.db.execute(
         "SELECT u.id, u.username, u.name, r.name AS role, b.name AS business, "
-        "       b.code AS shop_code, b.id AS business_id "
+        "       b.code AS shop_code, b.id AS business_id, "
+        "       b.medical, b.distributor "
         "FROM users u JOIN businesses b ON b.id = u.business_id JOIN roles r ON r.id = u.role_id "
         "WHERE u.id = %s",
         (caller.user_id,),

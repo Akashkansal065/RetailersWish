@@ -8,7 +8,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
-from psycopg.errors import UniqueViolation
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import BaseModel, Field
 
 from app.core import Caller, lock, needs, update
@@ -26,19 +26,21 @@ class NewSalesperson(BaseModel):
     name: Name
     phone: Phone = ""
     commission_bp: Commission = 0
+    user_id: UUID | None = None  # their own sign-in, for taking orders on a beat
 
 
 class SalespersonEdit(BaseModel):
     name: Name = None
     phone: Phone = None
     commission_bp: Commission = None
+    user_id: UUID | None = None
     active: bool = None
 
 
 @router.get("/api/salespeople")
 def salespeople(caller: Annotated[Caller, needs("staff.salespeople.view")]):
     return caller.db.execute(
-        "SELECT id, name, phone, commission_bp, active FROM salespeople ORDER BY name"
+        "SELECT id, name, phone, commission_bp, user_id, active FROM salespeople ORDER BY name"
     ).fetchall()
 
 
@@ -49,12 +51,14 @@ def add_salesperson(body: NewSalesperson, caller: Edit):
         return
     try:
         caller.db.execute(
-            "INSERT INTO salespeople (id, business_id, name, phone, commission_bp) "
-            "VALUES (%s, %s, %s, %s, %s)",
-            (body.id, caller.business_id, body.name, body.phone, body.commission_bp),
+            "INSERT INTO salespeople (id, business_id, name, phone, commission_bp, user_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (body.id, caller.business_id, body.name, body.phone, body.commission_bp, body.user_id),
         )
     except UniqueViolation:
-        raise HTTPException(409, "Someone with this name is already listed") from None
+        raise HTTPException(409, "Someone with this name or sign-in is already listed") from None
+    except ForeignKeyViolation:
+        raise HTTPException(404, "No such sign-in") from None
 
 
 @router.patch("/api/salespeople/{person_id}", status_code=204)
@@ -62,7 +66,9 @@ def edit_salesperson(person_id: UUID, body: SalespersonEdit, caller: Edit):
     try:
         update(caller, "salespeople", person_id, body)
     except UniqueViolation:
-        raise HTTPException(409, "Someone with this name is already listed") from None
+        raise HTTPException(409, "Someone with this name or sign-in is already listed") from None
+    except ForeignKeyViolation:
+        raise HTTPException(404, "No such sign-in") from None
 
 
 @router.get("/api/reports/salespeople")
