@@ -35,9 +35,12 @@ def database():
         login = f"{parts.get('user', '')}:{parts.get('password', '')}@" if "user" in parts else ""
         port = f":{parts['port']}" if "port" in parts else ""
         os.environ["ADMIN_DATABASE_URL"] = f"postgresql://{login}{host}{port}/{name}"
+        # Roles belong to the whole server, so parallel test runs take turns to add ours.
+        server.execute("SELECT pg_advisory_lock(20261224)")
         subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, check=True
         )
+        server.execute("SELECT pg_advisory_unlock(20261224)")
         server.execute(f"CREATE ROLE {name} LOGIN PASSWORD 'test' IN ROLE retailerswish_app")
         os.environ["DATABASE_URL"] = make_conninfo(
             SERVER, host=APP_HOST, user=name, password="test", dbname=name
