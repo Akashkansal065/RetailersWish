@@ -1,7 +1,7 @@
 # RetailersWish server
 
-Everything behind the screens: billing, returns, items, stock, purchases, dues,
-expenses, cash closing, reports, staff, roles, change history and backups. When the
+Everything behind the screens: billing, stock, purchases, dues, accounts, reports,
+staff, roles, change history and backups. When the
 screens in `../frontend` are built, this server also serves them.
 
 Money is kept in whole paise, quantities in thousandths, and GST rates in hundredths
@@ -52,6 +52,15 @@ can hide what they cannot open, but the server is what refuses.
 
 Tests fail if a table with a `business_id` has no row level security or no
 trigger.
+
+## Stores, accounts and the online page
+
+- Stock, bills and cash belong to a store. PostgreSQL shows a person who is limited to
+  one store only that store's rows. `every_store` lifts this for one query.
+- The accounts are not stored twice. The `postings` view works them out from bills,
+  purchases, money entries and journals, and every voucher in it adds up to nothing.
+- `/api/shop/...` is the only part that works without signing in, apart from the
+  sign-in itself. It answers only for a shop that opened its page.
 
 ## Backups
 

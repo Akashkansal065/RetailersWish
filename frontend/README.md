@@ -6,10 +6,11 @@ npm run dev        # with the server running on port 8000
 npm run build      # the server then serves dist/
 npm test           # tax sums, discounts, payments, barcodes
 npm run test:day   # a full shop day in a real browser, against a real server
+npm run test:more  # the other features, the same way
 ```
 
-`test:day` needs PostgreSQL, uv, `pdftoppm` and [Playwright](https://playwright.dev)
-with Chromium. It saves pictures of the screens and prints in `tests/out`.
+`test:day` and `test:more` need PostgreSQL, uv, `pdftoppm` and [Playwright](https://playwright.dev)
+with Chromium. They save pictures of the screens and prints in `tests/out`.
 
 - `src/device.ts` keeps bills on the counter until the server has them. A bill and
   its number are stored in one step, so a power cut cannot lose or repeat a number.
