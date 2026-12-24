@@ -1,8 +1,12 @@
 # RetailersWish server
 
-The foundation that billing, stock and the rest will be built on: businesses,
-stores, staff logins, roles and permissions, a change history and backups.
-There are no screens yet.
+Everything behind the screens: billing, returns, items, stock, purchases, dues,
+expenses, cash closing, reports, staff, roles, change history and backups. When the
+screens in `../frontend` are built, this server also serves them.
+
+Money is kept in whole paise, quantities in thousandths, and GST rates in hundredths
+of a percent. Selling prices include GST. Bills, stock movements and money entries
+are never edited. A mistake is corrected with a return or a cancelling entry.
 
 ## Set up
 
@@ -57,14 +61,13 @@ uv run python -m app.backup check backups/20261224-103000.dump
 ```
 
 `check` restores the backup into a temporary database and compares row counts.
-Nothing runs these on a schedule yet, and a real server must also copy the files
-to a second place. Restoring on a new PostgreSQL server needs the
+`daily` runs both every night, which the live setup in `../deploy` uses. Restoring on a new PostgreSQL server needs the
 `retailerswish_app` role first: `CREATE ROLE retailerswish_app NOLOGIN`.
 
 ## Tests
 
 ```sh
-uv run pytest
+uv run pytest -n 4
 ```
 
 They create and drop their own database. `TEST_ADMIN_URL` must be a login that

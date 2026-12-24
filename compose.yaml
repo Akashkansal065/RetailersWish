@@ -1,0 +1,73 @@
+# The live server. See deploy/README.md for the steps.
+name: retailerswish
+
+x-app: &app
+  image: retailerswish
+  restart: unless-stopped
+  environment: &env
+    DATABASE_URL: postgresql://rw_web:${WEB_PASSWORD:?}@db/retailerswish
+  logging: &logging
+    options: { max-size: 10m, max-file: "5" }
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rw_owner
+      POSTGRES_PASSWORD: ${OWNER_PASSWORD:?}
+      POSTGRES_DB: retailerswish
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -h localhost -U rw_owner -d retailerswish
+      interval: 3s
+      retries: 30
+    logging: *logging
+
+  # Brings the tables up to date, then stops. The web server waits for it.
+  setup:
+    <<: *app
+    build: .
+    restart: "no"
+    environment: &owner
+      <<: *env
+      ADMIN_DATABASE_URL: postgresql://rw_owner:${OWNER_PASSWORD:?}@db/retailerswish
+    command: sh -c "alembic upgrade head && python -m app.admin web-login"
+    depends_on: { db: { condition: service_healthy } }
+
+  # Has only the limited login, so it can never see past a shop's own data.
+  web:
+    <<: *app
+    depends_on: { setup: { condition: service_completed_successfully } }
+    healthcheck:
+      test: python -c "import urllib.request as r; r.urlopen('http://localhost:8000/api/health', timeout=3)"
+      interval: 10s
+      start_period: 20s
+
+  backup:
+    <<: *app
+    environment: *owner
+    command: python -m app.backup daily /backups
+    volumes: [backups:/backups]
+    depends_on: { setup: { condition: service_completed_successfully } }
+    healthcheck: # Unhealthy when the newest backup is older than 26 hours.
+      test: test -n "$$(find /backups -name '*.dump' -mmin -1560)"
+      interval: 10m
+      start_period: 2m
+
+  # Gets and renews the HTTPS certificate by itself.
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { DOMAIN: "${DOMAIN:?}" }
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on: [web]
+    logging: *logging
+
+volumes:
+  data:
+  backups:
+  certificates:

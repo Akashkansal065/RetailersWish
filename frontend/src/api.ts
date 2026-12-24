@@ -1,0 +1,76 @@
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+/** The server could not be reached. */
+export class Offline extends Error {
+  constructor() { super('No connection to the server. Check the internet and try again.'); }
+}
+
+export interface Me {
+  id: string; username: string; name: string; role: string; business: string;
+  shop_code: string; business_id: string; permissions: string[];
+}
+
+let signedOut = () => {};
+export const onSignedOut = (action: () => void) => { signedOut = action; };
+
+function problem(status: number, body: unknown): string {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail) && detail[0]) {
+    const field = String(detail[0].loc?.at(-1) ?? '').replaceAll('_', ' ');
+    return `Check ${field}: ${detail[0].msg}`;
+  }
+  return `The server could not do this (error ${status})`;
+}
+
+export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`/api/${path}`, {
+      method,
+      headers: body === undefined || body instanceof Blob ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
+      signal: AbortSignal.timeout(body instanceof Blob ? 120_000 : 20_000),
+    });
+  } catch {
+    throw new Offline();
+  }
+  if (response.status === 204) return undefined as T;
+  const json = await response.json().catch(() => null);
+  if (response.ok) return json as T;
+  if (response.status === 401 && path !== 'login') signedOut();
+  // The web server in front answers these itself while the app restarts.
+  if ([502, 503, 504].includes(response.status)) throw new Offline();
+  throw new ApiError(response.status, problem(response.status, json));
+}
+
+export const get = <T>(path: string) => request<T>('GET', path);
+export const post = <T = void>(path: string, body?: unknown) => request<T>('POST', path, body);
+export const patch = (path: string, body: unknown) => request<void>('PATCH', path, body);
+export const remove = (path: string) => request<void>('DELETE', path);
+
+export interface Item {
+  id: string; name: string; barcode: string | null; unit: string; hsn: string; gst_bp: number;
+  price: number; mrp: number | null; cost?: number | null; low_stock: number; active: boolean; stock?: number;
+}
+export interface Business {
+  name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
+  state_code: string; phone: string; bill_footer: string; discount_limit: number;
+}
+export interface Customer { id: string; name: string; phone: string; gstin: string | null }
+export interface Payment { method: string; amount: number }
+export interface Line {
+  item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number;
+  price: number; discount: number;
+}
+/** A saved bill, purchase or return as the server sends it. */
+export interface Document {
+  id: string; kind: 'sale' | 'sale_return' | 'purchase' | 'purchase_return';
+  number: string; at: string; made_by: string; party_id: string | null;
+  party_name: string; party_gstin: string | null; place: string; gst_scheme: Business['gst_scheme'];
+  original_number: string | null; supplier_ref: string | null; supplier_date: string | null;
+  discount: number; taxable: number; cgst: number; sgst: number; igst: number; round_off: number;
+  total: number; note: string; flags: string[]; payments: Payment[];
+  lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number })[];
+}

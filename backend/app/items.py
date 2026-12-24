@@ -23,9 +23,8 @@ MAX_FILE = 5_000_000
 MAX_ROWS = 10_000
 
 Barcode = Annotated[
-    str | None,
+    Annotated[str, Field(max_length=60)] | None,
     BeforeValidator(lambda value: (value.strip() or None) if isinstance(value, str) else value),
-    Field(max_length=60),
 ]
 Unit = Annotated[
     str, StringConstraints(strip_whitespace=True, to_upper=True, min_length=1, max_length=10)

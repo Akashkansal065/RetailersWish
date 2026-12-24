@@ -1,0 +1,63 @@
+// The sums behind the counter screen.
+import type { Item, Line, Payment } from './api';
+import { parseDecimal } from './format';
+import { share, sum, times } from './taxes';
+
+export interface CartLine { item: Item; qty: number | null; discount: string }
+export type PayBy = 'cash' | 'upi' | 'card' | 'split';
+
+/** Reads "25" as rupees and "10%" as a share of the amount. Null when it makes no sense. */
+export function discountOf(text: string, amount: number): number | null {
+  const typed = text.trim();
+  if (!typed) return 0;
+  const isShare = typed.endsWith('%');
+  const value = parseDecimal(isShare ? typed.slice(0, -1) : typed, 2);
+  if (value === null) return null;
+  const discount = isShare ? share(amount, value, 10000) : value;
+  return discount <= amount ? discount : null;
+}
+
+/** Turns the cart into bill lines. A discount on the whole bill is spread over the lines. */
+export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean): Line[] | null {
+  if (cart.some((line) => !line.qty)) return null;
+  const gross = cart.map((line) => times(line.item.price, line.qty!));
+  const own = cart.map((line, place) => discountOf(line.discount, gross[place]));
+  if (own.includes(null)) return null;
+  const nets = gross.map((amount, place) => amount - own[place]!);
+  const net = sum(nets);
+  const extra = discountOf(billDiscount, net);
+  if (extra === null) return null;
+  let upTo = 0;
+  return cart.map(({ item, qty }, place) => {
+    const before = share(extra, upTo, net);
+    upTo += nets[place];
+    return {
+      item_id: item.id, name: item.name, hsn: item.hsn, unit: item.unit, gst_bp: taxed ? item.gst_bp : 0,
+      qty: qty!, price: item.price, discount: own[place]! + share(extra, upTo, net) - before,
+    };
+  });
+}
+
+export interface Paying { by: PayBy; cash: number | null; upi: number | null; card: number | null }
+
+/** Splits what the customer hands over into payments, change to give back, and what stays due. */
+export function settleUp(total: number, paying: Paying): { payments: Payment[]; change: number; due: number; error?: string } {
+  const { by, cash, upi, card } = paying;
+  if (by === 'upi' || by === 'card') {
+    return { payments: total ? [{ method: by, amount: total }] : [], change: 0, due: 0 };
+  }
+  const other = by === 'split' ? (upi ?? 0) + (card ?? 0) : 0;
+  if (other > total) return { payments: [], change: 0, due: 0, error: 'UPI and card come to more than the bill' };
+  const needed = total - other;
+  const given = by === 'cash' ? cash ?? needed : cash ?? 0;
+  if (by === 'cash' && given < needed) {
+    return { payments: [], change: 0, due: needed - given, error: 'The cash received is less than the bill. Use Split or credit.' };
+  }
+  const kept = Math.min(given, needed);
+  const payments = [
+    { method: 'cash', amount: kept },
+    { method: 'upi', amount: by === 'split' ? upi ?? 0 : 0 },
+    { method: 'card', amount: by === 'split' ? card ?? 0 : 0 },
+  ].filter((payment) => payment.amount > 0);
+  return { payments, change: given - kept, due: needed - kept };
+}

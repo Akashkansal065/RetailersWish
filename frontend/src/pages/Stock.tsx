@@ -1,0 +1,108 @@
+import { useState } from 'react';
+import { post } from '../api';
+import { quantity } from '../format';
+import {
+  Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, Table, Tag, Text, useLoad, useMe,
+} from '../ui';
+
+interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; value?: number | null }
+interface Move { id: string; at: string; item: string; unit: string; qty: number; kind: string; note: string; number: string | null; by: string }
+
+const isLow = (row: Level) => row.stock < 0 || (row.low_stock > 0 && row.stock <= row.low_stock);
+
+export function StockPage() {
+  const { can } = useMe();
+  const { data, error, reload } = useLoad<Level[]>('stock');
+  const [search, setSearch] = useState('');
+  const [low, setLow] = useState(location.hash.includes('low'));
+  const [correct, setCorrect] = useState(false);
+  let rows = data ?? [];
+  if (search) rows = matches(rows, search);
+  if (low) rows = rows.filter(isLow);
+  return (
+    <Page title="Stock on hand" actions={can('stock.adjustments.edit')
+      && <button className="primary" onClick={() => setCorrect(true)}>Count or correct stock</button>}>
+      <div className="filters">
+        <input type="search" autoFocus aria-label="Search" placeholder="Scan or type a name" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <label className="check"><input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} /> Only low stock</label>
+      </div>
+      {!data ? <Loading error={error} /> : (
+        <Table rows={rows} rowKey={(row) => row.id} name="Stock" total={can('items.cost.view')} empty={low ? 'Nothing is running low.' : 'No items found.'} columns={[
+          { title: 'Item', get: (row) => row.name, show: (row) => <>{row.name} {row.stock < 0 ? <Tag tone="warn">Below zero</Tag> : isLow(row) && <Tag tone="warn">Low</Tag>}</> },
+          { title: 'Barcode', get: (row) => row.barcode },
+          { title: 'Stock', get: (row) => row.stock, kind: 'qty' },
+          { title: 'Unit', get: (row) => row.unit },
+          { title: 'Warn at', get: (row) => row.low_stock || null, kind: 'qty' },
+          ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: Level) => row.value, kind: 'money' as const }] : []),
+        ]} />
+      )}
+      {correct && <Correct levels={data ?? []} onClose={() => { setCorrect(false); reload(); }} />}
+    </Page>
+  );
+}
+
+const REASONS = ['Stock count', 'Damaged', 'Expired', 'Lost or stolen', 'Used in the shop', 'Other'];
+
+/** Stays open, so a whole shelf can be counted by scanning one item after another. */
+function Correct({ levels, onClose }: { levels: Level[]; onClose: () => void }) {
+  const [item, setItem] = useState<Level>();
+  const [id, setId] = useState(() => crypto.randomUUID());
+  const [mode, setMode] = useState('counted');
+  const [qty, setQty] = useState<number | null>(null);
+  const [reason, setReason] = useState(REASONS[0]);
+  const [note, setNote] = useState('');
+  const [saved, setSaved] = useState<string[]>([]);
+  return (
+    <Dialog title="Count or correct stock" onClose={onClose}>
+      {saved.length > 0 && <ul className="plain-list saved">{saved.slice(0, 5).map((one, place) => <li key={place}>{one}</li>)}</ul>}
+      {!item ? <Finder list={levels} autoFocus label="Item" placeholder="Scan or type an item" onPick={(one) => { setItem(one); setQty(null); }} /> : (
+        <Form label="Save" onCancel={() => setItem(undefined)} save={async () => {
+          const text = note.trim() ? `${reason}: ${note.trim()}` : reason;
+          await post('stock/corrections', {
+            id, item_id: item.id, reason: text, ...(mode === 'counted' ? { counted: qty } : { change: mode === 'add' ? qty : -qty! }),
+          });
+          setSaved((old) => [`${item.name}: ${mode === 'counted' ? 'counted' : mode === 'add' ? 'added' : 'removed'} ${quantity(qty)} ${item.unit}`, ...old]);
+          setId(crypto.randomUUID());
+          setItem(undefined);
+        }}>
+          <p><b>{item.name}</b><br /><small>Stock was {quantity(item.stock)} {item.unit} when this screen opened</small></p>
+          <Pick label="What to do" value={mode} onChange={setMode} options={[['counted', 'Set to the quantity I counted'], ['add', 'Add'], ['remove', 'Remove']]} />
+          <Amount label={`Quantity (${item.unit})`} places={3} value={qty} onChange={setQty} required autoFocus />
+          <Pick label="Reason" value={reason} onChange={setReason} options={REASONS.map((one) => [one, one])} />
+          <Text label="Note" value={note} onChange={setNote} maxLength={250} required={reason === 'Other'} />
+        </Form>
+      )}
+    </Dialog>
+  );
+}
+
+const KINDS: Record<string, string> = {
+  opening: 'Opening stock', adjustment: 'Correction', sale: 'Sold', sale_return: 'Returned by customer',
+  purchase: 'Purchased', purchase_return: 'Sent back to supplier',
+};
+
+export function MovesPage() {
+  const { can } = useMe();
+  const levels = useLoad<Level[]>(can('stock.levels.view') ? 'stock' : null);
+  const [item, setItem] = useState<Level>();
+  const { data, error } = useLoad<Move[]>(`stock/moves?limit=500${item ? `&item_id=${item.id}` : ''}`);
+  return (
+    <Page title="Stock movements">
+      {can('stock.levels.view') && (
+        <div className="filters">
+          {item ? <span className="chosen">{item.name} <button className="plain" onClick={() => setItem(undefined)}>Show all</button></span>
+            : <Field label="One item"><Finder list={levels.data ?? []} label="One item" placeholder="Scan or type an item" onPick={setItem} /></Field>}
+        </div>
+      )}
+      {!data ? <Loading error={error} /> : (
+        <Table rows={data} rowKey={(row) => row.id} name="Stock movements" columns={[
+          { title: 'Date', get: (row) => row.at, kind: 'time' },
+          { title: 'Item', get: (row) => row.item },
+          { title: 'Change', get: (row) => row.qty, kind: 'qty', show: (row) => `${row.qty > 0 ? '+' : ''}${quantity(row.qty)} ${row.unit}` },
+          { title: 'Why', get: (row) => `${KINDS[row.kind]}${row.number ? ` ${row.number}` : ''}${row.note ? ` (${row.note})` : ''}` },
+          { title: 'By', get: (row) => row.by },
+        ]} />
+      )}
+    </Page>
+  );
+}

@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import UTC, datetime
 
 import psycopg
 import pytest
@@ -97,3 +98,24 @@ def test_a_backup_with_missing_rows_is_caught(shop, tmp_path):
     manifest.write_text(json.dumps(counts))
     with pytest.raises(RuntimeError, match="differ"):
         backup.check(dump)
+
+
+def test_nightly_backup_is_due_once_a_day(tmp_path):
+    def at(text):
+        return datetime.fromisoformat(f"{text}+05:30")
+
+    assert backup.due(tmp_path, at("2026-12-24T10:00"))
+    (tmp_path / "20261223-204000.dump").touch()  # 2:10 on the 24th in India
+    assert not backup.due(tmp_path, at("2026-12-24T10:00"))
+    assert not backup.due(tmp_path, at("2026-12-25T01:59"))
+    assert backup.due(tmp_path, at("2026-12-25T02:00"))
+
+
+def test_old_backups_go_but_the_newest_stays(tmp_path):
+    for name in ("20261001-000000", "20261002-000000", "20261120-000000"):
+        (tmp_path / f"{name}.dump").touch()
+        (tmp_path / f"{name}.json").touch()
+    backup.remove_old(tmp_path, datetime(2026, 11, 25, tzinfo=UTC))
+    assert [file.name for file in sorted(tmp_path.iterdir())] == ["20261120-000000.dump", "20261120-000000.json"]
+    backup.remove_old(tmp_path, datetime(2027, 11, 25, tzinfo=UTC))
+    assert len(list(tmp_path.glob("*.dump"))) == 1

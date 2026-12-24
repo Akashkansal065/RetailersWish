@@ -11,6 +11,8 @@ import sys
 from getpass import getpass
 
 import psycopg
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 from pydantic import TypeAdapter, ValidationError
 
 from app.fields import Name, Password, ShopCode, Username
@@ -77,6 +79,15 @@ def reset_password(db, args) -> None:
     print("Password changed. The user is signed out everywhere.")
 
 
+def web_login(db, args) -> None:
+    """Create the limited database login that DATABASE_URL names, or update its password."""
+    login = conninfo_to_dict(os.environ["DATABASE_URL"])
+    name, password = sql.Identifier(login["user"]), sql.Literal(login["password"])
+    if not db.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (login["user"],)).fetchone():
+        db.execute(sql.SQL("CREATE ROLE {} LOGIN IN ROLE retailerswish_app").format(name))
+    db.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(name, password))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m app.admin")
     commands = parser.add_subparsers(required=True)
@@ -88,6 +99,7 @@ def main() -> None:
     for option in ("--code", "--username"):
         reset.add_argument(option, required=True)
     reset.set_defaults(run=reset_password)
+    commands.add_parser("web-login").set_defaults(run=web_login)
     args = parser.parse_args()
     with psycopg.connect(os.environ["ADMIN_DATABASE_URL"]) as db:
         args.run(db, args)

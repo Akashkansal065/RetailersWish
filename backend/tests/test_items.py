@@ -77,6 +77,12 @@ def test_barcodes_are_valid_and_unique(shop):
     assert again[0]["barcode"] == ean13(2)
 
 
+def test_an_empty_barcode_is_the_same_as_none(shop):
+    for name, barcode in (("Rice", None), ("Dal", " ")):
+        shop.ok("POST", "/api/items", json={"name": name, "price": 100, "barcode": barcode})
+    assert [item["barcode"] for item in shop.ok("GET", "/api/items")] == [None, None]
+
+
 def test_names_and_barcodes_do_not_repeat(shop):
     shop.item("Soap", barcode="123")
     for clash in ({"name": "soap"}, {"name": "Other", "barcode": "123 "}):
