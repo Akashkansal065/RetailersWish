@@ -24,12 +24,22 @@ class NewParty(BaseModel):
     opening: Annotated[int, Field(ge=-1_000_000_000_000, le=1_000_000_000_000)] = 0
 
 
+class NewCustomer(NewParty):
+    wholesale: bool = False
+    credit_limit: Annotated[int, Field(ge=0, le=1_000_000_000_000)] | None = None
+
+
 class PartyEdit(BaseModel):
     name: Name = None
     phone: Phone = None
     gstin: Gstin | None = None
     address: Address = None
     active: bool = None
+
+
+class CustomerEdit(PartyEdit):
+    wholesale: bool = None
+    credit_limit: Annotated[int, Field(ge=0, le=1_000_000_000_000)] | None = None
 
 
 class PartyPayment(Payment):
@@ -50,7 +60,7 @@ def add_entry(caller: Caller, party_id: UUID, amount: int, kind: str, **more) ->
 
 def find_party(caller: Caller, party_id: UUID, kind: str) -> dict:
     party = caller.db.execute(
-        "SELECT id, name, phone, gstin, address, active FROM parties WHERE id = %s AND kind = %s",
+        "SELECT id, name, phone, gstin, address, active, wholesale, credit_limit FROM parties WHERE id = %s AND kind = %s",
         (party_id, kind),
     ).fetchone()
     if not party:
@@ -72,46 +82,67 @@ def ledger_entries(caller: Caller, party_id: UUID, before: datetime | None) -> l
     ).fetchall()
 
 
+def check_terms(caller: Caller, body: BaseModel, now: dict | None = None) -> None:
+    """Wholesale prices and credit limits are for people who may decide them."""
+    now = now or {"wholesale": False, "credit_limit": None}
+    changed = {
+        field for field in ("wholesale", "credit_limit")
+        if field in body.model_fields_set and getattr(body, field) != now[field]
+    }
+    if changed and not caller.can("customers.limits.edit"):
+        raise HTTPException(403, "Your role does not allow changing prices or credit limits")
+
+
 def add_routes(kind: str) -> None:
     """The same routes for customers and for suppliers, each with its own permissions."""
     path, feature = f"/api/{kind}s", f"{kind}s"
     view = Annotated[Caller, needs(f"{feature}.list.view")]
     edit = Annotated[Caller, needs(f"{feature}.list.edit")]
     pay = Annotated[Caller, needs(f"{feature}.payments.edit")]
+    new, change_of = (NewCustomer, CustomerEdit) if kind == "customer" else (NewParty, PartyEdit)
     money_sign = 1 if kind == "customer" else -1
 
     @router.get(path, name=f"{feature}")
     def listing(caller: view):
         return caller.db.execute(
-            "SELECT p.id, p.name, p.phone, p.gstin, p.address, p.active, "
-            "       coalesce(e.balance, 0)::bigint AS balance "
+            "SELECT p.id, p.name, p.phone, p.gstin, p.address, p.active, p.wholesale, "
+            "       p.credit_limit, coalesce(e.balance, 0)::bigint AS balance, "
+            "       coalesce(q.points, 0)::bigint AS points "
             "FROM parties p LEFT JOIN ("
             "  SELECT party_id, sum(amount) AS balance FROM party_entries GROUP BY party_id"
-            ") e ON e.party_id = p.id WHERE p.kind = %s ORDER BY p.name", (kind,),
+            ") e ON e.party_id = p.id LEFT JOIN ("
+            "  SELECT party_id, sum(points) AS points FROM point_entries GROUP BY party_id"
+            ") q ON q.party_id = p.id WHERE p.kind = %s ORDER BY p.name", (kind,),
         ).fetchall()
 
     @router.post(path, status_code=201, name=f"add {kind}")
-    def add(body: NewParty, caller: edit):
+    def add(body: new, caller: edit):
+        check_terms(caller, body)
         lock(caller, body.id)
         if caller.db.execute("SELECT 1 FROM parties WHERE id = %s", (body.id,)).fetchone():
             return {"id": body.id}
         caller.db.execute(
-            "INSERT INTO parties (id, business_id, kind, name, phone, gstin, address) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-            (body.id, caller.business_id, kind, body.name, body.phone, body.gstin, body.address),
+            "INSERT INTO parties (id, business_id, kind, name, phone, gstin, address, wholesale, "
+            "credit_limit) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (body.id, caller.business_id, kind, body.name, body.phone, body.gstin, body.address,
+             getattr(body, "wholesale", False), getattr(body, "credit_limit", None)),
         )
         if body.opening:
             add_entry(caller, body.id, body.opening, "opening")
         return {"id": body.id}
 
     @router.patch(path + "/{party_id}", status_code=204, name=f"edit {kind}")
-    def change(party_id: UUID, body: PartyEdit, caller: edit):
-        find_party(caller, party_id, kind)
+    def change(party_id: UUID, body: change_of, caller: edit):
+        check_terms(caller, body, find_party(caller, party_id, kind))
         update(caller, "parties", party_id, body)
 
     @router.get(path + "/{party_id}", name=f"{kind} ledger")
     def ledger(party_id: UUID, caller: view, before: datetime | None = None):
         party = find_party(caller, party_id, kind)
+        party["points"] = caller.db.execute(
+            "SELECT coalesce(sum(points), 0)::bigint AS n FROM point_entries WHERE party_id = %s",
+            (party_id,),
+        ).fetchone()["n"]
         party["balance"] = caller.db.execute(
             "SELECT coalesce(sum(amount), 0)::bigint AS n FROM party_entries WHERE party_id = %s",
             (party_id,),

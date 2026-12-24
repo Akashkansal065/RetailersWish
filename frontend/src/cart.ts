@@ -1,6 +1,7 @@
 // The sums behind the counter screen.
-import type { Credit, Item, Line, Payment } from './api';
+import type { Credit, Item, Line, OfferUsed, Payment } from './api';
 import { parseDecimal } from './format';
+import { bestOffers, wholesaleFor, type Offer } from './offers';
 import { share, sum, times } from './taxes';
 
 export interface CartLine { item: Item; qty: number | null; discount: string }
@@ -17,10 +18,30 @@ export function discountOf(text: string, amount: number): number | null {
   return discount <= amount ? discount : null;
 }
 
+/** The price of each line, and what the offers of the day take off it. */
+export interface Priced { price: number; wholesale: boolean; gross: number; off: number; offers: [string, number][] }
+export function priceCart(cart: CartLine[], offers: Offer[] = [], wholesale = false): Priced[] {
+  const lines = cart.map(({ item, qty }) => {
+    const cheap = wholesaleFor(item, qty ?? 0, wholesale);
+    return { item, qty: qty ?? 0, wholesale: cheap, price: cheap ? item.wholesale_price! : item.price };
+  });
+  const found = bestOffers(lines, offers);
+  return lines.map((line, i) => ({
+    price: line.price, wholesale: line.wholesale, gross: times(line.price, line.qty),
+    offers: found[i], off: sum(found[i].map(([, amount]) => amount)),
+  }));
+}
+/** How much each offer took off the whole bill. */
+export function offersUsed(priced: Priced[], offers: Offer[]): OfferUsed[] {
+  const all = new Map<string, number>();
+  for (const [id, amount] of priced.flatMap((line) => line.offers)) all.set(id, (all.get(id) ?? 0) + amount);
+  return [...all].map(([id, amount]) => ({ id, name: offers.find((offer) => offer.id === id)!.name, amount }));
+}
+
 /** Turns the cart into bill lines. A discount on the whole bill is spread over the lines. */
-export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean): Line[] | null {
+export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean, priced = priceCart(cart)): Line[] | null {
   if (cart.some((line) => !line.qty)) return null;
-  const gross = cart.map((line) => times(line.item.price, line.qty!));
+  const gross = priced.map((line) => line.gross - line.off); // Typed discounts come after the offers.
   const own = cart.map((line, place) => discountOf(line.discount, gross[place]));
   if (own.includes(null)) return null;
   const nets = gross.map((amount, place) => amount - own[place]!);
@@ -33,7 +54,7 @@ export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean
     upTo += nets[place];
     return {
       item_id: item.id, name: item.name, hsn: item.hsn, unit: item.unit, gst_bp: taxed ? item.gst_bp : 0,
-      qty: qty!, price: item.price, discount: own[place]! + share(extra, upTo, net) - before,
+      qty: qty!, price: priced[place].price, discount: priced[place].off + own[place]! + share(extra, upTo, net) - before,
     };
   });
 }

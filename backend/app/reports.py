@@ -66,7 +66,9 @@ def sales_report(
             "SELECT method AS label, sum(amount)::bigint AS total FROM ("
             "  SELECT method, amount, at FROM money_entries WHERE kind IN ('sale', 'refund') "
             "  UNION ALL SELECT 'credit', -e.amount, e.at FROM voucher_entries e "
-            "  JOIN documents d ON d.id = e.document_id) all_payments "
+            "  JOIN documents d ON d.id = e.document_id "
+            "  UNION ALL SELECT 'points', p.amount, p.at FROM point_entries p "
+            "  JOIN documents d ON d.id = p.document_id WHERE p.kind = 'used') all_payments "
             "WHERE at >= %(start)s AND at < %(end)s GROUP BY method ORDER BY method", period,
         ).fetchall()
     if by in ("item", "category", "brand", "style"):

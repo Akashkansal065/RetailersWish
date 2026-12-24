@@ -43,11 +43,12 @@ export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
 export interface Shop { business: Business; store: { name: string; address: string } }
 type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_name' | 'party_gstin' | 'place'
   | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
-  & { payments: Document['payments']; lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
+  & { payments: Document['payments']; offers?: Document['offers']; points?: number; lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
 
-export function fromCounter({ bill, cashier }: StoredBill): Printable {
+export function fromCounter({ bill, cashier, earned }: StoredBill): Printable {
   return {
-    ...bill, payments: [...bill.payments, ...(bill.credits ?? []).map((one) => ({ ...one, method: 'credit' }))], kind: 'sale', made_by: cashier, original_number: null,
+    ...bill, points: earned, payments: [...bill.payments, ...(bill.credits ?? []).map((one) => ({ ...one, method: 'credit' })),
+      ...(bill.points ? [{ method: 'points', amount: bill.points.amount }] : [])], kind: 'sale', made_by: cashier, original_number: null,
     lines: bill.lines.map((line) => {
       const total = times(line.price, line.qty) - line.discount;
       return { ...line, ...inside(total, line.gst_bp, bill.interstate), total };
@@ -106,7 +107,8 @@ function Totals({ doc }: { doc: Printable }) {
   return (
     <>
       <table className="sums"><tbody>
-        {discount > 0 && <tr><td>Discount given</td><td>{money(discount)}</td></tr>}
+        {doc.offers?.map((offer, place) => <tr key={`offer${place}`}><td>{offer.name}</td><td>{money(offer.amount)}</td></tr>)}
+        {discount > 0 && <tr><td>{doc.offers?.length ? 'You saved' : 'Discount given'}</td><td>{money(discount)}</td></tr>}
         {doc.round_off !== 0 && <tr><td>Round off</td><td>{money(doc.round_off)}</td></tr>}
         <tr className="grand"><td>Total</td><td>{rupees(doc.total)}</td></tr>
         {doc.payments.map((payment, place) => (
@@ -192,6 +194,7 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
       </table>
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
+      {doc.points ? <p>Points earned: {doc.points}</p> : null}
       <Codes doc={doc} narrow={narrow} />
       <p className="footer">{shop.business.bill_footer || 'Thank you. Please visit again.'}</p>
     </div>
@@ -218,6 +221,7 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
       </table>
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
+      {doc.points ? <p>Points earned: {doc.points}</p> : null}
       <Codes doc={doc} narrow={false} />
       <p className="footer">{shop.business.bill_footer}</p>
       <p className="sign">For {shop.business.name}<br /><br /><br />Authorised signatory</p>

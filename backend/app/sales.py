@@ -31,8 +31,10 @@ from app.db import limit_to_store
 from app.documents import Line
 from app.fields import MAX_AMOUNT, Gstin, Name, Note, Paise, Qty, StateCode
 from app.items import list_items
+from app.loyalty import Points, points_problem, settle_points, take_back_points
 from app.money import Payment, record
 from app.notes import give_back, late_flags
+from app.offers import for_counter, offers_problem, wholesale_for
 from app.parties import add_entry
 from app.taxes import inside, round_off, times
 from app.vouchers import Credit, problem_with, spend
@@ -96,7 +98,8 @@ def counter_data(caller: Counter, code: str):
     ).fetchone()["number"]
     return {
         "business": caller.db.execute(
-            "SELECT name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit "
+            "SELECT name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
+            "       point_spend, point_value "
             "FROM businesses"
         ).fetchone(),
         "store": caller.db.execute(
@@ -104,9 +107,17 @@ def counter_data(caller: Counter, code: str):
         ).fetchone(),
         "items": list_items(caller, active_only=True),
         "customers": caller.db.execute(
-            "SELECT id, name, phone, gstin FROM parties WHERE kind = 'customer' AND active "
-            "ORDER BY name"
+            "SELECT p.id, p.name, p.phone, p.gstin, p.wholesale, "
+            "       (p.credit_limit - coalesce(e.balance, 0))::bigint AS credit_left, "
+            "       coalesce(q.points, 0)::bigint AS points "
+            "FROM parties p "
+            "LEFT JOIN (SELECT party_id, sum(amount) AS balance FROM party_entries "
+            "           GROUP BY party_id) e ON e.party_id = p.id "
+            "LEFT JOIN (SELECT party_id, sum(points) AS points FROM point_entries "
+            "           GROUP BY party_id) q ON q.party_id = p.id "
+            "WHERE p.kind = 'customer' AND p.active ORDER BY p.name"
         ).fetchall(),
+        "offers": for_counter(caller),
         "last_seq": {"year": year, "seq": int(last.rsplit("/", 1)[1]) if last else 0},
     }
 
@@ -123,6 +134,11 @@ class BillLine(BaseModel):
     qty: Qty
     price: Paise
     discount: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
+
+
+class OfferUsed(BaseModel):
+    id: UUID
+    amount: Annotated[int, Field(gt=0, le=MAX_AMOUNT)]
 
 
 class Bill(BaseModel):
@@ -143,12 +159,15 @@ class Bill(BaseModel):
     total: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
     payments: Annotated[list[Payment], Field(max_length=6)]
     credits: Annotated[list[Credit], Field(max_length=10)] = []  # paid with vouchers
+    points: Points | None = None  # paid with loyalty points
+    # How much of the discounts came from offers. The rest was typed by the cashier.
+    offers: Annotated[list[OfferUsed], Field(max_length=100)] = []
     note: Note = ""
-
 
     @property
     def paid(self) -> int:
-        return sum(one.amount for one in [*self.payments, *self.credits])
+        points = self.points.amount if self.points else 0
+        return sum(one.amount for one in [*self.payments, *self.credits]) + points
 
 
 class Refused(Exception):
@@ -182,14 +201,33 @@ def check_sums(bill: Bill, lines: list[Line]) -> None:
         raise Refused("the total does not match the lines")
     if len({credit.code for credit in bill.credits}) < len(bill.credits):
         raise Refused("the same store credit is used twice")
+    if len({offer.id for offer in bill.offers}) < len(bill.offers):
+        raise Refused("the same offer is listed twice")
+    if sum(offer.amount for offer in bill.offers) > sum(line.discount for line in bill.lines):
+        raise Refused("the offers are more than the discount")
     if bill.paid > bill.total:
         raise Refused("the payments are more than the total")
 
 
-def things_to_check(caller: Caller, bill: Bill, items: dict[UUID, dict]) -> list[str]:
+def things_to_check(
+    caller: Caller, bill: Bill, items: dict[UUID, dict], customer: dict | None
+) -> list[str]:
     """Reasons for the owner to look at a bill. None of them stops it."""
     flags = []
-    if any(line.price != items[line.item_id]["price"] for line in bill.lines):
+    role = caller.db.execute(
+        "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
+        "WHERE u.id = %s", (bill.user_id,),
+    ).fetchone()
+    allowed = held_by(role)
+    rows = []
+    for line in bill.lines:
+        item = items[line.item_id]
+        cheap = wholesale_for(item, line.qty, bool(customer and customer["wholesale"]))
+        rows.append({
+            "item": item, "qty": line.qty, "price": line.price, "wholesale": cheap,
+            "expected": item["wholesale_price"] if cheap else item["price"],
+        })
+    if any(row["price"] != row["expected"] for row in rows):
         flags.append("Price differs from the item list")
     business = caller.db.execute(
         "SELECT gst_scheme, state_code, discount_limit FROM businesses"
@@ -202,20 +240,24 @@ def things_to_check(caller: Caller, bill: Bill, items: dict[UUID, dict]) -> list
     if bill.interstate != bool(bill.place and bill.place != business["state_code"]):
         flags.append("Check whether IGST applies")
     gross = sum(times(line.price, line.qty) for line in bill.lines)
-    discount = sum(line.discount for line in bill.lines)
-    if discount * 100 > gross * business["discount_limit"]:
-        role = caller.db.execute(
-            "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
-            "WHERE u.id = %s", (bill.user_id,),
-        ).fetchone()
-        if "billing.discounts.edit" not in held_by(role):
-            flags.append("Discount above the limit")
+    claimed = {offer.id: offer.amount for offer in bill.offers}
+    typed = sum(line.discount for line in bill.lines) - sum(claimed.values())
+    if typed * 100 > gross * business["discount_limit"] and "billing.discounts.edit" not in allowed:
+        flags.append("Discount above the limit")
+    flags.append(offers_problem(caller, claimed, rows, bill.at))
+    flags.append(points_problem(caller, bill))
+    if (
+        customer and bill.paid < bill.total and customer["credit_limit"] is not None
+        and customer["balance"] + bill.total - bill.paid > customer["credit_limit"]
+        and "customers.limits.edit" not in allowed
+    ):
+        flags.append("Above the customer's credit limit")
     now = datetime.now(UTC)
     if bill.at > now + timedelta(minutes=10):
         flags.append("The counter's clock was ahead")
     elif bill.at < now - timedelta(days=7):
         flags.append("Sent more than 7 days late")
-    return flags
+    return [flag for flag in flags if flag]
 
 
 def save_bill(caller: Caller, bill: Bill) -> str:
@@ -231,20 +273,31 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         raise Refused("the cashier is not on this shop's staff")
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, price, gst_bp, cost FROM items WHERE id = ANY(%s)",
+            "SELECT id, price, gst_bp, cost, category, brand, wholesale_price, wholesale_qty "
+            "FROM items WHERE id = ANY(%s)",
             ([line.item_id for line in bill.lines],),
         )
     }
     lines = tax_lines(bill, items)
     check_sums(bill, lines)
     paid = bill.paid
+    customer = None
     if bill.party_id:
-        if not caller.db.execute(
-            "SELECT 1 FROM parties WHERE id = %s AND kind = 'customer'", (bill.party_id,)
-        ).fetchone():
+        customer = caller.db.execute(
+            "SELECT p.wholesale, p.credit_limit, coalesce((SELECT sum(amount) FROM party_entries e "
+            "  WHERE e.party_id = p.id), 0)::bigint AS balance "
+            "FROM parties p WHERE p.id = %s AND p.kind = 'customer'", (bill.party_id,)
+        ).fetchone()
+        if not customer:
             raise Refused("the customer is not in this shop's list")
     elif paid < bill.total:
         raise Refused("a bill that is not fully paid needs a customer")
+    elif bill.points:
+        raise Refused("points need a customer")
+    if bill.offers and caller.db.execute(
+        "SELECT count(*) AS n FROM offers WHERE id = ANY(%s)", ([one.id for one in bill.offers],)
+    ).fetchone()["n"] < len(bill.offers):
+        raise Refused("an offer on the bill is not in this shop's list")
 
     problems = [problem_with(caller, credit, bill.at) for credit in bill.credits]
     documents.save(caller, {
@@ -252,7 +305,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "at": bill.at, "user_id": bill.user_id, "party_id": bill.party_id,
         "party_name": bill.party_name, "party_gstin": bill.party_gstin, "place": bill.place,
         "gst_scheme": bill.gst_scheme, "round_off": bill.round_off, "note": bill.note,
-        "flags": [*things_to_check(caller, bill, items), *filter(None, problems)], "request_hash": request_hash,
+        "flags": [*things_to_check(caller, bill, items, customer), *filter(None, problems)],
+        "request_hash": request_hash,
     }, lines)
     for payment in bill.payments:
         record(
@@ -261,6 +315,12 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         )
     for credit in bill.credits:
         spend(caller, credit, bill)
+    for offer in bill.offers:
+        caller.db.execute(
+            "INSERT INTO document_offers VALUES (%s, %s, %s, %s)",
+            (caller.business_id, bill.id, offer.id, offer.amount),
+        )
+    settle_points(caller, bill)
     if paid < bill.total:
         add_entry(
             caller, bill.party_id, bill.total - paid, "document",
@@ -432,4 +492,5 @@ def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.ed
         "request_hash": request_hash,
     }, lines)
     give_back(caller, saved, original, body.refunds, body.credit)
+    take_back_points(caller, original, body.id)
     return saved

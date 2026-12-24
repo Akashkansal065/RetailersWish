@@ -78,6 +78,8 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.supplier_ref && <><dt>Supplier bill</dt><dd>{doc.supplier_ref}{doc.supplier_date && ` of ${doc.supplier_date.split('-').reverse().join('-')}`}</dd></>}
         {doc.original_number && <><dt>Against</dt><dd>{doc.original_number}</dd></>}
         {doc.place && <><dt>Place of supply</dt><dd>{STATES[doc.place]}</dd></>}
+        {Boolean(doc.offers?.length) && <><dt>Offers</dt><dd>{doc.offers!.map((one) => `${one.name}, ${rupees(one.amount)}`).join('; ')}</dd></>}
+        {Boolean(doc.points) && <><dt>Points earned</dt><dd>{doc.points}</dd></>}
         {doc.note && <><dt>Note</dt><dd>{doc.note}</dd></>}
         {doc.changes.length > 0 && <><dt>Changed by</dt><dd>{doc.changes.map((one) => (
           <div key={one.id}>{TITLES[one.kind]} {one.number}, {rupees(one.total)}, {when(one.at)}</div>))}</dd></>}
@@ -125,7 +127,7 @@ const CutOff = ({ doc }: { doc: Document }) => {
   return last ? <div className="warning">The last day for lowering the GST on this bill was {day(last)}. The customer gets the full amount, but your GST stays the same.</div> : null;
 };
 
-const dearest = (doc: Document) => (doc.payments.find((one) => one.method !== 'credit')?.method ?? (doc.party_id ? 'dues' : 'cash'));
+const dearest = (doc: Document) => (doc.payments.find((one) => !['credit', 'points'].includes(one.method))?.method ?? (doc.party_id ? 'dues' : 'cash'));
 
 /** How the customer gets the money: dues, store credit, or real money. */
 export function MoneyBack({ dues, value, onChange }: { dues: boolean; value: string; onChange: (value: string) => void }) {

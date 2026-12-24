@@ -12,8 +12,10 @@ from pydantic import BaseModel
 
 from app import (
     items,
+    loyalty,
     money,
     notes,
+    offers,
     orders,
     parties,
     purchases,
@@ -44,7 +46,7 @@ app = FastAPI(title="RetailersWish", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 ROUTERS = [m.router for m in (
     staff, items, parties, sales, notes, vouchers, orders, purchases, transfers, money,
-    reports,
+    reports, offers, loyalty,
 )]
 for router in ROUTERS:
     app.include_router(router)

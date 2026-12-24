@@ -42,14 +42,23 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <Field label="Store credit and gift vouchers last (days)" hint="0 means they never expire">
         <NumberInput places={0} value={form.credit_days} onChange={(value) => set({ credit_days: value ?? 0 })} required />
       </Field>
+      <label className="check"><input type="checkbox" checked={form.point_spend > 0} onChange={(e) => set({ point_spend: e.target.checked ? 10000 : 0 })} /> Give customers loyalty points</label>
+      {form.point_spend > 0 && <>
+        <Field label="One point for every ₹ spent">
+          <NumberInput places={2} value={form.point_spend} onChange={(value) => set({ point_spend: value ?? 0 })} required />
+        </Field>
+        <Field label="A point is worth ₹" hint="When the customer uses it to pay">
+          <NumberInput places={2} value={form.point_value} onChange={(value) => set({ point_value: value ?? 0 })} required />
+        </Field>
+      </>}
     </fieldset>
   );
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value });
       setSaved(true);
       onSaved();
     }}>

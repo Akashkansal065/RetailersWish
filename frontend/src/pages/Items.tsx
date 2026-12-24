@@ -29,13 +29,16 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   const extra = (label: string, field: keyof typeof more) => (
     <Text label={label} value={more[field]} onChange={(value) => setMore({ ...more, [field]: value })} maxLength={field === 'style' ? 120 : 60} />
   );
+  const [wholesale, setWholesale] = useState<number | null>(item?.wholesale_price ?? null);
+  const [bulk, setBulk] = useState<number | null>(item?.wholesale_qty ?? null);
   const [create, setCreate] = useState(false);
   const nameBox = useRef<HTMLInputElement>(null);
   const showCost = can('items.cost.view');
 
   async function save() {
     const body = {
-      name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more,
+      name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
+      wholesale_qty: bulk || null,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -75,6 +78,12 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
         {showCost && <Amount label="Cost price" value={cost} onChange={setCost} hint="Before tax. Each purchase updates it." />}
         <Amount label="Warn when stock falls to" places={3} value={low} onChange={setLow} />
       </Field2>
+      <details open={wholesale !== null}><summary>Wholesale price</summary>
+        <Field2>
+          <Amount label="Wholesale price (GST included)" value={wholesale} onChange={setWholesale} hint="Wholesale customers always get it" />
+          <Amount label="Everyone gets it from this quantity" places={3} value={bulk} onChange={setBulk} hint="Empty means only wholesale customers" />
+        </Field2>
+      </details>
       <details open={Boolean(more.style)}><summary>Category, brand, size and colour</summary>
         <Field2>{extra('Category', 'category')}{extra('Brand', 'brand')}</Field2>
         {extra('Style (the name shared by all its sizes)', 'style')}
@@ -205,7 +214,7 @@ function ImportItems({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
     if (answer.saved) onSaved();
     else setResult(answer);
   });
-  const columns = ['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour',
+  const columns = ['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour', 'Wholesale price', 'Wholesale from',
     ...(can('items.cost.view') ? ['Cost price'] : [])];
   return (
     <Dialog title="Import items" onClose={onClose}>

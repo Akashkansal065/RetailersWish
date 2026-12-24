@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { run } from './helpers.mjs';
 
-await run('more', 8124, async ({ server, device, go, scan, save, picture, table, paper, done, call }) => {
+await run('more', 8124, async ({ server, device, go, scan, save, total, picture, table, paper, done, call }) => {
   const owner = await device('asha');
   const item = async (name, price, more = {}) => {
     const id = crypto.randomUUID();
@@ -61,4 +61,52 @@ await run('more', 8124, async ({ server, device, go, scan, save, picture, table,
   await save(owner);
   await owner.getByText('Selling price ₹549.00.').waitFor();
   done('a style with ten sizes and colours, its barcodes, stock and prices');
+
+  await owner.keyboard.press('Escape');
+
+  // ---- Offers, wholesale prices, points and credit limits ----
+  await go(owner, 'Business details');
+  await owner.getByLabel('Give customers loyalty points').check();
+  await owner.getByLabel('One point for every').fill('100');
+  await owner.getByLabel('A point is worth').fill('2');
+  await save(owner);
+  await owner.getByText('Saved. Counters').waitFor();
+  await go(owner, 'Offers');
+  await owner.getByRole('button', { name: 'Add offer' }).click();
+  await owner.getByLabel('Name on the bill').fill('Polo: 3 for 2');
+  await owner.getByLabel('What it gives').selectOption('buy_get');
+  await owner.getByLabel('Which items').selectOption('all');
+  await save(owner);
+  await owner.getByText('Buy 2 get 1 free on everything').waitFor();
+  await go(owner, 'Customers');
+  await owner.getByRole('button', { name: 'Add customer' }).click();
+  await owner.getByLabel('Name').fill('Meena');
+  await owner.getByLabel('Credit limit').fill('500');
+  await save(owner);
+  await owner.getByRole('button', { name: 'Add customer' }).waitFor();
+  await go(owner, 'Make bills');
+  await owner.getByRole('button', { name: 'Start billing' }).click();
+  const meena = async () => { await owner.getByLabel('Find a customer').fill('Meena'); await owner.getByRole('option', { name: 'Meena' }).click(); };
+  const polo = server.sql("SELECT barcode FROM items WHERE name = 'Polo shirt Red M'");
+  await owner.getByLabel('Scan or search items').focus();
+  for (let n = 0; n < 3; n++) await scan(owner, polo);
+  assert.equal(await total(owner), '₹1,098.00');
+  await meena();
+  await picture(owner, 'offer');
+  await Promise.all([owner.waitForResponse(/api.bills$/), owner.getByRole('button', { name: /^Save/ }).click()]);
+  assert.equal(server.sql('SELECT sum(points) FROM point_entries'), '10');
+  assert.equal(server.sql("SELECT flags FROM documents WHERE kind = 'sale'"), '{}');
+  await paper(owner, 'print-offer');
+  await owner.reload();
+  await meena();
+  await owner.getByLabel('Scan or search items').focus();
+  await scan(owner, polo);
+  await owner.getByLabel('Points to use').fill('25');
+  assert.equal(await owner.getByTestId('to-pay').textContent(), '₹529.00');
+  await owner.getByRole('button', { name: 'Split or credit' }).click();
+  await picture(owner, 'points');
+  await Promise.all([owner.waitForResponse(/api.bills$/), owner.getByRole('button', { name: /^Save/ }).click()]);
+  assert.equal(server.sql('SELECT sum(points) FROM point_entries'), '5');
+  assert.equal(server.sql("SELECT sum(amount) FROM party_entries WHERE document_id IS NOT NULL AND party_id = (SELECT id FROM parties WHERE name = 'Meena')"), '52900');
+  done('an offer on a bill, points earned and used, and credit');
 });

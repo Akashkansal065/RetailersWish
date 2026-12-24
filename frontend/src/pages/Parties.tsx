@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { get, patch, post, type Customer } from '../api';
 import { downloadCsv, METHODS, rupees, when } from '../format';
 import {
-  Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Table, Tag, Text, useLoad, useMe,
+  Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
 export type Kind = 'customer' | 'supplier';
-export interface Party extends Customer { address: string; active: boolean; balance: number }
+export interface Party extends Customer { address: string; active: boolean; balance: number; credit_limit?: number | null }
 interface Entry {
   id: string; at: string; kind: string; amount: number; note: string; by: string; number: string | null;
   document_kind: string | null; document_total: number | null; method: string | null; cancelled: boolean;
@@ -15,6 +15,7 @@ interface Entry {
 export function PartyForm({ kind, party, onSaved, onClose }: {
   kind: Kind; party?: Party; onSaved: (party: Customer) => void; onClose: () => void;
 }) {
+  const { can } = useMe();
   const [id] = useState(() => party?.id ?? crypto.randomUUID());
   const [name, setName] = useState(party?.name ?? '');
   const [phone, setPhone] = useState(party?.phone ?? '');
@@ -22,17 +23,24 @@ export function PartyForm({ kind, party, onSaved, onClose }: {
   const [address, setAddress] = useState(party?.address ?? '');
   const [active, setActive] = useState(party?.active ?? true);
   const [opening, setOpening] = useState<number | null>(null);
+  const [wholesale, setWholesale] = useState(party?.wholesale ?? false);
+  const [limit, setLimit] = useState<number | null>(party?.credit_limit ?? null);
+  const terms = kind === 'customer' && can('customers.limits.edit');
   return (
     <Form onCancel={onClose} save={async () => {
-      const body = { name, phone, gstin: gstin.trim() || null, address };
+      const body = { name, phone, gstin: gstin.trim() || null, address, ...(terms ? { wholesale, credit_limit: limit } : {}) };
       if (party) await patch(`${kind}s/${id}`, { ...body, active });
       else await post(`${kind}s`, { ...body, id, opening: opening ?? 0 });
-      onSaved({ id, name: name.trim(), phone: phone.trim(), gstin: gstin.trim().toUpperCase() || null });
+      onSaved({ id, name: name.trim(), phone: phone.trim(), gstin: gstin.trim().toUpperCase() || null, wholesale, points: party?.points ?? 0, credit_left: limit === null ? null : limit - (party?.balance ?? opening ?? 0) });
     }}>
       <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus />
       <Text label="Phone" value={phone} onChange={setPhone} type="tel" pattern="[0-9+ \-]{0,20}" />
       <Text label="GSTIN" value={gstin} onChange={setGstin} maxLength={15} hint="Only for a GST-registered business" />
       <Field label="Address"><textarea value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} /></Field>
+      {terms && <>
+        <Amount label="Credit limit" value={limit} onChange={setLimit} hint="The most this customer may owe. Empty means no limit." />
+        <label className="check"><input type="checkbox" checked={wholesale} onChange={(e) => setWholesale(e.target.checked)} /> Wholesale customer: gets wholesale prices</label>
+      </>}
       {party ? <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> In use</label>
         : <Amount label={kind === 'customer' ? 'Already owes the shop' : 'Shop already owes'} value={opening} onChange={setOpening}
           hint="The balance from before you started here" />}
@@ -64,6 +72,7 @@ export function PartiesPage({ kind }: { kind: Kind }) {
             { title: 'Name', get: (row) => row.name },
             { title: 'Phone', get: (row) => row.phone },
             { title: 'GSTIN', get: (row) => row.gstin },
+            ...(rows.some((row) => row.points) ? [{ title: 'Points', get: (row: Party) => row.points }] : []),
             { title: kind === 'customer' ? 'Owes the shop' : 'Shop owes', get: (row) => row.balance, kind: 'money' },
           ]} />
       )}
@@ -87,7 +96,7 @@ const entryName = (entry: Entry) => ENTRY[entry.document_kind ?? entry.kind];
 function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => void }) {
   const { can } = useMe();
   const { data, error, reload } = useLoad<Party & { entries: Entry[] }>(`${kind}s/${id}`);
-  const [action, setAction] = useState<'edit' | 'pay' | Entry | null>(null);
+  const [action, setAction] = useState<'edit' | 'pay' | 'points' | Entry | null>(null);
   const [older, setOlder] = useState<Entry[]>([]);
   if (!data) return <Dialog title={kind === 'customer' ? 'Customer' : 'Supplier'} onClose={onClose}><Loading error={error} /></Dialog>;
   const done = () => { setAction(null); setOlder([]); reload(); };
@@ -102,12 +111,14 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
   return (
     <Dialog title={data.name} onClose={onClose} wide>
       <div className="summary">
-        <div><p>{[data.phone, data.gstin].filter(Boolean).join(' · ')}</p><p>{data.address}</p></div>
+        <div><p>{[data.phone, data.gstin].filter(Boolean).join(' · ')}</p><p>{data.address}</p>
+          {kind === 'customer' && <p>{data.wholesale && <Tag>Wholesale</Tag>} {data.credit_limit != null && `Credit limit ${rupees(data.credit_limit)}`}</p>}</div>
         <div><small>{data.balance < 0 ? 'Advance' : kind === 'customer' ? 'Owes the shop' : 'Shop owes'}</small><strong>{rupees(Math.abs(data.balance))}</strong></div>
       </div>
       <div className="actions">
         {can(`${kind}s.payments.edit`) && <button className="primary" onClick={() => setAction('pay')}>{payText}</button>}
         {can(`${kind}s.list.edit`) && <button onClick={() => setAction('edit')}>Edit details</button>}
+        {kind === 'customer' && <button onClick={() => setAction('points')}>Points: {data.points}</button>}
         <button onClick={() => downloadCsv(`${data.name} statement.csv`, [['Date', 'Entry', 'Number', 'Amount', 'Balance', 'Note'],
           ...rows.map((row) => [when(row.at), entryName(row), row.number, row.amount / 100, row.balance / 100, row.note])])}>Save statement</button>
       </div>
@@ -136,6 +147,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
           <PaymentForm path={`${kind}s/${id}/payments`} balance={data.balance} onSaved={done} onClose={() => setAction(null)} />
         </Dialog>
       )}
+      {action === 'points' && <PointsDialog id={id} balance={data.points ?? 0} onClose={done} />}
       {action && typeof action === 'object' && (
         <Confirm title="Cancel this payment?" label="Cancel payment" onClose={() => setAction(null)}
           text={`${rupees(Math.abs(action.amount))} of ${when(action.at)} will be reversed. Both entries stay in the ledger.`}
@@ -157,5 +169,42 @@ function PaymentForm({ path, balance, onSaved, onClose }: { path: string; balanc
       <MethodPick value={method} onChange={setMethod} />
       <Text label="Note" value={note} onChange={setNote} maxLength={300} placeholder="UPI reference, cheque number" />
     </Form>
+  );
+}
+
+interface PointEntry { id: string; at: string; points: number; amount: number; kind: string; note: string; number: string | null; by: string }
+const POINTS: Record<string, string> = { earned: 'Earned', used: 'Used', returned: 'Taken back after a return', correction: 'Correction' };
+
+function PointsDialog({ id, balance, onClose }: { id: string; balance: number; onClose: () => void }) {
+  const { can } = useMe();
+  const { data, error, reload } = useLoad<PointEntry[]>(`customers/${id}/points`);
+  const [entry, setEntry] = useState(() => crypto.randomUUID());
+  const [less, setLess] = useState('add');
+  const [points, setPoints] = useState<number | null>(null);
+  const [note, setNote] = useState('');
+  const left = data && data.length < 500 ? data.reduce((all, one) => all + one.points, 0) : balance;
+  return (
+    <Dialog title={`Points: ${left}`} onClose={onClose}>
+      {!data ? <Loading error={error} /> : (
+        <Table rows={data} rowKey={(row) => row.id} empty="No points yet." columns={[
+          { title: 'Date', get: (row) => row.at, kind: 'time' },
+          { title: 'Entry', get: (row) => POINTS[row.kind], show: (row) => <>{POINTS[row.kind]} {row.number}{row.note && <small>{row.note}</small>}</> },
+          { title: 'Points', get: (row) => row.points },
+        ]} />
+      )}
+      {can('customers.points.edit') && (
+        <Form label="Save points" save={async () => {
+          await post(`customers/${id}/points`, { id: entry, points: less === 'add' ? points : -points!, note });
+          setEntry(crypto.randomUUID());
+          setPoints(null);
+          setNote('');
+          reload();
+        }}>
+          <Pick label="Change points by hand" value={less} onChange={setLess} options={[['add', 'Add'], ['remove', 'Take away']]} />
+          <Amount label="Points" places={0} value={points} onChange={setPoints} required />
+          <Text label="Reason" value={note} onChange={setNote} required maxLength={300} placeholder="Points from the old card" />
+        </Form>
+      )}
+    </Dialog>
   );
 }

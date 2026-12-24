@@ -64,17 +64,20 @@ export interface Item {
   id: string; name: string; barcode: string | null; unit: string; hsn: string; gst_bp: number;
   price: number; mrp: number | null; cost?: number | null; low_stock: number; active: boolean; stock?: number;
   category: string; brand: string; style: string; size: string; colour: string;
+  wholesale_price: number | null; wholesale_qty: number | null;
 }
 export interface Business {
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
   state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
+  point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
 }
-export interface Customer { id: string; name: string; phone: string; gstin: string | null }
+export interface Customer { id: string; name: string; phone: string; gstin: string | null; wholesale?: boolean; credit_left?: number | null; points?: number }
 export interface Payment { method: string; amount: number }
 export interface Line {
   item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number;
   price: number; discount: number;
 }
+export interface OfferUsed { id?: string; name: string; amount: number }
 export interface Credit { code: string; amount: number }
 export type Kind = 'sale' | 'sale_return' | 'sale_credit' | 'sale_debit' | 'purchase' | 'purchase_return' | 'purchase_credit' | 'purchase_debit';
 /** A saved bill, purchase, return or note as the server sends it. */
@@ -85,6 +88,7 @@ export interface Document {
   original_number: string | null; supplier_ref: string | null; supplier_date: string | null;
   discount: number; taxable: number; cgst: number; sgst: number; igst: number; round_off: number;
   total: number; note: string; flags: string[]; payments: (Payment & { code?: string | null })[];
+  offers?: OfferUsed[]; points?: number; // Points earned with this bill.
   changes: { id: string; kind: Kind; number: string; at: string; total: number }[];
   lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number })[];
 }

@@ -35,13 +35,15 @@ class BusinessEdit(BaseModel):
     bill_footer: Note = None
     discount_limit: Annotated[int, Field(ge=0, le=100)] = None
     credit_days: Annotated[int, Field(ge=0, le=3650)] = None
+    point_spend: Annotated[int, Field(ge=0, le=10_000_000)] = None
+    point_value: Annotated[int, Field(gt=0, le=1_000_000)] = None
 
 
 @router.get("/api/business")
 def business(caller: Annotated[Caller, needs("business.details.view")]):
     return caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-        "       credit_days "
+        "       credit_days, point_spend, point_value "
         "FROM businesses"
     ).fetchone()
 

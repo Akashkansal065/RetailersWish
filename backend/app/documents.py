@@ -137,8 +137,18 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
         "SELECT method, abs(amount) AS amount, NULL AS code FROM money_entries "
         "WHERE document_id = %(id)s UNION ALL "
         "SELECT 'credit', abs(e.amount), v.code FROM voucher_entries e "
-        "JOIN vouchers v ON v.id = e.voucher_id WHERE e.document_id = %(id)s", {"id": document_id},
+        "JOIN vouchers v ON v.id = e.voucher_id WHERE e.document_id = %(id)s UNION ALL "
+        "SELECT 'points', amount, NULL FROM point_entries "
+        "WHERE document_id = %(id)s AND kind = 'used'", {"id": document_id},
     ).fetchall()
+    document["offers"] = caller.db.execute(
+        "SELECT o.name, u.amount FROM document_offers u JOIN offers o ON o.id = u.offer_id "
+        "WHERE u.document_id = %s ORDER BY u.amount DESC", (document_id,),
+    ).fetchall()
+    document["points"] = caller.db.execute(
+        "SELECT coalesce(sum(points) FILTER (WHERE kind = 'earned'), 0)::bigint AS n "
+        "FROM point_entries WHERE document_id = %s", (document_id,),
+    ).fetchone()["n"]
     document["changes"] = caller.db.execute(
         "SELECT id, kind, number, at, total FROM documents WHERE original_id = %s ORDER BY at",
         (document_id,),

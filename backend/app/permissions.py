@@ -15,6 +15,7 @@ CATALOGUE = {
         "tabs": {
             "counter": _tab("Make bills", "edit"),
             "bills": _tab("Everyone's bills", "view"),
+            "offers": _tab("Offers and combos", "view", "edit"),
             "discounts": _tab("Discounts above the limit", "edit"),
             "returns": _tab("Customer returns, credit and debit notes", "view", "edit"),
             "vouchers": _tab("Store credit and gift vouchers", "view", "edit"),
@@ -47,6 +48,8 @@ CATALOGUE = {
         "tabs": {
             "list": _tab("Customers and dues", "view", "edit"),
             "payments": _tab("Receive payments", "edit"),
+            "limits": _tab("Prices, credit limits, and credit above the limit", "edit"),
+            "points": _tab("Loyalty point corrections", "edit"),
         },
     },
     "suppliers": {
@@ -107,6 +110,7 @@ HISTORY_NEEDS = {
     "users": {"staff.people.view"},
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
+    "offers": {"billing.offers.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
 }
 
@@ -119,12 +123,13 @@ _CASHIER = {
 STARTER_ROLES = {
     "Owner": ALL,
     "Manager": _CASHIER | {
-        "billing.bills.view", "billing.discounts.edit", "billing.returns.view",
+        "billing.bills.view", "billing.offers.view", "billing.offers.edit", "billing.discounts.edit", "billing.returns.view",
         "billing.returns.edit", "billing.vouchers.view", "billing.vouchers.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
         "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit",
         "purchases.orders.view",
         "purchases.orders.edit", "purchases.bills.view", "purchases.bills.edit",
-        "customers.list.edit", "customers.payments.edit", "suppliers.list.view",
+        "customers.list.edit", "customers.payments.edit", "customers.limits.edit",
+        "customers.points.edit", "suppliers.list.view",
         "suppliers.list.edit", "suppliers.payments.edit", "money.expenses.view",
         "money.expenses.edit", "money.closing.view", "money.closing.edit", "money.daybook.view",
         "reports.sales.view", "reports.profit.view", "reports.gst.view", "stores.list.edit",

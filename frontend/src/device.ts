@@ -1,10 +1,12 @@
 // What a counter keeps on its own device so that it can bill without internet.
-import { get as fetchFrom, post, type Business, type Credit, type Customer, type Item, type Line, type Me, type Payment } from './api';
+import { get as fetchFrom, post, type Business, type Credit, type Customer, type Item, type Line, type Me, type OfferUsed, type Payment } from './api';
 import { financialYear } from './format';
+import type { Offer } from './offers';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
 export interface CounterData {
   business: Business; store: { id: string; name: string; address: string }; items: Item[]; customers: Customer[];
+  offers?: Offer[];
   last_seq: { year: string; seq: number };
 }
 export interface Counter { code: string; name: string; business_id: string }
@@ -12,11 +14,12 @@ export interface Bill {
   id: string; counter: string; seq: number; number: string; at: string; user_id: string;
   party_id: string | null; party_name: string; party_gstin: string | null; place: string;
   interstate: boolean; gst_scheme: Business['gst_scheme']; lines: Line[]; round_off: number;
-  total: number; payments: Payment[]; credits?: Credit[]; note: string;
+  total: number; payments: Payment[]; credits?: Credit[]; points?: Points | null; offers?: OfferUsed[]; note: string;
 }
+export interface Points { points: number; amount: number }
 export interface StoredBill {
   id: string; business_id: string; cashier: string; state: 'waiting' | 'sent' | 'refused';
-  reason?: string; bill: Bill;
+  reason?: string; bill: Bill; earned?: number;
 }
 
 let opening: Promise<IDBDatabase> | undefined;
@@ -105,7 +108,7 @@ export async function refreshData(counter: Counter): Promise<CounterData> {
 // ---- Making a bill ----
 
 export interface Draft {
-  lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; note: string;
+  lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; points: Points | null; offers: OfferUsed[]; note: string;
 }
 
 export function totals(lines: Line[], interstate: boolean) {
@@ -139,13 +142,14 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
       const seq = (request.result ?? 0) + 1;
       const stored: StoredBill = {
         id: crypto.randomUUID(), business_id: counter.business_id, cashier: me.name, state: 'waiting',
+        earned: draft.customer && business.point_spend ? Math.floor((total - (draft.points?.amount ?? 0)) / business.point_spend) : 0,
         bill: {
           id: '', counter: counter.code, seq, number: `${counter.code}/${year}/${String(seq).padStart(6, '0')}`,
           at: now.toISOString(), user_id: me.id,
           party_id: draft.customer?.id ?? null, party_name: draft.customer?.name ?? '',
           party_gstin: draft.customer?.gstin ?? null,
           place: draft.place, interstate, gst_scheme: business.gst_scheme,
-          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, note: draft.note,
+          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note,
         },
       };
       stored.bill.id = stored.id;

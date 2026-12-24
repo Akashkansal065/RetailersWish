@@ -7,6 +7,7 @@ import { ItemsPage } from './pages/Items';
 import { LabelsPage } from './pages/Labels';
 import { ClosingPage, DaybookPage, ExpensesPage } from './pages/Money';
 import { PartiesPage } from './pages/Parties';
+import { OffersPage } from './pages/Offers';
 import { OrdersPage } from './pages/Orders';
 import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
@@ -26,6 +27,7 @@ const TABS: Tab[] = [
   { path: 'bills', label: 'Bills', group: 'Billing', page: BillsPage, needs: ['billing.bills.view', 'billing.counter.edit'] },
   { path: 'returns', label: 'Returns and notes', group: 'Billing', page: ReturnsPage, needs: ['billing.returns.view'] },
   { path: 'vouchers', label: 'Credit and vouchers', group: 'Billing', page: VouchersPage, needs: ['billing.vouchers.view'] },
+  { path: 'offers', label: 'Offers', group: 'Billing', page: OffersPage, needs: ['billing.offers.view'] },
   { path: 'items', label: 'Items', group: 'Goods', page: ItemsPage, needs: ['items.list.view'] },
   { path: 'styles', label: 'Sizes and colours', group: 'Goods', page: StylesPage, needs: ['items.list.view'] },
   { path: 'labels', label: 'Barcode labels', group: 'Goods', page: LabelsPage, needs: ['items.list.view'] },

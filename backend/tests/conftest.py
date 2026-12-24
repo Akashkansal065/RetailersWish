@@ -12,9 +12,11 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from argon2 import PasswordHasher
 from fastapi.testclient import TestClient
 from psycopg.conninfo import make_conninfo
 
+from app import security
 from app.admin import create_business
 from app.core import financial_year
 from app.taxes import round_off, times
@@ -23,6 +25,8 @@ SERVER = os.environ.get("TEST_ADMIN_URL", "postgresql:///postgres")
 APP_HOST = os.environ.get("TEST_APP_HOST", "127.0.0.1")
 BACKEND = Path(__file__).parent.parent
 PASSWORD = "correct horse"
+# Real password hashes are slow on purpose. Tests make thousands of them.
+security._hasher = PasswordHasher(time_cost=1, memory_cost=64, parallelism=1)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -30,6 +34,7 @@ def database():
     name = f"rw_test_{uuid4().hex[:12]}"
     with psycopg.connect(SERVER, autocommit=True) as server:
         server.execute(f"CREATE DATABASE {name}")
+        server.execute(f"ALTER DATABASE {name} SET synchronous_commit = off")
         parts = psycopg.conninfo.conninfo_to_dict(SERVER) | {"dbname": name}
         host = parts.get("host", "")
         login = f"{parts.get('user', '')}:{parts.get('password', '')}@" if "user" in parts else ""

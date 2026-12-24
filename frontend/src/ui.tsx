@@ -230,7 +230,7 @@ export const MethodPick = ({ value, onChange, label = 'Paid by' }: {
   value: string; onChange: (value: string) => void; label?: string;
 }) => <Pick label={label} value={value} onChange={onChange} options={MONEY} />;
 /** Real money, unlike store credit. */
-export const MONEY = Object.entries(METHODS).filter(([method]) => method !== 'credit');
+export const MONEY = Object.entries(METHODS).filter(([method]) => method !== 'credit' && method !== 'points');
 
 export interface Period { start: string; end: string }
 export const today = (): Period => ({ start: isoDay(), end: isoDay() });

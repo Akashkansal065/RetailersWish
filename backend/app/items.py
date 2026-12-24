@@ -15,7 +15,7 @@ from psycopg.errors import CheckViolation, UniqueViolation
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError
 
 from app.core import Caller, every_store, lock, needs, one_store, update
-from app.fields import Name, Note, Paise
+from app.fields import Name, Note, Paise, Qty
 
 router = APIRouter()
 
@@ -48,6 +48,9 @@ class NewItem(BaseModel):
     low_stock: Level = 0
     category: Label = ""
     brand: Label = ""
+    wholesale_price: Paise | None = None
+    # Anyone buying this many gets the wholesale price, not only wholesale customers.
+    wholesale_qty: Qty | None = None
     # Items that differ only in size or colour share a style.
     style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
     size: Label = ""
@@ -67,6 +70,8 @@ class ItemEdit(BaseModel):
     low_stock: Level = None
     category: Label = None
     brand: Label = None
+    wholesale_price: Paise | None = None
+    wholesale_qty: Qty | None = None
     style: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = None
     size: Label = None
     colour: Label = None
@@ -86,7 +91,8 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
         extra += ", coalesce(s.qty, 0)::bigint AS stock"
     return caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
-        f"      i.category, i.brand, i.style, i.size, i.colour, i.active{extra} "
+        f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
+        f"      i.active{extra} "
         "FROM items i LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_moves GROUP BY item_id"
         ") s ON s.item_id = i.id WHERE i.active OR NOT %s ORDER BY i.name", (active_only,),
@@ -250,9 +256,11 @@ COLUMNS = {
     "selling price": "price", "price": "price", "mrp": "mrp",
     "cost price": "cost", "cost": "cost", "low stock": "low_stock",
     "opening stock": "opening", "stock": "opening", "category": "category", "brand": "brand",
+    "wholesale price": "wholesale_price", "wholesale from": "wholesale_qty",
     "style": "style", "size": "size", "colour": "colour", "color": "colour",
 }
-SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000, "opening": 1000}
+SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000,
+         "opening": 1000, "wholesale_price": 100, "wholesale_qty": 1000}
 
 
 def read_rows(data: bytes) -> list[tuple]:

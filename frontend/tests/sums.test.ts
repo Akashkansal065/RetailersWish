@@ -7,6 +7,7 @@ import type { Item } from '../src/api';
 import { bars, isEan13 } from '../src/barcode';
 import { billLines, discountOf, settleUp } from '../src/cart';
 import { csvCell, financialYear, parseDecimal } from '../src/format';
+import { bestOffers } from '../src/offers';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
 test('the tax sums match the server', () => {
@@ -23,6 +24,12 @@ test('the tax sums match the server', () => {
     expect(taxOf(added)).toBe(2 * one.on_top_half);
     expect(roundOff(amount)).toBe(one.round_off);
   }
+});
+
+test('offers match the server', () => {
+  const cases = JSON.parse(readFileSync(process.env.OFFER_CASES ?? '../shared/offer_cases.json', 'utf8'));
+  expect(cases.length).toBeGreaterThan(50);
+  for (const one of cases) expect(bestOffers(one.lines, one.offers)).toEqual(one.expected);
 });
 
 const item = (price: number, gst_bp = 1800) => ({ id: `${price}`, name: 'x', price, gst_bp, unit: 'PCS', hsn: '' }) as Item;

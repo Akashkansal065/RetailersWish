@@ -12,6 +12,7 @@ from app import documents
 from app.core import IST, Caller, fingerprint, lock, needs, today
 from app.documents import Line
 from app.fields import MAX_AMOUNT, Note
+from app.loyalty import take_back_points
 from app.money import Payment, record
 from app.parties import add_entry
 from app.taxes import Tax, inside, on_top
@@ -115,6 +116,7 @@ def save_note(caller: Caller, body: ValueNote, side: Literal["sale", "purchase"]
     }, lines)
     if kind == "sale_credit":
         give_back(caller, saved, original, body.payments, body.credit)
+        take_back_points(caller, original, body.id)
         return saved
     if body.credit:
         raise HTTPException(422, "Store credit is only for a customer's credit note")
