@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { patch, post } from '../api';
-import { day, isoDay, METHODS, quantity, rupees } from '../format';
+import { get, patch, post } from '../api';
+import { day, download, isoDay, METHODS, quantity, rupees } from '../format';
 import { printPayslip, type Payslip } from '../printing';
 import {
   Amount, Confirm, Dialog, Form, Loading, MethodPick, Page, Pick, Problem, storeColumn, Table, Tag, Text, Tile, useAction, useLoad, useMe,
@@ -110,10 +110,10 @@ function EmployeeForm({ person, onClose, onSaved }: { person?: Employee; onClose
 
 interface PayTerms {
   id: string; starts: string; pay_type: 'monthly' | 'daily'; amount: number; basic: number | null; overtime_rate: number;
-  pf: boolean; esi: boolean; ptax: number; pay_to: string; by: string;
+  pf: boolean; esi: boolean; ptax: number; tds: number; pay_to: string; by: string;
 }
 interface PayDetails {
-  user_id: string | null; salesperson_id: string | null; terms: PayTerms[];
+  user_id: string | null; salesperson_id: string | null; terms: PayTerms[]; uan: string; esi_number: string; pan: string;
   users: { id: string; name: string; username: string }[]; salespeople: { id: string; name: string }[];
 }
 interface Paid { id: string; name: string; joined: string }
@@ -137,6 +137,7 @@ function PayDialog({ person, onClose }: { person: Paid; onClose: () => void }) {
           {now.overtime_rate > 0 && <><dt>Overtime</dt><dd>{rupees(now.overtime_rate)} an hour</dd></>}
           <dt>PF and ESI</dt><dd>{[now.pf && 'PF', now.esi && 'ESI'].filter(Boolean).join(' and ') || 'None'}</dd>
           {now.ptax > 0 && <><dt>Professional tax</dt><dd>{rupees(now.ptax)} a month</dd></>}
+          {now.tds > 0 && <><dt>Income tax (TDS)</dt><dd>{rupees(now.tds)} a month</dd></>}
           {now.pay_to && <><dt>Pay to</dt><dd>{now.pay_to}</dd></>}
         </dl>
         <Table rows={data.terms} rowKey={(row) => row.id} columns={[
@@ -145,6 +146,7 @@ function PayDialog({ person, onClose }: { person: Paid; onClose: () => void }) {
           { title: 'Set by', get: (row) => row.by },
         ]} />
         {edit && <div className="actions end"><button className="primary" onClick={() => setChanging(true)}>Change salary</button></div>}
+        <NumbersForm person={person} data={data} edit={edit} onSaved={reload} />
       </>}
     </Dialog>
   );
@@ -162,13 +164,14 @@ function TermsForm({ person, data, now, onClose, onSaved }: {
   const [pf, setPf] = useState(now?.pf ?? false);
   const [esi, setEsi] = useState(now?.esi ?? false);
   const [ptax, setPtax] = useState<number | null>(now?.ptax || null);
+  const [tds, setTds] = useState<number | null>(now?.tds || null);
   const [payTo, setPayTo] = useState(now?.pay_to ?? '');
   const [user, setUser] = useState(data.user_id ?? '');
   const [seller, setSeller] = useState(data.salesperson_id ?? '');
   return (
     <Form onCancel={onClose} save={async () => {
       await post(`employees/${person.id}/pay`, {
-        id, starts, pay_type: type, amount, basic, overtime_rate: overtime ?? 0, pf, esi, ptax: ptax ?? 0, pay_to: payTo,
+        id, starts, pay_type: type, amount, basic, overtime_rate: overtime ?? 0, pf, esi, ptax: ptax ?? 0, tds: tds ?? 0, pay_to: payTo,
         user_id: user || null, salesperson_id: seller || null,
       });
       onSaved();
@@ -191,8 +194,71 @@ function TermsForm({ person, data, now, onClose, onSaved }: {
       <label className="check"><input type="checkbox" checked={esi} onChange={(e) => setEsi(e.target.checked)} /> Take off ESI (0.75%, and the shop pays 3.25%)</label>
       {(pf || esi) && <Amount label="Basic pay in the salary" value={basic} onChange={setBasic} hint="Leave empty when all of it is basic pay. At least half of what they earn counts as wages." />}
       <Amount label="Professional tax for a month" value={ptax} onChange={setPtax} hint="Set by your state. Leave empty if there is none." />
-      <p className="quiet">Ask your accountant who needs PF, ESI and professional tax.</p>
+      <Amount label="Income tax (TDS) for a month" value={tds} onChange={setTds} hint="Leave empty when there is none. Under the new tax rules that is usual up to ₹12.75 lakh a year." />
+      {now && <TaxHelp id={person.id} onUse={setTds} />}
+      <p className="quiet">Ask your accountant who needs PF, ESI, professional tax and TDS.</p>
     </Form>
+  );
+}
+
+interface Estimate { year: string; income: number; tax: number; taken: number; months_left: number; monthly: number; known: boolean }
+
+/** Only a start for the talk with the accountant. */
+function TaxHelp({ id, onUse }: { id: string; onUse: (amount: number) => void }) {
+  const [found, setFound] = useState<Estimate>();
+  const { busy, error, run } = useAction();
+  if (!found) return <><button type="button" disabled={busy} onClick={() => void run(async () => setFound(await get(`employees/${id}/tax`)))}>Estimate the income tax</button><Problem text={error} /></>;
+  return <div className="bar"><div>{!found.known && <p><b>These are last year's tax rules.</b> Ask your accountant for this year's.</p>}
+    <p>At the salary set now, about {rupees(found.income)} in {found.year}. Tax on it under the new rules: {rupees(found.tax)}. {found.taken > 0 && `${rupees(found.taken)} was taken off already. `}
+      {found.months_left > 0 && <>Over the {found.months_left} months left that is <b>{rupees(found.monthly)} a month</b>.</>}</p>
+    <p className="quiet">Without other income, the old tax rules, or the surcharge on very high pay. Your accountant decides.</p></div>
+    {found.monthly > 0 && <button type="button" onClick={() => onUse(found.monthly)}>Use it</button>}</div>;
+}
+
+function NumbersForm({ person, data, edit, onSaved }: { person: Paid; data: PayDetails; edit: boolean; onSaved: () => void }) {
+  const [form, setForm] = useState({ uan: data.uan, esi_number: data.esi_number, pan: data.pan });
+  if (!edit) return null;
+  return <details><summary>Numbers for PF, ESI and tax</summary>
+    <Form label="Save numbers" save={async () => { await patch(`employees/${person.id}/numbers`, form); onSaved(); }}>
+      <Text label="UAN (PF number, 12 digits)" value={form.uan} onChange={(uan) => setForm({ ...form, uan })} pattern="[0-9]{12}" inputMode="numeric" />
+      <Text label="ESI number (10 digits)" value={form.esi_number} onChange={(esi_number) => setForm({ ...form, esi_number })} pattern="[0-9]{10}" inputMode="numeric" />
+      <Text label="PAN" value={form.pan} onChange={(pan) => setForm({ ...form, pan: pan.toUpperCase() })} pattern="[A-Z]{5}[0-9]{4}[A-Z]" maxLength={10} />
+    </Form></details>;
+}
+
+// ---- Returns ----
+
+interface Returns {
+  payslips: number; ecr: string; gaps: string[]; sums: Record<'pf' | 'employer_pf' | 'esi' | 'employer_esi' | 'ptax' | 'tds', number>;
+  esi: { number: string; name: string; days: number; wages: number; esi: number; employer_esi: number; left_on: string | null }[];
+  tax: { pan: string; name: string; gross: number; tds: number }[];
+}
+
+export function PayReturnsPage() {
+  const [month, setMonth] = useState(() => isoDay(-28).slice(0, 7));
+  const { data, error } = useLoad<Returns>(`pay-returns?month=${month}`);
+  return (
+    <Page title="PF, ESI and tax returns">
+      <div className="filters"><MonthPick value={month} onChange={setMonth} /></div>
+      <div className="warning">These lists come from the payslips of the month. Have your accountant check the first month, above all the wages for the pension fund. Make all payslips first.</div>
+      {!data ? <Loading error={error} /> : <>
+        {data.gaps.length > 0 && <div className="warning"><ul>{data.gaps.map((one) => <li key={one}>{one}</li>)}</ul></div>}
+        <div className="tiles">
+          <Tile label="PF to deposit">{rupees(data.sums.pf + data.sums.employer_pf)}<small>The EPFO adds its own charges</small></Tile>
+          <Tile label="ESI to deposit">{rupees(data.sums.esi + data.sums.employer_esi)}</Tile>
+          <Tile label="Professional tax">{rupees(data.sums.ptax)}</Tile><Tile label="Income tax (TDS)">{rupees(data.sums.tds)}</Tile>
+        </div>
+        <h2>PF</h2><p className="quiet">Upload this file on the EPFO's employer site, under “ECR upload”. It counts nobody who joined the pension fund late or left it: change those lines there.</p>
+        {data.ecr ? <button className="primary" onClick={() => download(`ECR-${month}.txt`, data.ecr, 'text/plain')}>Save the PF file (ECR)</button> : <p className="quiet empty">No PF in this month.</p>}
+        <h2>ESI</h2><p className="quiet">For the monthly contribution on the ESIC site.</p>
+        <Table rows={data.esi} rowKey={(row) => row.name + row.number} name={`ESI ${month}`} total empty="No ESI in this month." columns={[
+          { title: 'IP number', get: (row) => row.number }, { title: 'IP name', get: (row) => row.name }, { title: 'Days with wages', get: (row) => row.days, kind: 'count' },
+          { title: 'Wages', get: (row) => row.wages, kind: 'money' }, { title: 'From the employee', get: (row) => row.esi, kind: 'money' }, { title: 'From the shop', get: (row) => row.employer_esi, kind: 'money' }, { title: 'Last day', get: (row) => row.left_on, kind: 'day' }]} />
+        <h2>Income tax</h2><p className="quiet">Your accountant needs this list for the TDS return of the quarter.</p>
+        <Table rows={data.tax} rowKey={(row) => row.name + row.pan} name={`TDS ${month}`} total empty="No income tax in this month." columns={[
+          { title: 'PAN', get: (row) => row.pan }, { title: 'Name', get: (row) => row.name }, { title: 'Salary', get: (row) => row.gross, kind: 'money' }, { title: 'Tax taken off', get: (row) => row.tds, kind: 'money' }]} />
+      </>}
+    </Page>
   );
 }
 
@@ -442,8 +508,8 @@ export function SalariesPage() {
           <Tile label="Earned this month">{rupees(add(people, (one) => (one.payslip ?? one).gross))}<small>{made.length} of {people.length} payslips made</small></Tile>
           <Tile label="To deposit for this month">{rupees(add(made, (one) => {
             const slip = one.payslip!;
-            return slip.pf + slip.employer_pf + slip.esi + slip.employer_esi + slip.ptax;
-          }))}<small>PF, ESI and professional tax</small></Tile>
+            return slip.pf + slip.employer_pf + slip.esi + slip.employer_esi + slip.ptax + slip.tds;
+          }))}<small>PF, ESI, professional and income tax</small></Tile>
         </div>}
         <Table rows={people} rowKey={(row) => row.id} onRow={(row) => setOpen(row.id)} name={`Salaries ${month}`} total empty="Nobody worked here in this month. Add people under “Employees”." columns={[
           { title: 'Name', get: (row) => row.name, show: (row) => <>{row.name}<small>{row.title}</small></> },
@@ -454,6 +520,7 @@ export function SalariesPage() {
           { title: 'PF', get: (row) => (row.payslip ?? row).pf, kind: 'money' },
           { title: 'ESI', get: (row) => (row.payslip ?? row).esi, kind: 'money' },
           { title: 'Prof. tax', get: (row) => (row.payslip ?? row).ptax, kind: 'money' },
+          ...(people.some((row) => (row.payslip ?? row).tds) ? [{ title: 'Income tax', get: (row: SalaryRow) => (row.payslip ?? row).tds, kind: 'money' as const }] : []),
           { title: 'Advance', get: (row) => (row.payslip ?? row).recovered, kind: 'money' },
           { title: 'Salary to pay', get: (row) => (row.payslip ?? row).net, kind: 'money' },
         ]} />
@@ -614,7 +681,7 @@ function Breakdown({ one }: { one: Figures }) {
         {line('Bonus', one.bonus)}
         {line('Taken off', one.deduction, -1)}
         <dt><b>Earned</b></dt><dd><b>{rupees(one.gross)}</b></dd>
-        {line('PF', one.pf, -1)}{line('ESI', one.esi, -1)}{line('Professional tax', one.ptax, -1)}
+        {line('PF', one.pf, -1)}{line('ESI', one.esi, -1)}{line('Professional tax', one.ptax, -1)}{line('Income tax (TDS)', one.tds, -1)}
         {line('Advance taken back', one.recovered, -1)}
         <dt><b>To pay</b></dt><dd><b data-testid="net">{rupees(one.net)}</b></dd>
       </dl>

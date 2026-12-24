@@ -3,6 +3,8 @@ import { ApiError, chooseStore, get, Offline, onSignedOut, post, type Me, type S
 import { forget, queued, read, sendBills, unsent, write } from './device';
 import { day } from './format';
 import { AccountPage } from './pages/Account';
+import { ConnectionsPage } from './pages/Connections';
+import { AssistantPage } from './pages/Assistant';
 import { AdminPage, HelpPage, SignInsPage } from './pages/Admin';
 import { BatchesPage } from './pages/Batches';
 import { BillsPage, ReturnsPage } from './pages/Bills';
@@ -11,9 +13,10 @@ import { CountsPage } from './pages/Counts';
 import { ItemsPage } from './pages/Items';
 import { LabelsPage } from './pages/Labels';
 import { ClosingPage, DaybookPage, ExpensesPage } from './pages/Money';
-import { AdvancesPage, AttendancePage, EmployeesPage, MyPayPage, SalariesPage } from './pages/Payroll';
+import { AdvancesPage, AttendancePage, EmployeesPage, MyPayPage, PayReturnsPage, SalariesPage } from './pages/Payroll';
 import { PartiesPage } from './pages/Parties';
 import { OpenedPage, PrivacyPage, RequestsPage, ShopBreachesPage } from './pages/Privacy';
+import { InstalmentsPage, TouchPage } from './pages/Members';
 import { MedicineRegisterPage, RefillsPage } from './pages/Medical';
 import { BeatsPage, CollectionsPage, FieldPage } from './pages/Field';
 import { PriceListsPage } from './pages/PriceLists';
@@ -29,6 +32,9 @@ import { SubscriptionPage } from './pages/Subscription';
 import { VouchersPage } from './pages/Vouchers';
 import { AccountsPage, JournalsPage } from './pages/Accounts';
 import { BankPage } from './pages/Bank';
+import { GstReturnsPage, SlowStockPage, SupplierPricesPage } from './pages/Insights';
+import { ClaimsPage, CratesPage, TargetsPage } from './pages/FollowUp';
+import { RoundsPage, WorkshopPage } from './pages/Services';
 import { BooksPage, TallyPage } from './pages/Books';
 import { EinvoicesPage } from './pages/Government';
 import { GstMatchPage } from './pages/GstMatch';
@@ -39,6 +45,7 @@ import { CommissionPage, SalespeoplePage } from './pages/Salespeople';
 import { StylesPage } from './pages/Styles';
 import { SerialsPage } from './pages/Serials';
 import { MovesPage, StockPage } from './pages/Stock';
+import { RepacksPage } from './pages/Repacks';
 import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext } from './ui';
 
@@ -50,6 +57,7 @@ interface Tab {
 // Hiding a tab is only a convenience. The server checks the same permissions on every request.
 const TABS: Tab[] = [
   { path: 'home', label: 'Today', group: '', page: HomePage, needs: ['reports.sales.view'] },
+  { path: 'assistant', label: 'Ask about your shop', group: '', page: AssistantPage, needs: ['reports.assistant.view'] },
   { path: 'counter', label: 'Make bills', group: 'Billing', page: CounterPage, needs: ['billing.counter.edit'] },
   { path: 'bills', label: 'Bills', group: 'Billing', page: BillsPage, needs: ['billing.bills.view', 'billing.counter.edit'] },
   { path: 'sale-orders', label: 'Quotations and orders', group: 'Billing', page: SaleOrdersPage, needs: ['billing.orders.view'] },
@@ -64,23 +72,31 @@ const TABS: Tab[] = [
   { path: 'collections', label: 'Collections', group: 'Distribution', page: CollectionsPage, needs: ['field.collections.view'], only: 'distributor' },
   { path: 'trips', label: 'Loading sheets', group: 'Distribution', page: TripsPage, needs: ['field.trips.view'], only: 'distributor' },
   { path: 'price-lists', label: 'Price lists', group: 'Distribution', page: PriceListsPage, needs: ['customers.prices.view'], only: 'distributor' },
+  { path: 'crates', label: 'Crates and bottles', group: 'Distribution', page: CratesPage, needs: ['field.crates.view'], only: 'distributor' },
+  { path: 'workshop', label: 'Repairs and alterations', group: 'Services', page: WorkshopPage, needs: ['services.workshop.view'] },
+  { path: 'rounds', label: 'Daily deliveries', group: 'Services', page: RoundsPage, needs: ['services.rounds.view'] },
   { path: 'items', label: 'Items', group: 'Goods', page: ItemsPage, needs: ['items.list.view'] },
   { path: 'styles', label: 'Sizes and colours', group: 'Goods', page: StylesPage, needs: ['items.list.view'] },
   { path: 'labels', label: 'Barcode labels', group: 'Goods', page: LabelsPage, needs: ['items.list.view'] },
   { path: 'stock', label: 'Stock on hand', group: 'Goods', page: StockPage, needs: ['stock.levels.view'] },
   { path: 'moves', label: 'Stock movements', group: 'Goods', page: MovesPage, needs: ['stock.adjustments.view'] },
+  { path: 'repacks', label: 'Repacking', group: 'Goods', page: RepacksPage, needs: ['stock.adjustments.view'] },
   { path: 'counts', label: 'Stock counts', group: 'Goods', page: CountsPage, needs: ['stock.counts.view'] },
   { path: 'batches', label: 'Batches and expiry', group: 'Goods', page: BatchesPage, needs: ['stock.batches.view'] },
   { path: 'serials', label: 'Serials and warranty', group: 'Goods', page: SerialsPage, needs: ['stock.serials.view'] },
   { path: 'transfers', label: 'Transfers', group: 'Goods', page: TransfersPage, needs: ['stock.transfers.view'], severalStores: true },
   { path: 'orders', label: 'Purchase orders', group: 'Goods', page: OrdersPage, needs: ['purchases.orders.view'] },
   { path: 'purchases', label: 'Purchases', group: 'Goods', page: PurchasesPage, needs: ['purchases.bills.view'] },
+  { path: 'claims', label: 'Claims to suppliers', group: 'Goods', page: ClaimsPage, needs: ['purchases.bills.view'] },
   { path: 'new-purchase', label: 'Add supplier bill', group: 'Goods', page: NewPurchasePage, needs: ['purchases.bills.edit'], hidden: true },
   { path: 'customers', label: 'Customers', group: 'People', page: () => <PartiesPage key="customer" kind="customer" />, needs: ['customers.list.view'] },
+  { path: 'instalments', label: 'Instalments', group: 'People', page: InstalmentsPage, needs: ['customers.instalments.view'] },
+  { path: 'keep-in-touch', label: 'Keep in touch', group: 'People', page: TouchPage, needs: ['customers.touch.view'] },
   { path: 'suppliers', label: 'Suppliers', group: 'People', page: () => <PartiesPage key="supplier" kind="supplier" />, needs: ['suppliers.list.view'] },
   { path: 'attendance', label: 'Attendance', group: 'Payroll', page: AttendancePage, needs: ['staff.attendance.view'] },
   { path: 'advances', label: 'Advances', group: 'Payroll', page: AdvancesPage, needs: ['staff.advances.view'] },
   { path: 'salaries', label: 'Salaries', group: 'Payroll', page: SalariesPage, needs: ['staff.salaries.view'] },
+  { path: 'pay-returns', label: 'PF, ESI and tax returns', group: 'Payroll', page: PayReturnsPage, needs: ['staff.salaries.view'] },
   { path: 'employees', label: 'Employees', group: 'Payroll', page: EmployeesPage, needs: ['staff.employees.view'] },
   { path: 'my-pay', label: 'My pay', group: 'Payroll', page: MyPayPage, onPayroll: true },
   { path: 'expenses', label: 'Expenses', group: 'Money', page: ExpensesPage, needs: ['money.expenses.view'] },
@@ -94,13 +110,18 @@ const TABS: Tab[] = [
   { path: 'register', label: 'Medicine register', group: 'Reports', page: MedicineRegisterPage, needs: ['medical.register.view'], only: 'medical' },
   { path: 'profit', label: 'Gross profit', group: 'Reports', page: ProfitPage, needs: ['reports.profit.view'] },
   { path: 'books', label: 'Profit and balance', group: 'Reports', page: BooksPage, needs: ['reports.books.view'] },
+  { path: 'slow-stock', label: 'Slow stock', group: 'Reports', page: SlowStockPage, needs: ['stock.adjustments.view'] },
+  { path: 'supplier-prices', label: 'Supplier prices', group: 'Reports', page: SupplierPricesPage, needs: ['items.cost.view'] },
   { path: 'tally', label: 'Tally export', group: 'Reports', page: TallyPage, needs: ['reports.tally.view'] },
   { path: 'gst', label: 'GST summary', group: 'Reports', page: GstPage, needs: ['reports.gst.view'] },
+  { path: 'gst-returns', label: 'GST returns', group: 'Reports', page: GstReturnsPage, needs: ['reports.gst.view'] },
   { path: 'gst-match', label: 'Match with GST portal', group: 'Reports', page: GstMatchPage, needs: ['purchases.gst.view'] },
   { path: 'einvoices', label: 'E-invoices', group: 'Reports', page: EinvoicesPage, needs: ['billing.einvoices.view'] },
   { path: 'commission', label: 'Commission', group: 'Reports', page: CommissionPage, needs: ['reports.commission.view'] },
+  { path: 'targets', label: 'Sales targets', group: 'Reports', page: TargetsPage, needs: ['reports.commission.view'] },
   { path: 'admin', label: 'Overview', group: 'Admin', page: AdminPage, needs: ['subscription.plan.view', 'staff.people.edit'] },
   { path: 'business', label: 'Business details', group: 'Admin', page: BusinessPage, needs: ['business.details.view'] },
+  { path: 'connections', label: 'Connections', group: 'Admin', page: ConnectionsPage, needs: ['business.connections.view'] },
   { path: 'store', label: 'Stores', group: 'Admin', page: StorePage, needs: ['stores.list.view'] },
   { path: 'staff', label: 'Staff', group: 'Admin', page: StaffPage, needs: ['staff.people.view'] },
   { path: 'roles', label: 'Roles and permissions', group: 'Admin', page: () => <RolesPage />, needs: ['staff.roles.view'] },

@@ -8,6 +8,7 @@ import {
   useLoad, useMe,
 } from '../ui';
 import { DocumentDialog } from './Bills';
+import { PhotoButton, Unmatched, type ReadBill, type ReadLine } from './BillPhoto';
 import { ItemForm } from './Items';
 import { toLabels } from './Labels';
 import { PartyForm, type Party } from './Parties';
@@ -53,6 +54,7 @@ export interface DraftLine { key?: string; batch?: string; expires?: string; ser
 export interface Draft {
   id: string; order?: { id: string; number: string }; supplier: Pick<Party, 'id' | 'name' | 'gstin'> | null; ref: string; date: string; interstate: boolean; lines: DraftLine[];
   total: number | null; paid: number | null; method: string; note: string;
+  unmatched?: ReadLine[]; unsure?: string[]; read?: { name: string; gstin: string }; // From a photo.
 }
 const keyOf = (line: DraftLine) => line.key ?? line.item.id;
 /** Serial numbers may be scanned one after another, or pasted with commas. */
@@ -82,7 +84,7 @@ export function NewPurchasePage() {
   const shop = useLoad<Business>(can('business.details.view') ? 'business' : null);
   const locked = useLoad<{ until: string | null }>('books-lock').data?.until;
   const [draft, setDraft] = useState<Draft>();
-  const [dialog, setDialog] = useState<'supplier' | { barcode: string } | null>(null);
+  const [dialog, setDialog] = useState<'supplier' | { barcode: string } | { read: ReadLine } | null>(null);
   const editPrices = can('items.list.edit');
   const finder = useRef<HTMLInputElement>(null);
   const key = `purchase:${me.business_id}`;
@@ -104,6 +106,21 @@ export function NewPurchasePage() {
       : [...old!.lines, { key: crypto.randomUUID(), item, qty: 1000, price: item.cost ?? null, discount: null, gst_bp: item.gst_bp, new_price: null, new_mrp: null }];
     return { ...old!, lines };
   });
+  const fromPhoto = (line: ReadLine, item: Item): DraftLine => ({
+    key: crypto.randomUUID(), item, qty: line.qty, free: line.free, price: line.price, discount: line.discount || null, gst_bp: line.gst_bp,
+    batch: line.batch, expires: line.expires ?? '', new_price: null, new_mrp: editPrices && line.mrp !== null && line.mrp !== item.mrp ? line.mrp : null,
+  });
+  const fill = (bill: ReadBill) => {
+    const known = bill.lines.map((line) => ({ line, item: items.data!.find((one) => one.id === line.item_id) }));
+    setDraft({
+      ...blank(), supplier: bill.supplier, ref: bill.number, date: bill.day ?? isoDay(), interstate: bill.interstate, total: bill.total,
+      lines: known.flatMap(({ line, item }) => (item ? [fromPhoto(line, item)] : [])), unmatched: known.flatMap(({ line, item }) => (item ? [] : [line])),
+      unsure: bill.day ? bill.unsure : ['The date was not clear, so today is filled in.', ...bill.unsure], read: { name: bill.supplier_name, gstin: bill.supplier_gstin },
+    });
+  };
+  const settle = (line: ReadLine, item?: Item) => setDraft((old) => ({
+    ...old!, unmatched: old!.unmatched?.filter((one) => one !== line), lines: item ? [...old!.lines, fromPhoto(line, item)] : old!.lines,
+  }));
   const unknown = (barcode: string) => { if (editPrices) setDialog({ barcode }); };
   /** The next scan often comes while the cursor is still in a box of the last item. */
   function boxEnter(code?: string) {
@@ -126,9 +143,13 @@ export function NewPurchasePage() {
   const total = draft.total ?? expected;
 
   return (
-    <Page title="Add supplier bill" actions={<a className="button" href="#/purchases">Back to purchases</a>}>
+    <Page title="Add supplier bill" actions={<><PhotoButton onRead={fill} /><a className="button" href="#/purchases">Back to purchases</a></>}>
+      {draft.read && <div className="warning"><div><b>This was read from a picture.</b> Compare every line with the bill before you save.
+        {!draft.supplier && draft.read.name && <p>Supplier on the bill: {draft.read.name} {draft.read.gstin}</p>}
+        {Boolean(draft.unsure?.length) && <ul>{draft.unsure!.map((one) => <li key={one}>{one}</li>)}</ul>}</div></div>}
       <Form label="Save purchase" save={async () => {
         if (!draft.supplier) throw new Error('Choose the supplier');
+        if (draft.unmatched?.length) throw new Error('Choose the item for every line of the bill, or leave the line out');
         if (!draft.lines.length) throw new Error('Add at least one item');
         await post('purchases', {
           id: draft.id, supplier_id: draft.supplier.id, supplier_ref: draft.ref, supplier_date: draft.date, interstate: draft.interstate,
@@ -158,6 +179,7 @@ export function NewPurchasePage() {
             hint={locked && draft.date <= locked ? `The books are locked up to ${day(locked)}, so the GST of this bill counts from today.` : undefined} />
           <label className="check"><input type="checkbox" checked={draft.interstate} onChange={(e) => set({ interstate: e.target.checked })} /> From another state (IGST)</label>
         </div>
+        <Unmatched lines={draft.unmatched ?? []} items={items.data} onPick={settle} onDrop={(line) => settle(line)} onNew={editPrices ? (read) => setDialog({ read }) : undefined} />
         <Finder list={items.data} onPick={add} label="Scan or search items" placeholder="Scan each item, or type its name"
           inputRef={finder} onUnknown={unknown} />
         {draft.lines.length > 0 && (
@@ -214,7 +236,13 @@ export function NewPurchasePage() {
           <PartyForm kind="supplier" onClose={() => setDialog(null)} onSaved={(supplier) => { chooseSupplier(supplier); setDialog(null); suppliers.reload(); }} />
         </Dialog>
       )}
-      {dialog && typeof dialog === 'object' && (
+      {dialog && typeof dialog === 'object' && 'read' in dialog && (
+        <Dialog title="Add this item" onClose={() => setDialog(null)}>
+          <ItemForm name={dialog.read.name} hsn={dialog.read.hsn} gst={dialog.read.gst_bp} mrp={dialog.read.mrp}
+            onClose={() => setDialog(null)} onSaved={(item) => { settle(dialog.read, item); setDialog(null); items.reload(); }} />
+        </Dialog>
+      )}
+      {dialog && typeof dialog === 'object' && 'barcode' in dialog && (
         <Dialog title="This item is new. Add it?" onClose={() => setDialog(null)}>
           <ItemForm {...(/^\d{6,}$/.test(dialog.barcode) ? { barcode: dialog.barcode } : { name: dialog.barcode })}
             onClose={() => setDialog(null)} onSaved={(item) => { add(item); setDialog(null); items.reload(); }} />

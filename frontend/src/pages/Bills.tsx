@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { get, post, type Document, type Kind, type Payment } from '../api';
 import { voucherCode } from '../cart';
 import { day, isoDay, METHODS, monthOf, packs, percent, tablets, rupees, STATES, whatsapp, when } from '../format';
-import { billText, printDocument, shopDetails, usePrinters } from '../printing';
+import { billMessage, billText, printDocument, shopDetails, usePrinters } from '../printing';
 import { EwayDialog } from './Government';
 import {
   Dialog, Form, Loading, MONEY, NumberInput, Page, PeriodPick, Pick, Problem, QtyInput, query, storeColumn, Table, Tag, Text, thisMonth, today,
@@ -113,7 +113,7 @@ export function DocumentDialog({ path, onClose, extra }: {
       <Problem text={problem} />
       <div className="actions end">
         {extra?.(doc)}
-        {!bought && <button onClick={() => whatsapp(doc.party_phone, billText(doc, me.business))}>WhatsApp</button>}
+        {!bought && <button onClick={() => void (doc.kind === 'sale' ? billMessage(doc.id, billText(doc, me.business)) : Promise.resolve(billText(doc, me.business))).then((text) => whatsapp(doc.party_phone, text))}>WhatsApp</button>}
         {doc.kind === 'sale' && doc.gst_scheme !== 'unregistered' && can('billing.ewaybills.edit') && <button onClick={() => setReturning('eway')}>E-way bill</button>}
         {mayChange && <button onClick={() => setReturning('value')}>Correct the amount</button>}
         {mayChange && left && <button onClick={() => setReturning('goods')}>{bought ? 'Send goods back' : 'Take goods back'}</button>}

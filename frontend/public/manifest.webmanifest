@@ -3,7 +3,7 @@
   "short_name": "RetailersWish",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f5f6f4",
-  "theme_color": "#0f5257",
+  "background_color": "#f4f4f4",
+  "theme_color": "#0f62fe",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

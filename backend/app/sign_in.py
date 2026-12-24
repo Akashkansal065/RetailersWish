@@ -458,11 +458,23 @@ Session = Annotated[str, Cookie()]
 def own_login(caller: SignedIn, session: Session):
     row = caller.db.execute(
         "SELECT u.email, u.email_verified_at IS NOT NULL AS email_proven, u.phone, "
-        "  u.phone_verified_at IS NOT NULL AS phone_proven, u.google_email, u.password_hash IS NOT NULL AS has_password, "
+        "  u.phone_verified_at IS NOT NULL AS phone_proven, u.google_email, u.daily_summary, u.password_hash IS NOT NULL AS has_password, "
         "  s.how <> 'password' AND s.created_at > now() - make_interval(mins => %s) AS fresh "
         "FROM users u JOIN sessions s ON s.user_id = u.id WHERE s.token_hash = %s",
         (PROOF_MINUTES, token_hash(session))).fetchone()
     return {**row, "ways": messages.ways(caller.db)}
+
+
+class Summary(BaseModel):
+    on: bool
+
+
+@router.post("/api/me/summary", status_code=204)
+def daily_summary(body: Summary, caller: SignedIn):
+    """The day's figures by email every evening. The nightly job checks what the role allows."""
+    if body.on and not caller.can("reports.sales.view"):
+        raise HTTPException(403, "Your role does not allow seeing sales")
+    caller.db.execute("UPDATE users SET daily_summary = %s WHERE id = %s", (body.on, caller.user_id))
 
 
 class OwnPassword(BaseModel):

@@ -1,12 +1,12 @@
 // What offers, wholesale prices, price lists and schemes do to a bill. backend/app/offers.py must
 // give the same answers, and shared/offer_cases.json and price_cases.json check both.
-import type { Item, PriceList } from './api';
+import type { Customer, Item, PriceList } from './api';
 import { share, sum, times } from './taxes';
 
 export type OfferKind = 'percent' | 'price' | 'buy_get' | 'combo' | 'bill_percent' | 'bill_amount';
 export interface Offer {
   id: string; name: string; kind: OfferKind; scope: 'items' | 'category' | 'brand' | 'all'; scope_name: string;
-  value: number; buy: number; get: number; spend: number; starts: string; ends: string | null; active: boolean;
+  value: number; buy: number; get: number; spend: number; starts: string; ends: string | null; active: boolean; level_id?: string | null; // Only for members of this level.
   items: { item_id: string; qty: number }[];
 }
 export interface OfferLine { item: Pick<Item, 'id' | 'category' | 'brand'>; price: number; qty: number; wholesale: boolean }
@@ -33,6 +33,12 @@ export const freeFor = (item: Pick<Item, 'scheme_buy' | 'scheme_free'>, qty: num
 
 export const runningOn = (offers: Offer[], day: string) =>
   offers.filter((offer) => offer.starts <= day && (!offer.ends || offer.ends >= day));
+
+/** Leaves out the offers of member levels that this customer does not have on this day. */
+export function forMember(offers: Offer[], customer: Pick<Customer, 'level_id' | 'member_until'> | null | undefined, day: string): Offer[] {
+  const level = customer && (!customer.member_until || customer.member_until >= day) ? customer.level_id : null;
+  return offers.filter((offer) => !offer.level_id || offer.level_id === level);
+}
 
 function covers(offer: Offer, item: OfferLine['item']): boolean {
   if (offer.scope === 'items') return offer.items.some((one) => one.item_id === item.id);

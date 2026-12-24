@@ -13,10 +13,10 @@ function offlineFiles(): Plugin {
       const needed = new Set<string>();
       const add = (name: string) => {
         const file = bundle[name];
-        if (needed.has(name) || !file) return;
+        if (needed.has(name) || !file || name.endsWith('.woff')) return; // Every browser that runs this reads .woff2.
         needed.add(name);
         if (file.type !== 'chunk') return;
-        [...file.imports, ...file.dynamicImports, ...(file.viteMetadata?.importedCss ?? [])].forEach(add);
+        [...file.imports, ...file.dynamicImports, ...(file.viteMetadata?.importedCss ?? []), ...(file.viteMetadata?.importedAssets ?? [])].forEach(add);
       };
       for (const file of Object.values(bundle)) {
         if (file.type === 'chunk' && file.isEntry && file.facadeModuleId?.endsWith('/index.html')) add(file.fileName);

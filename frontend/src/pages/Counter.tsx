@@ -6,12 +6,13 @@ import {
   type Counter, type CounterData, type StoredBill,
 } from '../device';
 import { day, isoDay, monthOf, packs, quantity, rupees, STATES, whatsapp, when } from '../format';
-import { runningOn } from '../offers';
-import { billText, fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
+import { forMember, runningOn } from '../offers';
+import { billMessage, billText, fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
 import { sum } from '../taxes';
-import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, QtyInput, Tag, Text, useMe, useTyping } from '../ui';
+import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, QtyInput, Tag, Text, useAction, useMe, useTyping } from '../ui';
 import { Qr, upiLink } from '../qr';
 import { asRefund, MoneyBack, useReturn } from './Bills';
+import { readScale } from '../scale';
 import { DeliveryForm } from './Deliveries';
 import { PrescriptionForm, SameSalt } from './Medical';
 import { PartyForm } from './Parties';
@@ -178,7 +179,8 @@ function Billing({ counter, data, problem, onRefresh }: {
   const interstate = Boolean(cart.place && cart.place !== business.state_code);
   // Points and prices may have changed since the customer was chosen.
   const customer = cart.customer && (data.customers.find((one) => one.id === cart.customer!.id) ?? cart.customer);
-  const offers = runningOn(data.offers ?? [], isoDay());
+  const offers = forMember(runningOn(data.offers ?? [], isoDay()), customer, isoDay());
+  const level = customer?.level_id && (!customer.member_until || customer.member_until >= isoDay()) ? data.levels?.find((one) => one.id === customer.level_id)?.name : '';
   const list = data.price_lists?.find((one) => one.id === customer?.price_list_id) ?? null;
   const priced = priceCart(lines, offers, customer?.wholesale, list);
   const given = offersUsed(priced, offers);
@@ -242,7 +244,15 @@ function Billing({ counter, data, problem, onRefresh }: {
     else put(item, undefined, found.number);
     return true;
   }
-  function put(item: Item, batch?: Batch, serial?: string) {
+  /** What a scanned code can be besides an item's barcode. */
+  function addOther(text: string): boolean {
+    const weighed = readScale(text, business, data.items);
+    if (!weighed) return addSerial(text);
+    if (typeof weighed === 'string') setError(weighed);
+    else put(weighed.item, undefined, undefined, weighed.qty);
+    return true;
+  }
+  function put(item: Item, batch?: Batch, serial?: string, qty = 1000) {
     setLast(undefined);
     setCart((old) => {
       const place = old.lines.findIndex((line) => line.item.id === item.id && line.batch?.id === batch?.id);
@@ -253,8 +263,8 @@ function Billing({ counter, data, problem, onRefresh }: {
         const next = { ...line, serials, qty: Math.max(line.qty ?? 0, serials.length * 1000) };
         return { ...old, lines: place < 0 ? [...old.lines, next] : old.lines.map((one, i) => (i === place ? next : one)) };
       }
-      if (place < 0) return { ...old, lines: [...old.lines, { item, qty: 1000, discount: '', batch }] };
-      return { ...old, lines: old.lines.map((line, i) => (i === place ? { ...line, qty: addQty(item, line.qty ?? 0, 1000) } : line)) };
+      if (place < 0) return { ...old, lines: [...old.lines, { item, qty, discount: '', batch }] };
+      return { ...old, lines: old.lines.map((line, i) => (i === place ? { ...line, qty: addQty(item, line.qty ?? 0, qty) } : line)) };
     });
   }
   /** Sells what this batch has, and takes the rest from the next to expire. */
@@ -277,7 +287,7 @@ function Billing({ counter, data, problem, onRefresh }: {
     if (!code) return;
     const found = data.items.find((item) => item.barcode === code);
     if (found) add(found);
-    else if (!addSerial(code)) setError(`Nothing found for “${code}”`);
+    else if (!addOther(code)) setError(`Nothing found for “${code}”`);
   }
 
   async function finish() {
@@ -361,7 +371,7 @@ function Billing({ counter, data, problem, onRefresh }: {
           </div>
         </header>
         <Problem text={problem} />
-        <Finder list={data.items} onPick={add} onUnknown={addSerial} inputRef={scan} autoFocus label="Scan or search items"
+        <Finder list={data.items} onPick={add} onUnknown={addOther} inputRef={scan} autoFocus label="Scan or search items"
           placeholder={business.medical ? 'Scan a barcode, or type a medicine or its salt (F2)' : 'Scan a barcode, or type an item name (F2)'} />
         {last && (
           <div className="done" role="status">
@@ -370,7 +380,7 @@ function Billing({ counter, data, problem, onRefresh }: {
             {last.kept > 0 && <div className="change">{rupees(last.kept)} stays as store credit. Print the credit note: the customer needs its code.</div>}
             {last.returned && <button onClick={() => void printReturn(last.returned!)}>Print credit note</button>}
             <button onClick={() => printDocument(fromCounter(last.stored), data, printers.paper)}>Print{printers.auto ? ' again' : ''}</button>
-            <button onClick={() => whatsapp(data.customers.find((one) => one.id === last.stored.bill.party_id)?.phone ?? '', billText(fromCounter(last.stored), business.name, business.bill_footer))}>WhatsApp</button>
+            <button onClick={() => void billMessage(last.stored.bill.id, billText(fromCounter(last.stored), business.name, business.bill_footer)).then((text) => whatsapp(data.customers.find((one) => one.id === last.stored.bill.party_id)?.phone ?? '', text))}>WhatsApp</button>
           </div>
         )}
         {lines.length > 0 && (
@@ -430,7 +440,7 @@ function Billing({ counter, data, problem, onRefresh }: {
           <div className="customer">
             <div><b>{customer.name}</b><small>{[customer.phone, customer.gstin, customer.wholesale && 'Wholesale',
               worth > 0 && `${customer.points ?? 0} points`, customer.credit_left != null && `Credit left ${rupees(customer.credit_left)}`, list?.name].filter(Boolean).join(' · ')}</small>
-              {(customer.overdue ?? 0) > 0 && <Tag tone="warn">Overdue {rupees(customer.overdue)}</Tag>}</div>
+              {level && <Tag tone="good">{level}</Tag>} {(customer.overdue ?? 0) > 0 && <Tag tone="warn">Overdue {rupees(customer.overdue)}</Tag>}</div>
             <button className="plain" onClick={() => setCart((old) => ({ ...old, customer: null, points: null, order: null }))}>Remove</button>
           </div>
         ) : (
@@ -495,6 +505,7 @@ function Billing({ counter, data, problem, onRefresh }: {
         </>}
         {upi > 0 && business.upi_id && <div className="scan-pay"><Qr text={upiLink(business.upi_id, business.name, upi, counter.name)} size="11rem" label="Pay by UPI" />
           <p>The customer scans this to pay <b>{rupees(upi)}</b>. Check that the money arrived before you save.</p></div>}
+        {upi >= 100 && business.pays && <ProvenPayment key={upi} amount={upi} />}
         {settled.change > 0 && <div className="change">Give back {rupees(settled.change)}</div>}
         {spare > 0 && <>
           <div className="change">Old goods were worth {rupees(spare)} more</div>
@@ -572,6 +583,22 @@ function Billing({ counter, data, problem, onRefresh }: {
       )}
     </div>
   );
+}
+
+/** Razorpay itself says that the money came, so nobody has to trust a screenshot. */
+function ProvenPayment({ amount }: { amount: number }) {
+  const [id] = useState(() => crypto.randomUUID());
+  const [link, setLink] = useState('');
+  const [paid, setPaid] = useState(false);
+  const { busy, error, run } = useAction();
+  useEffect(() => {
+    if (!link || paid) return;
+    const timer = setInterval(() => void get<{ paid: boolean }>(`payment-requests/${id}`).then((answer) => setPaid(answer.paid), () => {}), 4000);
+    return () => clearInterval(timer);
+  }, [id, link, paid]);
+  if (paid) return <div className="done" role="status"><b>{rupees(amount)} arrived.</b> You can save the bill.</div>;
+  if (!link) return <><button disabled={busy} onClick={() => void run(async () => setLink((await post<{ link: string }>('payment-requests', { id, amount })).link))}>Take it through Razorpay instead</button><Problem text={error} /></>;
+  return <div className="scan-pay"><Qr text={link} size="11rem" label="Pay through Razorpay" /><p>The customer opens this with the phone's camera and pays <b>{rupees(amount)}</b> by UPI or card. This screen says when the money is there.</p></div>;
 }
 
 const PayBox = ({ label, value, onChange }: { label: string; value: number | null; onChange: (value: Payment['amount'] | null) => void }) => (

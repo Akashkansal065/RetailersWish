@@ -82,6 +82,13 @@ services:
       interval: 10m
       start_period: 2m
 
+  # Enters monthly expenses, and sends the bills, reminders and evening emails that shops asked for.
+  jobs:
+    <<: *app
+    environment: *owner
+    command: python -m app.jobs forever
+    depends_on: { setup: { condition: service_completed_successfully } }
+
   # Gets and renews the HTTPS certificate by itself.
   caddy:
     image: caddy:2

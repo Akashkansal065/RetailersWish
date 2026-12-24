@@ -68,7 +68,8 @@ def sums(total, basic=None, half_days=60, **more):
 
 
 def test_pf_is_12_percent_up_to_the_ceiling():
-    assert sums(2000000, pf=True) == {"pf": 240000, "employer_pf": 240000, "esi": 0, "employer_esi": 0, "ptax": 0}
+    assert sums(2000000, pf=True) == {"pf": 240000, "employer_pf": 240000, "esi": 0, "employer_esi": 0, "ptax": 0,
+                                       "tds": 0, "wages": 2000000}
     assert sums(4000000, pf=True)["pf"] == 300000
 
 

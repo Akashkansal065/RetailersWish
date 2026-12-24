@@ -23,7 +23,12 @@ def older_than(days: str) -> str:
 
 
 # What party p should have paid by now. Nothing when no credit days are agreed.
-OVERDUE = f"CASE WHEN p.credit_days IS NULL THEN 0 ELSE {older_than('p.credit_days')} END"
+# Dues in an instalment plan follow the dates of the plan instead.
+_PLANS = "coalesce((SELECT sum({}) FROM running_instalments n WHERE n.party_id = p.id), 0)::bigint"
+OVERDUE = (
+    f"greatest({_PLANS.format('n.overdue')}, CASE WHEN p.credit_days IS NULL THEN 0 "
+    f"ELSE {older_than('p.credit_days')} - {_PLANS.format('n.later')} END)::bigint"
+)
 
 
 @router.get("/api/reports/dues")

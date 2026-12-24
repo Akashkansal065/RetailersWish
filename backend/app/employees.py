@@ -181,6 +181,7 @@ class PayTerms(BaseModel):
     pf: bool = False
     esi: bool = False
     ptax: Paise = 0
+    tds: Paise = 0
     pay_to: Note = ""
     # Whoever has this login sees these payslips, so only someone who sees salaries sets it.
     user_id: UUID | None = None
@@ -199,9 +200,10 @@ def pay_details(employee_id: UUID, caller: Annotated[Caller, needs("staff.salari
     choose = caller.can("staff.salaries.edit")  # Only they need the lists to choose from.
     return {
         "user_id": person["user_id"], "salesperson_id": person["salesperson_id"],
+        "uan": person["uan"], "esi_number": person["esi_number"], "pan": person["pan"],
         "terms": caller.db.execute(
             "SELECT * FROM (SELECT DISTINCT ON (t.starts) t.id, t.starts, t.pay_type, t.amount, t.basic, "
-            "  t.overtime_rate, t.pf, t.esi, t.ptax, t.pay_to, t.at, u.name AS by "
+            "  t.overtime_rate, t.pf, t.esi, t.ptax, t.tds, t.pay_to, t.at, u.name AS by "
             "FROM pay_terms t JOIN users u ON u.id = t.user_id WHERE t.employee_id = %s "
             "ORDER BY t.starts, t.seq DESC) latest ORDER BY starts DESC", (employee_id,),
         ).fetchall(),
@@ -212,6 +214,20 @@ def pay_details(employee_id: UUID, caller: Annotated[Caller, needs("staff.salari
             "SELECT id, name FROM salespeople WHERE active OR id = %s ORDER BY name", (person["salesperson_id"],)
         ).fetchall() if choose else [],
     }
+
+
+class Numbers(BaseModel):
+    """For the returns to the PF, ESI and income tax offices."""
+
+    uan: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^([0-9]{12})?$")] = None
+    esi_number: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^([0-9]{10})?$")] = None
+    pan: Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^([A-Za-z]{5}[0-9]{4}[A-Za-z])?$")] = None
+
+
+@router.patch("/api/employees/{employee_id}/numbers", status_code=204)
+def set_numbers(employee_id: UUID, body: Numbers, caller: EditPay):
+    find_employee(caller, employee_id)
+    update(caller, "employees", employee_id, body)
 
 
 @router.post("/api/employees/{employee_id}/pay", status_code=204)

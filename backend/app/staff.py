@@ -1,5 +1,6 @@
 """Business details, stores, roles, staff and the change history."""
 
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -68,17 +69,21 @@ class BusinessEdit(BaseModel):
     upi_id: UpiId = None
     online: Literal["off", "chosen", "all"] = None
     online_note: Note = None
+    online_pay: bool = None
     medical: bool = None
     distributor: bool = None
     rx_ask: Literal["all", "H1"] = None
+    scale_prefix: Annotated[str, StringConstraints(pattern=r"^(2[1-9])?$")] = None
+    scale_holds: Literal["weight", "price"] = None
+    visit_places: bool = None
 
 
 @router.get("/api/business")
 def business(caller: Annotated[Caller, needs("business.details.view")]):
     return caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-        "       credit_days, point_spend, point_value, upi_id, online, online_note, "
-        "       medical, distributor, rx_ask, "
+        "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, "
+        "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
         "FROM businesses"
     ).fetchone()
@@ -111,6 +116,8 @@ class NewStore(BaseModel):
     drug_licence: Licence = ""
     pharmacist: Licence = ""
     fssai: Licence = ""
+    drug_licence_until: date | None = None
+    fssai_until: date | None = None
 
 
 class StoreEdit(BaseModel):
@@ -121,12 +128,14 @@ class StoreEdit(BaseModel):
     drug_licence: Licence = None
     pharmacist: Licence = None
     fssai: Licence = None
+    drug_licence_until: date | None = None
+    fssai_until: date | None = None
 
 
 @router.get("/api/stores")
 def stores(caller: Annotated[Caller, needs("stores.list.view")]):
     return caller.db.execute(
-        "SELECT id, name, address, city, pincode, drug_licence, pharmacist, fssai FROM stores ORDER BY name"
+        "SELECT id, name, address, city, pincode, drug_licence, pharmacist, fssai, drug_licence_until, fssai_until FROM stores ORDER BY name"
     ).fetchall()
 
 

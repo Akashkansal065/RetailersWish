@@ -1,6 +1,7 @@
 // Shared building blocks for every screen.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { get, type Me, type StoreName } from './api';
+import { CameraButton } from './camera';
 import { day, downloadCsv, isoDay, METHODS, ofTablets, parseDecimal, percent, plain, quantity, rupees, tablets, when } from './format';
 
 // ---- Who is signed in ----
@@ -339,6 +340,7 @@ export function Finder<T extends Findable>({ list, onPick, onUnknown, placeholde
             setText('');
           }
         }} />
+      {list.some((one) => 'barcode' in one) && <CameraButton onCode={enter} />}
       {found.length > 0 && (
         <ul id={listId} role="listbox">
           {found.map((one, place) => (

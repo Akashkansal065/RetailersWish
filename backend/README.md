@@ -131,6 +131,23 @@ INSECURE_COOKIES=1 uv run uvicorn app.panel.main:app --port 8001
 - A key of an outside service goes in `KEYS` in `app/vault.py`, and is read with
   `vault.load`. It is never sent to a screen.
 
+## Work that happens by itself
+
+`python -m app.jobs forever` looks every ten minutes for what is due: monthly expenses, bills and
+reminders on WhatsApp, and the evening email. It finds the shops as the database's owner and then does
+each shop's work with the web server's limited role. A job runs again and again, so it has to notice what
+is done already. Add new ones to `JOBS`.
+
+## Outside services
+
+- The keys of the whole service are in `KEYS` in `app/vault.py` and set in the panel. The keys of a
+  shop's own accounts are in `SHOP_KEYS`, and the shop sets them under "Connections".
+- `app/pay.py` believes only Razorpay itself, `app/whatsapp.py` sends only approved templates, and
+  `app/gstn.py` follows the published format of the e-invoice system. That one has not met the real
+  system yet: try it in a provider's sandbox first.
+- `app/assistant.py` gives Claude only reports that the person could open, without phones or addresses.
+  What it reads from a bill only fills in a form.
+
 ## Payroll
 
 - Employees are people the shop pays. A login (`users`) and a salesperson are separate,
@@ -141,8 +158,10 @@ INSECURE_COOKIES=1 uv run uvicorn app.panel.main:app --port 8001
   worked. Cancelling it puts everything back, and then a new one can be made.
 - The PF and ESI rates and limits are at the top of that file. They are the rules from
   October 2026 on, so change them there when the government does. The shop's own charges to
-  the PF office (EDLI and administration), income tax (TDS) and the PF and ESI return files
-  are not worked out. Have an accountant check the first month.
+  the PF office (EDLI and administration), are not worked out. Income tax is an amount
+  that the shop sets, with an estimate in `app/pay_returns.py`, which also makes the lists for the PF, ESI and
+  tax returns. The slabs at its top are for the year from April 2026. The pension wages use the PF ceiling:
+  check that, because sources differ. Have an accountant check the first month.
 
 ## Backups
 

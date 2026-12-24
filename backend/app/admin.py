@@ -110,6 +110,12 @@ def change_secrets_key(db, args) -> None:
             "UPDATE service_keys SET value = %s WHERE name = %s",
             (vault.encrypt(name, vault.decrypt(name, value)), name),
         )
+    for business, name, value in db.execute("SELECT business_id, name, value FROM shop_keys FOR UPDATE").fetchall():
+        label = vault.of_shop(business, name)
+        db.execute(
+            "UPDATE shop_keys SET value = %s WHERE business_id = %s AND name = %s",
+            (vault.encrypt(label, vault.decrypt(label, value)), business, name),
+        )
     for user, value in db.execute(
         "SELECT id, totp FROM panel_users WHERE totp IS NOT NULL FOR UPDATE"
     ).fetchall():

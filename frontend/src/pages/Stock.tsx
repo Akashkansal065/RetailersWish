@@ -108,7 +108,7 @@ function Correct({ levels, onClose }: { levels: Level[]; onClose: () => void }) 
 const KINDS: Record<string, string> = {
   opening: 'Opening stock', adjustment: 'Correction', sale: 'Sold', sale_return: 'Returned by customer',
   purchase: 'Purchased', purchase_return: 'Sent back to supplier',
-  transfer_out: 'Sent to another store', transfer_in: 'Came by transfer',
+  repack: 'Repacked', transfer_out: 'Sent to another store', transfer_in: 'Came by transfer',
 };
 
 export function MovesPage() {

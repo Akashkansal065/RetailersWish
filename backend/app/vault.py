@@ -9,6 +9,7 @@ change-secrets-key", and then take the old one out.
 import hashlib
 import hmac
 import os
+from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -98,18 +99,45 @@ KEYS = {
             "google.client_secret": "Client secret",
         },
     },
+    "assistant": {
+        "label": "Assistant (Claude by Anthropic)",
+        "about": "Reads photos of supplier bills and answers questions about a shop. Anthropic charges you for use. "
+                 "Each shop's owner has to turn it on.",
+        "keys": {"anthropic.api_key": "API key"},
+    },
     "gsp": {
         "label": "GST provider (GSP)",
         "about": "For sending e-invoices and e-way bills straight to the government. "
-                 "Nothing uses these yet: that starts once a provider is chosen.",
+                 "Each shop then enters its own e-invoice login. Try it with the provider's sandbox first.",
         "keys": {
             "gsp.name": "Provider's name",
             "gsp.address": "API address",
             "gsp.client_id": "Client ID",
             "gsp.client_secret": "Client secret",
+            "gsp.public_key": "The government's public key (PEM)",
         },
     },
 }
+# The keys of a shop's own accounts. The shop sets these itself.
+SHOP_KEYS = {
+    "razorpay": {
+        "label": "Razorpay",
+        "about": "Your customers pay by UPI or card, and the counter and the online page see that the money came.",
+        "keys": {"razorpay.key_id": "Key ID", "razorpay.key_secret": "Key secret"},
+    },
+    "whatsapp": {
+        "label": "WhatsApp Business",
+        "about": "Sends bills and reminders by itself, from your own business number. Meta charges you for messages.",
+        "keys": {"whatsapp.phone_id": "Phone number ID", "whatsapp.token": "Permanent access token"},
+    },
+    "einvoice": {
+        "label": "E-invoice login",
+        "about": "The API username and password that you make on the e-invoice portal, for sending without a file.",
+        "keys": {"einvoice.username": "Username", "einvoice.password": "Password"},
+    },
+}
+SHOP_NAMES = frozenset(name for group in SHOP_KEYS.values() for name in group["keys"])
+SHOP_PUBLIC = frozenset({"razorpay.key_id", "whatsapp.phone_id", "einvoice.username"})
 NAMES = frozenset(name for group in KEYS.values() for name in group["keys"])
 
 # Not secret, so the panel may show them in full.
@@ -126,3 +154,17 @@ def load(db: Connection, *names: str) -> list[str] | None:
         "SELECT name, value FROM service_keys WHERE name = ANY(%s)", (list(names),)
     )}
     return [decrypt(name, sealed[name]) for name in names] if len(sealed) == len(names) else None
+
+
+def of_shop(business: UUID, name: str) -> str:
+    """Sealed in with the key, so that one shop's key cannot be passed off as another's."""
+    return f"shop:{business}:{name}"
+
+
+def load_shop(db: Connection, business: UUID, *names: str) -> list[str] | None:
+    """These keys of the shop in plain text, or None when one is missing."""
+    assert SHOP_NAMES.issuperset(names)
+    sealed = {row["name"]: row["value"] for row in db.execute(
+        "SELECT name, value FROM shop_keys WHERE business_id = %s AND name = ANY(%s)", (business, list(names)),
+    )}
+    return [decrypt(of_shop(business, name), sealed[name]) for name in names] if len(sealed) == len(names) else None

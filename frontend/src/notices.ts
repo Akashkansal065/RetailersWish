@@ -2,8 +2,8 @@
 // test compares them. Change both when the wording changes in a way that matters: every owner
 // is then asked to accept the terms again. A lawyer should read these before the first real shop.
 
-export const NOTICE = '2026-12-24';
-export const TERMS = '2026-12-24';
+export const NOTICE = '2026-12-25';
+export const TERMS = '2026-12-25';
 
 export type Language = 'en' | 'hi';
 export const LANGUAGES: Record<Language, string> = { en: 'English', hi: 'हिन्दी' };
@@ -54,9 +54,12 @@ export function shopNotice(shop: ShopNotice, language: Language): Text {
         ...(shop.medical ? [
           ['मरीज़ का नाम, पता और फ़ोन, डॉक्टर और दवाइयाँ', 'औषधि नियमों के अनुसार पर्चे वाली दवाइयों का रिकॉर्ड रखना होता है', kept(shop.keep_rx)] as Row,
           ['दवा कब ख़त्म होगी', 'आपको याद दिलाने के लिए, केवल आपकी सहमति से', 'जब तक आप मना न करें'] as Row] : []),
-        ['आपका फ़ोन नंबर, ऑफ़र के लिए', 'आपको ऑफ़र भेजने के लिए, केवल आपकी सहमति से', 'जब तक आप मना न करें'],
+        ['मरम्मत या फ़िटिंग के लिए दिया सामान और नाप', 'काम करके सामान लौटाने के लिए', kept(3)],
+        ['रोज़ पहुँचने वाला सामान, और किस्तों में चुकाया जाने वाला बकाया', 'सामान पहुँचाने और बिल बनाने के लिए', 'जब तक आपका खाता है'],
+        ['आपका फ़ोन नंबर और जन्मदिन, ऑफ़र के लिए', 'आपको ऑफ़र भेजने के लिए, केवल आपकी सहमति से', 'जब तक आप मना न करें'],
       ] },
-      { title: 'और कौन देख सकता है', text: ['दुकान के वे कर्मचारी जिन्हें काम के लिए इसकी ज़रूरत है, और क़ानून के कहने पर सरकारी अधिकारी। हम आपकी जानकारी बेचते नहीं हैं।'] },
+      { title: 'और कौन देख सकता है', text: ['दुकान के वे कर्मचारी जिन्हें काम के लिए इसकी ज़रूरत है, और क़ानून के कहने पर सरकारी अधिकारी। हम आपकी जानकारी बेचते नहीं हैं।',
+        `अगर दुकान ये सेवाएँ इस्तेमाल करती है: WhatsApp (Meta), जो बिल और याद दिलाने के संदेश आपके फ़ोन तक पहुँचाता है; ऑनलाइन भुगतान पर Razorpay; और अमेरिका की Anthropic, जिसका सहायक दुकान के आँकड़े पढ़ता है और आपका नाम और बकाया देख सकता है, पर आपका फ़ोन${shop.medical ? ', पता या दवाइयाँ' : ' या पता'} नहीं।`] },
       { title: 'सहमति वापस लेना', text: ['सहमति देना आपकी मर्ज़ी है। आप इसे कभी भी उतनी ही आसानी से वापस ले सकते हैं: नीचे का फ़ॉर्म भेजिए या दुकान को फ़ोन कीजिए। इससे आपकी ख़रीदारी पर कोई असर नहीं पड़ेगा।'] },
       { title: 'आपके अधिकार', text: ['आप अपनी जानकारी देख सकते हैं, सुधरवा सकते हैं, मिटवा सकते हैं, और किसी ऐसे व्यक्ति का नाम दे सकते हैं जो आपकी मृत्यु या असमर्थता के बाद आपकी ओर से पूछ सके। हम जल्द से जल्द और ज़्यादा से ज़्यादा 90 दिन में जवाब देंगे। जो जानकारी क़ानून के अनुसार रखनी ज़रूरी है, वह उतने समय तक रहेगी।'] },
       { title: 'शिकायत', text: ['पहले दुकान को बताइए। अगर जवाब से आप संतुष्ट न हों, तो आप भारत के डेटा संरक्षण बोर्ड से शिकायत कर सकते हैं। बोर्ड ऑनलाइन काम करता है। जैसे ही वह शिकायतें लेना शुरू करेगा, उसका लिंक यहाँ दिया जाएगा।'] },
@@ -76,9 +79,12 @@ export function shopNotice(shop: ShopNotice, language: Language): Text {
         ...(shop.medical ? [
           ['Patient’s name, address and phone, the doctor and the medicines', 'The Drugs Rules ask for a record of prescription medicines', kept(shop.keep_rx)] as Row,
           ['The day a medicine runs out', 'To remind you, only if you agreed', 'Until you tell us to stop'] as Row] : []),
-        ['Your phone number, for offers', 'To send you offers, only if you agreed', 'Until you tell us to stop'],
+        ['What you leave for repair or alteration, with measurements', 'To do the work and give it back', kept(3)],
+        ['What is brought to you every day, and dues that you pay in instalments', 'To deliver and to make your bill', 'As long as your account'],
+        ['Your phone number and birthday, for offers', 'To send you offers, only if you agreed', 'Until you tell us to stop'],
       ] },
-      { title: 'Who else sees it', text: ['People in the shop who need it for their work, and government officers when the law asks for it. We do not sell your data.'] },
+      { title: 'Who else sees it', text: ['People in the shop who need it for their work, and government officers when the law asks for it. We do not sell your data.',
+        `If the shop uses these services: WhatsApp (Meta), which carries bills and reminders to your phone; Razorpay, when you pay online; and Anthropic in the United States, whose assistant reads the shop’s figures and can see your name and what you owe, but not your phone${shop.medical ? ', address or medicines' : ' or address'}.`] },
       { title: 'Changing your mind', text: ['It is your choice to agree to offers and reminders. You can take it back at any time, as easily as you gave it: send the form below or call the shop. You can go on shopping here as before.'] },
       { title: 'Your rights', text: ['You can ask to see your data, to have it corrected or erased, and you can name a person who may ask for you after your death or if you become unable to. We answer as soon as we can, and within 90 days at the latest. What the law asks us to keep stays for that long.'] },
       { title: 'Complaints', text: ['Please tell the shop first. If its answer does not help, you can complain to the Data Protection Board of India. The Board works online. Its link will be here as soon as it takes complaints.'] },

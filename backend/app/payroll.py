@@ -68,6 +68,7 @@ class Terms:
     esi: bool
     ptax: int
     pay_to: str = ""
+    tds: int = 0  # income tax
 
 
 @dataclass
@@ -137,6 +138,8 @@ def taken_off(terms: Terms, time: Worked, total: int) -> dict[str, int]:
         "esi": up_to_rupee(wages * ESI_BP, 10000) if terms.esi and not free else 0,
         "employer_esi": up_to_rupee(wages * EMPLOYER_ESI_BP, 10000) if terms.esi else 0,
         "ptax": terms.ptax if total > 0 else 0,
+        "tds": terms.tds if total > 0 else 0,
+        "wages": wages,
     }
 
 
@@ -289,7 +292,7 @@ class Preview(BaseModel):
 SLIP = (
     "SELECT p.id, p.employee_id, p.number, to_char(p.month, 'YYYY-MM') AS month, p.pay_type, p.rate, p.days, "
     "  p.half_days, p.overtime_minutes, p.salary, p.overtime, p.commission, p.bonus, p.deduction, p.gross, "
-    "  p.pf, p.esi, p.ptax, p.employer_pf, p.employer_esi, p.recovered, p.net, p.note, p.made_at, "
+    "  p.pf, p.esi, p.ptax, p.tds, p.employer_pf, p.employer_esi, p.recovered, p.net, p.note, p.made_at, "
     "  e.name, e.title, e.joined, s.name AS store, s.address AS store_address "
     "FROM payslips p JOIN employees e ON e.id = p.employee_id JOIN stores s ON s.id = e.store_id "
     "WHERE NOT EXISTS (SELECT FROM payslip_cancels c WHERE c.payslip_id = p.id) "
@@ -337,8 +340,8 @@ class Run:
         total = time.salary + time.overtime + commission + bonus
         gross = total - deduction
         off = taken_off(terms[-1], time, total) if terms else dict.fromkeys(
-            ("pf", "employer_pf", "esi", "employer_esi", "ptax"), 0)
-        left = gross - off["pf"] - off["esi"] - off["ptax"]
+            ("pf", "employer_pf", "esi", "employer_esi", "ptax", "tds", "wages"), 0)
+        left = gross - off["pf"] - off["esi"] - off["ptax"] - off["tds"]
         if recover is None:
             owed = self.advances.get(person["id"], 0)
             agreed = owed if person["advance_cut"] is None else person["advance_cut"]

@@ -44,15 +44,18 @@ def keys(db: Connection) -> list[str] | None:
     return vault.load(db, "razorpay.key_id", "razorpay.key_secret")
 
 
+def start(held: list[str], id, amount: int, text: str, back_to: str | None = None) -> dict:
+    back = {"callback_url": back_to, "callback_method": "get"} if back_to else {}
+    return call(held, "POST", "payment_links", {
+        "amount": amount, "currency": "INR", "reference_id": str(id), "description": text[:2000], **back})
+
+
 def make_link(db: Connection, payment: dict, text: str, back_to: str) -> dict:
     held = keys(db)
     if not held:
         raise HTTPException(409, "Online payment is not set up yet. Please contact us to pay.")
     try:
-        return call(held, "POST", "payment_links", {
-            "amount": payment["amount"], "currency": "INR", "reference_id": str(payment["id"]),
-            "description": text, "callback_url": back_to, "callback_method": "get",
-        })
+        return start(held, payment["id"], payment["amount"], text, back_to)
     except RazorpayProblem as problem:
         raise HTTPException(424, f"Razorpay could not start the payment: {problem}") from None
 

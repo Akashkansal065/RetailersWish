@@ -11,31 +11,44 @@ from fastapi.staticfiles import StaticFiles
 
 from app import (
     accounts,
+    assistant,
     bank,
+    bill_links,
     breaches,
+    connections,
     counts,
     deliveries,
     dues,
     einvoice,
     employees,
     field,
+    follow_up,
     gstr1,
     gstr2b,
     help,
+    insights,
+    instalments,
     items,
+    licences,
     loyalty,
     medical,
+    members,
     money,
     notes,
     offers,
     online,
     orders,
     parties,
+    pay,
+    pay_returns,
     payroll,
+    photos,
     price_lists,
     privacy,
     purchases,
+    repacks,
     reports,
+    rounds,
     sale_orders,
     sales,
     salespeople,
@@ -48,6 +61,7 @@ from app import (
     transfers,
     trips,
     vouchers,
+    workshop,
 )
 from app.core import SignedIn
 from app.db import open_pool, transaction
@@ -71,6 +85,8 @@ ROUTERS = [m.router for m in (
     sale_orders, deliveries, salespeople, accounts, bank, tally, gstr1, gstr2b,
     online, einvoice, employees, payroll, subscriptions, help,
     medical, price_lists, dues, field, trips, privacy, breaches,
+    insights, repacks, members, instalments, workshop, rounds, follow_up, licences,
+    connections, pay, bill_links, photos, pay_returns, assistant,
 )]
 for router in ROUTERS:
     app.include_router(router)
@@ -88,7 +104,7 @@ async def protect(request: Request, call_next):
             "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         )
     if request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
@@ -109,7 +125,7 @@ def me(caller: SignedIn):
     """The permissions tell the screens which features and tabs to show."""
     user = caller.db.execute(
         "SELECT u.id, u.username, u.name, r.name AS role, b.name AS business, "
-        "       b.code AS shop_code, b.id AS business_id, b.medical, b.distributor, u.new_password_due, "
+        "       b.code AS shop_code, b.id AS business_id, b.medical, b.distributor, b.visit_places, u.new_password_due, "
         "       EXISTS (SELECT FROM employees e WHERE e.user_id = u.id) AS on_payroll "
         "FROM users u JOIN businesses b ON b.id = u.business_id JOIN roles r ON r.id = u.role_id "
         "WHERE u.id = %s",

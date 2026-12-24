@@ -12,7 +12,8 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.core import IST, Caller, between, needs
+from app import gstn
+from app.core import IST, Caller, between, lock, needs
 from app.gstr1 import percent, rupees, unit_code
 
 router = APIRouter()
@@ -133,7 +134,7 @@ def einvoices(start: date, end: date, caller: See):
                     | {"missing": gaps})
         if not gaps and not one["irn"]:
             file.append(invoice(one))
-    return {"documents": rows, "file": file}
+    return {"documents": rows, "file": file, "can_send": gstn.ready(caller.db)}
 
 
 class Trip(BaseModel):
@@ -203,6 +204,63 @@ def eway_file(document_id: UUID, body: Trip, caller: EditTrips):
     }]}
 
 
+def keep_code(caller: Caller, document_id: UUID, kind: str, code: dict) -> None:
+    caller.db.execute(
+        "INSERT INTO document_codes (business_id, document_id, kind, number, ack, day, qr, user_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (caller.business_id, document_id, kind, code["number"], code["ack"], code["day"], code["qr"], caller.user_id),
+    )
+
+
+@router.post("/api/einvoices/{document_id}/send")
+def send_invoice(document_id: UUID, caller: Annotated[Caller, needs("billing.einvoices.edit")]):
+    """Register this one with the government. It can only be cancelled on the portal, within 24 hours."""
+    lock(caller, document_id)
+    one = caller.db.execute(
+        DOCUMENTS + "WHERE d.id = %s AND d.kind LIKE 'sale%%' AND d.gst_scheme = 'regular' AND d.party_gstin IS NOT NULL",
+        (document_id,)).fetchone()
+    if not one:
+        raise HTTPException(404, "Not found")
+    if one["irn"]:
+        return {"number": one["irn"]}
+    [one] = with_lines(caller, [one])
+    if gaps := missing(one):
+        raise HTTPException(409, f"Fill in first: {'; '.join(gaps)}")
+    try:
+        code = gstn.register(caller, invoice(one))
+    except gstn.Refused as problem:
+        raise HTTPException(424, f"The government's system refused it: {problem}") from None
+    keep_code(caller, document_id, "einvoice", code)
+    return {"number": code["number"]}
+
+
+@router.post("/api/eway/{document_id}/send")
+def send_eway(document_id: UUID, body: Trip, caller: EditTrips):
+    """An e-way bill for a bill that has its e-invoice already."""
+    lock(caller, document_id)
+    one = caller.db.execute(DOCUMENTS + "WHERE d.id = %s AND d.kind = 'sale'", (document_id,)).fetchone()
+    if not one:
+        raise HTTPException(404, "Not found")
+    if one["eway"]:
+        return {"number": one["eway"]}
+    if not one["irn"]:
+        raise HTTPException(409, "Only a bill with an e-invoice can be sent this way. Save the file for the portal instead.")
+    if not body.vehicle and not body.transporter_id:
+        raise HTTPException(422, "Enter the vehicle number, or the transporter's ID")
+    plate = re.sub(r"[^A-Z0-9]", "", body.vehicle)
+    trip = {"Distance": body.km, "TransMode": "1"} | (
+        {"VehNo": plate, "VehType": "R"} if plate else {}) | (
+        {"TransId": body.transporter_id, "TransName": tidy(body.transporter, 100)} if body.transporter_id else {}) | {
+        "ExpShipDtls": {"Addr1": tidy(body.to_address, 100), "Loc": tidy(body.to_city, 100), "Pin": int(body.to_pincode),
+                        "Stcd": one["place"] or one["state_code"]}}
+    try:
+        code = gstn.eway(caller, one["irn"], trip)
+    except gstn.Refused as problem:
+        raise HTTPException(424, f"The government's system refused it: {problem}") from None
+    keep_code(caller, document_id, "eway", code)
+    return {"number": code["number"]}
+
+
 class Code(BaseModel):
     kind: Literal["einvoice", "eway"]
     number: Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)]
@@ -227,8 +285,4 @@ def add_code(
         "SELECT 1 FROM documents WHERE id = %s AND kind LIKE 'sale%%'", (document_id,)
     ).fetchone():
         raise HTTPException(404, "Not found")
-    caller.db.execute(
-        "INSERT INTO document_codes (business_id, document_id, kind, number, ack, day, qr, user_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-        (caller.business_id, document_id, *body.model_dump().values(), caller.user_id),
-    )
+    keep_code(caller, document_id, body.kind, body.model_dump())

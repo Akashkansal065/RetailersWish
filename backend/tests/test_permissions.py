@@ -12,11 +12,12 @@ from app.permissions import ALL, HISTORY_NEEDS
 NO_SIGN_IN = {"/api/login", "/api/health", "/api/shop/{code}", "/api/shop/{code}/orders",
               "/api/sign-up", "/api/razorpay", "/api/codes", "/api/codes/{code_id}", "/api/proof",
               "/api/login/proof", "/api/google", "/api/google/back", "/api/privacy", "/api/privacy/{code}",
-              "/api/privacy/{code}/requests"}
+              "/api/privacy/{code}/requests", "/api/bill-link/{token}", "/api/shop/{code}/photos/{item_id}",
+              "/api/shop/{code}/orders/{order_id}", "/api/shop/{code}/orders/{order_id}/pay"}
 ANY_SIGNED_IN = {"/api/logout", "/api/me", "/api/me/password", "/api/me/pay", "/api/help",
                  "/api/help/{ticket}", "/api/help/{ticket}/close", "/api/screen-problem",
                  "/api/me/login", "/api/me/codes", "/api/me/addresses", "/api/me/addresses/remove",
-                 "/api/me/data", "/api/privacy-terms"}
+                 "/api/me/data", "/api/privacy-terms", "/api/me/summary"}
 ID = "00000000-0000-0000-0000-000000000000"
 
 
@@ -65,7 +66,7 @@ def test_no_route_was_left_without_a_permission():
 
 def test_every_permission_guards_something():
     # These change what a route shows or records, and have their own tests.
-    inside_routes = {"items.cost.view", "billing.discounts.edit", "help.requests.view"}
+    inside_routes = {"billing.discounts.edit", "help.requests.view"}
     assert frozenset().union(*(needed for _, _, needed in GUARDED)) == ALL - inside_routes
 
 

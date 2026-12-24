@@ -15,7 +15,7 @@ from psycopg import Connection
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app import access
-from app.core import Caller, SignedIn, every_store, lock, needs, today, update
+from app.core import IST, Caller, SignedIn, every_store, lock, needs, today, update
 from app.db import transaction
 from app.faults import visitor
 from app.fields import Email, Name, Phone, ShopCode
@@ -25,8 +25,8 @@ router = APIRouter()
 
 # The same dates stand in frontend/src/notices.ts. Change both when the wording changes in a
 # way that matters. Owners are then asked to accept the terms again.
-TERMS = "2026-12-24"
-NOTICE = "2026-12-24"
+TERMS = "2026-12-25"
+NOTICE = "2026-12-25"
 ANSWER_DAYS = 90  # rule 14(3)
 PER_SHOP, PER_PHONE = 30, 3  # requests from the page in an hour
 
@@ -273,7 +273,7 @@ def same(phone: str, name: str) -> str:
 SECTIONS = [
     ("Customer and supplier record", None,
      ("SELECT p.name AS \"Name\", p.phone AS \"Phone\", p.gstin AS \"GSTIN\", concat_ws(', ', nullif(p.address, ''), "
-     "  nullif(p.city, ''), nullif(p.pincode, '')) AS \"Address\", p.created_at::date AS \"Since\", "
+     "  nullif(p.city, ''), nullif(p.pincode, '')) AS \"Address\", p.created_at::date AS \"Since\", p.birthday AS \"Birthday (month-day)\", "
      "  (SELECT CASE WHEN c.given THEN 'Yes' ELSE 'No' END FROM consents c WHERE c.party_id = p.id "
      "    ORDER BY c.seq DESC LIMIT 1) AS \"Agreed to offers\" "
      f"FROM parties p WHERE p.id IN ({FOUND}) ORDER BY p.name"),
@@ -287,6 +287,18 @@ SECTIONS = [
      ("SELECT (e.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", e.kind AS \"Entry\", "
      f"  round(e.amount / 100.0, 2)::text AS \"Amount (₹)\", e.note AS \"Note\" FROM party_entries e WHERE e.party_id IN ({FOUND}) "
      "ORDER BY e.at DESC LIMIT 2000"), "Part of the shop's accounts"),
+    ("Instalments", "customers.instalments.view",
+     ("SELECT i.number AS \"Number\", s.due AS \"Due\", round(s.amount / 100.0, 2)::text AS \"Amount (₹)\" "
+     "FROM instalment_plans i JOIN instalments s ON s.plan_id = i.id "
+     f"WHERE i.party_id IN ({FOUND}) ORDER BY i.at DESC, s.due"), "To know when dues have to be paid"),
+    ("Repairs and alterations", "services.workshop.view",
+     ("SELECT w.number AS \"Number\", (w.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", w.party_name AS \"Name\", "
+     "  w.phone AS \"Phone\", w.thing AS \"What\", w.wanted AS \"Work\", w.measures::text AS \"Measurements\" FROM work_orders w "
+     f"WHERE w.party_id IN ({FOUND}) OR {same('w.phone', 'w.party_name')} ORDER BY w.at DESC LIMIT 1000"), "To do the work and give it back"),
+    ("Daily deliveries", "services.rounds.view",
+     ("SELECT i.name AS \"Item\", (o.qty / 1000.0)::text AS \"Quantity\", o.starts AS \"From\", o.ends AS \"Until\" "
+     f"FROM standing_orders o JOIN items i ON i.id = o.item_id WHERE o.party_id IN ({FOUND}) ORDER BY o.starts DESC"),
+     "To deliver every day"),
     ("Home deliveries", None,
      ("SELECT d.number AS \"Bill\", y.address AS \"Address\", y.phone AS \"Phone\" FROM deliveries y "
      f"JOIN documents d ON d.id = y.document_id WHERE d.party_id IN ({FOUND}) OR {same('y.phone', 'd.party_name')} "
@@ -366,7 +378,7 @@ def erase(party_id: UUID, caller: EditRequests):
             raise HTTPException(404, "Not found")
         if party["balance"]:
             raise HTTPException(409, "There is still money to settle with this person. Settle it first.")
-        day = max(today(), party["last"].date() + timedelta(days=366))
+        day = max(today(), party["last"].astimezone(IST).date() + timedelta(days=366))
         caller.db.execute("UPDATE parties SET active = false, erase_on = %s WHERE id = %s", (day, party_id))
         if party["kind"] == "customer":
             set_consent(caller, party_id, False, "erased")

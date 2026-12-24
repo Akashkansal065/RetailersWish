@@ -4,6 +4,7 @@ import { ApiError, get, onSignedOut, post, type Me } from '../api';
 import { RolesPage } from '../pages/Settings';
 import { Safe } from '../problems';
 import { Form, MeContext, Text } from '../ui';
+import '../fonts';
 import '../style.css';
 import { AccountPage, TeamPage } from './Team';
 import { AnnouncementsPage, ProblemsPage, QuestionsPage } from './Support';

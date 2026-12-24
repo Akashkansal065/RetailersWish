@@ -34,6 +34,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <div className="kinds" role="group" aria-label="Kind of shop"><span>What the shop also is</span>
         <label className="check"><input type="checkbox" checked={form.medical} onChange={(e) => set({ medical: e.target.checked })} /> Medical store: prescriptions, loose tablets, medicine register, refill reminders</label>
         <label className="check"><input type="checkbox" checked={form.distributor} onChange={(e) => set({ distributor: e.target.checked })} /> Distributor: beats, field orders, free goods, price lists, loading sheets</label></div>
+      {form.distributor && <label className="check"><input type="checkbox" checked={form.visit_places} onChange={(e) => set({ visit_places: e.target.checked })} /> Note where the phone is when a salesperson visits a customer. Tell your salespeople first. Places are erased after a year.</label>}
       {form.medical && <Pick label="Ask for the doctor and patient on" value={form.rx_ask} onChange={(value) => set({ rx_ask: value as Business['rx_ask'] })}
         options={[['all', 'Every Schedule H, H1 and X medicine (what the law asks)'], ['H1', 'Only Schedule H1 and X']]} />}
       <Pick label="GST scheme" value={form.gst_scheme} onChange={(value) => set({ gst_scheme: value as Business['gst_scheme'] })} options={SCHEMES} />
@@ -44,6 +45,11 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
         hint="The counter shows a QR code with the amount, and bills with dues print one" />
       <Text label="Phone on bills" value={form.phone} onChange={(phone) => set({ phone })} type="tel" pattern="[0-9+ \-]{0,20}" />
       <Text label="Message at the end of a bill" value={form.bill_footer} onChange={(bill_footer) => set({ bill_footer })} maxLength={300} placeholder="Thank you. Please visit again." />
+      <Pick label="Weighing scale labels" value={form.scale_prefix} onChange={(scale_prefix) => set({ scale_prefix })}
+        options={[['', 'The shop has no label scale'], ...[21, 22, 23, 24, 25, 26, 27, 28, 29].map((one): [string, string] => [String(one), `Labels start with ${one}`])]} />
+      {form.scale_prefix && <Pick label="The label holds" value={form.scale_holds} onChange={(value) => set({ scale_holds: value as Business['scale_holds'] })}
+        options={[['weight', 'The weight in grams'], ['price', 'The price, up to ₹999.99']]} />}
+      {form.scale_prefix && <p className="quiet">Set the scale to print EAN-13: {form.scale_prefix}, five digits for the item, and five for the {form.scale_holds}. Then give each item its scale code under Items.</p>}
       <Field label="Largest discount without special permission (%)">
         <NumberInput places={0} value={form.discount_limit} onChange={(value) => set({ discount_limit: value ?? 0 })} required />
       </Field>
@@ -64,9 +70,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places });
       setSaved(true);
       onSaved();
     }}>
@@ -76,7 +82,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   );
 }
 
-interface Store { id: string; name: string; address: string; city: string; pincode: string; drug_licence: string; pharmacist: string; fssai: string }
+interface Store { id: string; name: string; address: string; city: string; pincode: string; drug_licence: string; pharmacist: string; fssai: string; drug_licence_until: string | null; fssai_until: string | null }
 
 export function StorePage({ onStores }: { onStores: () => void }) {
   const [adding, setAdding] = useState(false);
@@ -101,6 +107,8 @@ function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onS
   const licence = (label: string, field: keyof typeof licences, hint?: string) => (
     <Text label={label} value={licences[field]} onChange={(value) => setLicences({ ...licences, [field]: value })} maxLength={120} hint={hint} />
   );
+  const [ends, setEnds] = useState({ drug_licence_until: store?.drug_licence_until ?? '', fssai_until: store?.fssai_until ?? '' });
+  const until = (label: string, field: keyof typeof ends) => <Field label={label} hint="The page “Today” warns 60 days before"><input type="date" value={ends[field]} onChange={(event) => setEnds({ ...ends, [field]: event.target.value })} /></Field>;
   const [name, setName] = useState(store?.name ?? '');
   const [address, setAddress] = useState(store?.address ?? '');
   const [city, setCity] = useState(store?.city ?? '');
@@ -112,13 +120,15 @@ function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onS
       <Field label="Address on bills"><textarea value={address} maxLength={500} rows={4} onChange={(e) => setAddress(e.target.value)} /></Field>
       <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} hint="For e-way bills" />
         <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" /></div>
-      {(me.medical || licences.drug_licence) && <>{licence('Drug licence numbers', 'drug_licence', 'Printed on every bill, such as 20B-12345, 21B-12346')}{licence('Registered pharmacist', 'pharmacist', 'Name and registration number')}</>}
+      {(me.medical || licences.drug_licence) && <>{licence('Drug licence numbers', 'drug_licence', 'Printed on every bill, such as 20B-12345, 21B-12346')}{until('Drug licences valid until', 'drug_licence_until')}{licence('Registered pharmacist', 'pharmacist', 'Name and registration number')}</>}
       {licence('FSSAI licence number', 'fssai', 'For shops that sell food. Printed on bills.')}
+      {licences.fssai && until('FSSAI licence valid until', 'fssai_until')}
     </fieldset>
   );
   if (!edit) return fields;
   return <Form save={async () => {
-    await (store ? patch(`stores/${store.id}`, { name, address, city, pincode, ...licences }) : post('stores', { name, address, city, pincode, ...licences }));
+    const body = { name, address, city, pincode, ...licences, drug_licence_until: ends.drug_licence_until || null, fssai_until: ends.fssai_until || null };
+    await (store ? patch(`stores/${store.id}`, body) : post('stores', body));
     setSaved(true);
     onSaved();
   }}>{fields}{saved && <p className="good" role="status">Saved.</p>}</Form>;
@@ -319,7 +329,7 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 // ---- Change history ----
 
 export interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
-const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on' };
+const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
 const HIDDEN = new Set(['google_sub', 'email_verified_at', 'phone_verified_at', 'invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name', 'addons']);
 const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut']);

@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react';
 import { post } from '../api';
 import { asAddress, backFromGoogle, CodeForm, GoogleLink, loadProof, type Proof, type Ways } from '../codes';
-import { Dialog, Form, Loading, Page, Problem, Tag, Text, useAction, useLoad, useMe } from '../ui';
+import { chooseLanguage, language, LANGUAGES } from '../language';
+import { Dialog, Form, Loading, Page, Pick, Problem, Tag, Text, useAction, useLoad, useMe } from '../ui';
 import { MyDataDialog } from './Privacy';
 
 interface Login {
-  email: string | null; email_proven: boolean; phone: string | null; phone_proven: boolean; google_email: string | null;
+  email: string | null; email_proven: boolean; phone: string | null; phone_proven: boolean; google_email: string | null; daily_summary: boolean;
   has_password: boolean; fresh: boolean; ways: Ways; // fresh: signed in with a code or Google a moment ago
 }
 type Kind = 'email' | 'phone' | 'google';
 const LABELS = { email: 'Email', phone: 'Mobile number', google: 'Google' };
 
 export function AccountPage() {
-  const { me } = useMe();
+  const { me, can } = useMe();
+  const summary = useAction();
   const { data, error, reload } = useLoad<Login>('me/login');
   const [adding, setAdding] = useState<'email' | 'phone'>();
   const [removing, setRemoving] = useState<Kind>();
@@ -42,10 +44,17 @@ export function AccountPage() {
             <span>{data.google_email ?? <span className="quiet">Not connected</span>}</span>
             <span className="actions">{data.google_email ? <button onClick={() => setRemoving('google')}>Disconnect</button> : <GoogleLink then="account">Connect</GoogleLink>}</span></div>}
           {!data.email && !data.phone && !Object.values(data.ways).some(Boolean) && <p className="quiet">You sign in with your username and password.</p>}
+          {can('reports.sales.view') && !me.store_id && <><h2>The day's figures by email</h2>
+            {data.email_proven && data.ways.email ? <label className="check"><input type="checkbox" checked={data.daily_summary} disabled={summary.busy}
+              onChange={(event) => { const on = event.target.checked; void summary.run(async () => { await post('me/summary', { on }); reload(); }); }} /> Every evening after 9, to {data.email}</label>
+              : <p className="quiet">{data.ways.email ? 'Add and confirm your email address above first.' : 'This needs email to be set up by the service.'}</p>}<Problem text={summary.error} /></>}
           <h2>Password</h2>
           <ChangePassword login={data} onSaved={reload} />
         </>}
       </div>
+      <div className="card narrow"><h2>Language</h2>
+        <Pick label="Language of this device" value={language()} onChange={chooseLanguage} options={Object.entries(LANGUAGES)} />
+        <p className="quiet">The menu and the everyday screens. Longer explanations and printed bills stay in English.</p></div>
       <div className="card narrow"><h2>Your personal data</h2><p>See what is kept about you.</p><button onClick={() => setMine(true)}>What we hold about you</button></div>
       {mine && <MyDataDialog onClose={() => setMine(false)} />}
       {data && adding && <AddAddress kind={adding} login={data} onClose={close} onSaved={saved} />}

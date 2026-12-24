@@ -32,6 +32,9 @@ Schedule = Annotated[
     Literal["", "H", "H1", "X"],
     BeforeValidator(lambda value: value.strip().upper() if isinstance(value, str) else value),
 ]
+ScaleCode = Annotated[
+    str, BeforeValidator(lambda value: str(value).strip().zfill(5)), StringConstraints(pattern=r"^[0-9]{5}$")
+] | None
 Pack = Annotated[int, Field(ge=1, le=100)]  # how many a strip holds, when they are sold loose
 Count = Annotated[int, Field(ge=0, le=100_000)]
 
@@ -65,6 +68,7 @@ class NewItem(BaseModel):
     schedule: Schedule = ""
     pack: Pack = 1
     rack: Label = ""
+    scale_code: ScaleCode = None  # the number of this item in a weighing scale
     case_size: Count = 0
     scheme_buy: Count = 0  # buy this many and get scheme_free more at no price
     scheme_free: Count = 0
@@ -97,6 +101,7 @@ class ItemEdit(BaseModel):
     schedule: Schedule = None
     pack: Pack = None
     rack: Label = None
+    scale_code: ScaleCode = None
     case_size: Count = None
     scheme_buy: Count = None
     scheme_free: Count = None
@@ -118,9 +123,9 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
         f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
         "       i.tracks_batches, i.tracks_serials, i.warranty_months, i.is_service, i.online, "
-        "       i.salt, i.schedule, i.pack, i.rack, i.case_size, i.scheme_buy, i.scheme_free, "
-        f"      i.active{extra} "
-        "FROM items i LEFT JOIN ("
+        "       i.salt, i.schedule, i.pack, i.rack, i.scale_code, i.case_size, i.scheme_buy, i.scheme_free, "
+        f"      i.active, extract(epoch FROM f.changed_at)::bigint AS photo{extra} "
+        "FROM items i LEFT JOIN item_photos f ON f.item_id = i.id LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_totals GROUP BY item_id"
         ") s ON s.item_id = i.id WHERE i.active OR NOT %s ORDER BY i.name", (active_only,),
     ).fetchall()
@@ -167,7 +172,7 @@ def add_item(body: NewItem, caller: EditItems):
     try:
         insert_item(caller, body)
     except UniqueViolation:
-        raise HTTPException(409, "Another item has this name, barcode, or size and colour") from None
+        raise HTTPException(409, "Another item has this name, barcode, scale code, or size and colour") from None
     except CheckViolation:
         raise HTTPException(422, "A size or colour needs a style name") from None
     return {"id": body.id}
@@ -193,7 +198,7 @@ def add_items(body: NewItems, caller: EditItems):
         try:
             insert_item(caller, item)
         except UniqueViolation:
-            raise HTTPException(409, f"{item.name}: another item has this name, barcode, or "
+            raise HTTPException(409, f"{item.name}: another item has this name, barcode, scale code, or "
                                 "size and colour. Nothing was saved.") from None
         except CheckViolation:
             raise HTTPException(422, "A size or colour needs a style name") from None
@@ -232,7 +237,7 @@ def edit_item(item_id: UUID, body: ItemEdit, caller: EditItems):
     try:
         edit_one(caller, item_id, body)
     except UniqueViolation:
-        raise HTTPException(409, "Another item has this name, barcode, or size and colour") from None
+        raise HTTPException(409, "Another item has this name, barcode, scale code, or size and colour") from None
     except CheckViolation:
         raise HTTPException(422, "A size or colour needs a style name") from None
 
@@ -289,7 +294,7 @@ COLUMNS = {
     "wholesale price": "wholesale_price", "wholesale from": "wholesale_qty",
     "style": "style", "size": "size", "colour": "colour", "color": "colour",
     "salt": "salt", "composition": "salt", "schedule": "schedule", "tablets in a strip": "pack",
-    "rack": "rack", "units in a case": "case_size", "scheme buy": "scheme_buy",
+    "rack": "rack", "scale code": "scale_code", "units in a case": "case_size", "scheme buy": "scheme_buy",
     "scheme free": "scheme_free", "company": "brand",
 }
 SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000,

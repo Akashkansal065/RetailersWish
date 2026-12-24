@@ -25,7 +25,7 @@ def test_online_page_shows_only_what_the_shop_opened(shop, other_shop):
     shop.ok("PATCH", "/api/business", json={"online": "chosen", "online_note": "Free delivery"})
     page = visitor.get(path).json()
     assert [one["name"] for one in page["items"]] == ["Soap"]
-    assert set(page["items"][0]) == {"id", "name", "unit", "price", "mrp", "category", "brand", "style", "size", "colour", "available"}
+    assert set(page["items"][0]) == {"id", "name", "unit", "price", "mrp", "category", "brand", "style", "size", "colour", "available", "photo"}
     assert page["items"][0]["available"] is True
     assert visitor.get(f"/api/shop/{other_shop.code}").status_code == 404
     first = order((soap, 2000))

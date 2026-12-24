@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from psycopg import Connection
 from pydantic import BaseModel, Field, StringConstraints
 
+from app import pay
 from app.core import Caller, between, lock, needs
 from app.db import transaction
 from app.fields import Note, Qty, ShopCode
@@ -38,11 +39,12 @@ def enter_shop(db: Connection, code: str) -> UUID:
 def shop_page(code: ShopCode, request: Request):
     with transaction(request.app.state.pool) as db:
         enter_shop(db, code)
-        shop = db.execute("SELECT name, phone, online_note AS note FROM businesses").fetchone()
+        shop = db.execute("SELECT id, name, phone, online_note AS note, online_pay AS pay FROM businesses").fetchone()
+        shop["pay"] = bool(shop["pay"] and pay.keys(db, shop.pop("id")))
         shop["items"] = db.execute(
             "SELECT i.id, i.name, i.unit, i.price, i.mrp, i.category, i.brand, i.style, i.size, i.colour, "
-            "  (i.is_service OR coalesce(m.qty, 0) > 0) AS available "
-            "FROM items i CROSS JOIN businesses b LEFT JOIN (SELECT item_id, sum(qty) AS qty "
+            "  (i.is_service OR coalesce(m.qty, 0) > 0) AS available, extract(epoch FROM f.changed_at)::bigint AS photo "
+            "FROM items i CROSS JOIN businesses b LEFT JOIN item_photos f ON f.item_id = i.id LEFT JOIN (SELECT item_id, sum(qty) AS qty "
             f"  FROM stock_totals GROUP BY item_id) m ON m.item_id = i.id WHERE {SOLD} "
             "ORDER BY i.category = '', i.category, i.name"
         ).fetchall()
@@ -101,12 +103,76 @@ def send_order(code: ShopCode, body: OnlineOrder, request: Request):
     return {"total": total}
 
 
+# ---- The customer follows an order. Its long random ID is the key, and only the customer has it. ----
+
+STATE = (
+    "coalesce((SELECT s.state FROM online_steps s WHERE s.order_id = o.id ORDER BY s.seq DESC LIMIT 1), "
+    "  (SELECT e.kind FROM online_order_ends e WHERE e.order_id = o.id), 'new')"
+)
+
+
+@router.get("/api/shop/{code}/orders/{order_id}")
+def follow(code: ShopCode, order_id: UUID, request: Request):
+    with transaction(request.app.state.pool) as db:
+        business = enter_shop(db, code)
+        order = db.execute(
+            f"SELECT o.lines, o.total, o.at, {STATE} AS state FROM online_orders o "
+            "WHERE o.id = %s AND o.at > now() - interval '90 days'", (order_id,)).fetchone()
+        if not order:
+            raise HTTPException(404, "There is no such order")
+        shop = db.execute("SELECT name, phone, online_pay FROM businesses").fetchone()
+        held = pay.keys(db, business)
+        asked = db.execute(
+            "SELECT * FROM payment_requests WHERE order_id = %s ORDER BY at DESC FOR UPDATE", (order_id,)).fetchall()
+        paid = any(pay.came(db, held, one) for one in asked)
+    return {**order, "shop": shop["name"], "phone": shop["phone"], "paid": paid,
+            "can_pay": bool(held and shop["online_pay"] and not paid and order["total"] >= 100
+                            and order["state"] not in ("declined", "delivered"))}
+
+
+@router.post("/api/shop/{code}/orders/{order_id}/pay")
+def pay_order(code: ShopCode, order_id: UUID, request: Request):
+    with transaction(request.app.state.pool) as db:
+        business = enter_shop(db, code)
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{business}:{order_id}",))
+        order = db.execute(
+            f"SELECT o.total, {STATE} AS state FROM online_orders o WHERE o.id = %s AND o.at > now() - interval '90 days'",
+            (order_id,)).fetchone()
+        shop = db.execute("SELECT name, online_pay FROM businesses").fetchone()
+        held = pay.keys(db, business)
+        if not order or not held or not shop["online_pay"] or order["state"] in ("declined", "delivered"):
+            raise HTTPException(409, "This order cannot be paid here. Please call the shop.")
+        old = db.execute("SELECT * FROM payment_requests WHERE order_id = %s", (order_id,)).fetchone()
+        if old:  # One order has one link, so nobody pays twice.
+            if pay.came(db, held, old):
+                raise HTTPException(409, "This order is paid already")
+            return {"link": old["link"]}
+        back = f"{pay.home(request)}/#/order/{code}/{order_id}"
+        return {"link": pay.ask_for(db, business, held, "online", order["total"], f"Order at {shop['name']}", back, order_id)}
+
+
+class OrderStep(BaseModel):
+    state: Literal["packed", "on_the_way", "delivered"]
+
+
+@router.post("/api/online-orders/{order_id}/steps", status_code=204)
+def step(order_id: UUID, body: OrderStep, caller: Edit):
+    if not caller.db.execute(
+        "SELECT 1 FROM online_order_ends WHERE order_id = %s AND kind = 'taken'", (order_id,)
+    ).fetchone():
+        raise HTTPException(409, "Take the order first")
+    caller.db.execute(
+        "INSERT INTO online_steps (business_id, order_id, state, user_id) VALUES (%s, %s, %s, %s)",
+        (caller.business_id, order_id, body.state, caller.user_id))
+
+
 @router.get("/api/online-orders")
 def online_orders(start: date, end: date, caller: See):
     """Orders that nobody has answered, and those of this period."""
     return caller.db.execute(
         "SELECT o.id, o.name, o.phone, o.address, o.note, o.lines, o.total, o.at, "
-        "       coalesce(e.kind, 'new') AS state, u.name AS by "
+        f"      {STATE} AS state, u.name AS by, "
+        "       EXISTS (SELECT FROM payment_requests q WHERE q.order_id = o.id AND q.paid_at IS NOT NULL) AS paid "
         "FROM online_orders o LEFT JOIN online_order_ends e ON e.order_id = o.id "
         "LEFT JOIN users u ON u.id = e.user_id "
         "WHERE e.order_id IS NULL OR (o.at >= %s AND o.at < %s) "

@@ -1,14 +1,16 @@
 """Payments, expenses, cash closing and the day book."""
 
-from datetime import date
+from calendar import monthrange
+from datetime import date, timedelta
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
-from app.core import Caller, between, every_store, lock, needs, one_store
-from app.fields import Name, Note, Paise
+from app.core import Caller, between, every_store, lock, locked_until, needs, one_store, today
+from app.fields import Gstin, Name, Note, Paise
+from app.taxes import inside, on_top
 
 router = APIRouter()
 
@@ -42,55 +44,177 @@ def reverse_money(caller: Caller, entry: dict) -> None:
 
 # ---- Expenses ----
 
+NOT_COSTS = ("Cash taken by owner", "Cash put in the bank")
+
+
+class ExpenseTax(BaseModel):
+    """The GST on the bill for an expense."""
+
+    supplier: Name
+    gstin: Gstin | None = None
+    bill_number: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    bill_day: date
+    gst_bp: Annotated[int, Field(gt=0, le=10000)]
+    interstate: bool = False
+    reverse: bool = False  # The shop pays the tax to the government instead of to the supplier.
+    claim: bool = True
+
 
 class Expense(BaseModel):
     id: UUID
     method: Method
-    amount: Annotated[Paise, Field(gt=0)]
+    amount: Annotated[Paise, Field(gt=0)]  # what was paid
     category: Name
     note: Note = ""
+    tax: ExpenseTax | None = None
+
+
+NOT_CANCELLED = "NOT EXISTS (SELECT FROM money_entries r WHERE r.reverses = m.id)"
 
 
 @router.get("/api/expenses")
 def expenses(start: date, end: date, caller: Annotated[Caller, needs("money.expenses.view")]):
     return caller.db.execute(
         "SELECT m.id, m.at, m.method, -m.amount AS amount, m.category, m.note, u.name AS by, "
-        "       s.name AS store, EXISTS (SELECT FROM money_entries r WHERE r.reverses = m.id) AS cancelled "
+        f"      s.name AS store, NOT {NOT_CANCELLED} AS cancelled, t.supplier, t.gstin, t.bill_number, "
+        "       t.bill_day, t.gst_bp, t.cgst + t.sgst + t.igst AS gst, t.claimed, t.reverse "
         "FROM money_entries m JOIN users u ON u.id = m.user_id JOIN stores s ON s.id = m.store_id "
+        "LEFT JOIN expense_taxes t ON t.entry_id = m.id "
         "WHERE m.kind = 'expense' AND m.at >= %s AND m.at < %s ORDER BY m.seq DESC",
         between(start, end),
     ).fetchall()
 
 
+def tax_row(caller: Caller, body: Expense) -> dict | None:
+    if not (tax := body.tax):
+        return None
+    scheme = caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()["gst_scheme"]
+    if body.category in NOT_COSTS:
+        raise HTTPException(422, "Moving money has no GST")
+    if scheme == "unregistered":
+        raise HTTPException(422, "Only a shop that is registered for GST can enter this")
+    if tax.bill_day > today():
+        raise HTTPException(422, "The date of the bill is in the future")
+    if not tax.reverse and not tax.gstin:
+        raise HTTPException(422, "Enter the supplier's GSTIN. Without it there is no GST to enter.")
+    sums = (on_top if tax.reverse else inside)(body.amount, tax.gst_bp, tax.interstate)
+    last = locked_until(caller)
+    return {
+        "supplier": tax.supplier, "gstin": tax.gstin, "bill_number": tax.bill_number, "bill_day": tax.bill_day,
+        # That month's GST may be filed already, so a late bill counts from today.
+        "tax_day": today() if last and tax.bill_day <= last else tax.bill_day,
+        "gst_bp": tax.gst_bp, **sums._asdict(), "claimed": tax.claim and scheme == "regular", "reverse": tax.reverse,
+    }
+
+
 @router.post("/api/expenses", status_code=204)
 def add_expense(body: Expense, caller: Annotated[Caller, needs("money.expenses.edit")]):
+    enter_expense(caller, one_store(caller), body)
+
+
+def enter_expense(caller: Caller, store: UUID, body: Expense) -> None:
     lock(caller, body.id)
     with every_store(caller):
         old = caller.db.execute(
-            "SELECT method, -amount AS amount, category, note FROM money_entries WHERE id = %s",
+            "SELECT m.method, -m.amount AS amount, m.category, m.note, t.supplier, t.gstin, t.bill_number, t.bill_day, "
+            "  t.gst_bp, t.reverse FROM money_entries m LEFT JOIN expense_taxes t ON t.entry_id = m.id WHERE m.id = %s",
             (body.id,),
         ).fetchone()
     if old:
-        if old != body.model_dump(exclude={"id"}):
+        asked = body.model_dump()
+        asked |= asked["tax"] or {}
+        if any(value != asked.get(key) for key, value in old.items()):
             raise HTTPException(409, "Something different was already saved with this ID")
         return
+    tax = tax_row(caller, body)
     record(
-        caller, one_store(caller), body.method, -body.amount, "expense",
+        caller, store, body.method, -body.amount, "expense",
         id=body.id, category=body.category, note=body.note,
     )
+    if tax:
+        values = {"entry_id": body.id, "business_id": caller.business_id, **tax}
+        caller.db.execute(
+            f"INSERT INTO expense_taxes ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
+            list(values.values()),
+        )
 
 
 @router.post("/api/expenses/{expense_id}/cancel", status_code=204)
 def cancel_expense(expense_id: UUID, caller: Annotated[Caller, needs("money.expenses.edit")]):
     lock(caller, expense_id)
     entry = caller.db.execute(
-        "SELECT m.*, EXISTS (SELECT FROM money_entries r WHERE r.reverses = m.id) AS cancelled "
+        f"SELECT m.*, NOT {NOT_CANCELLED} AS cancelled "
         "FROM money_entries m WHERE m.id = %s AND m.kind = 'expense'", (expense_id,),
     ).fetchone()
     if not entry:
         raise HTTPException(404, "Not found")
     if not entry["cancelled"]:
         reverse_money(caller, entry)
+
+
+# ---- Expenses that repeat every month ----
+
+
+class Repeating(BaseModel):
+    id: UUID
+    category: Name
+    amount: Annotated[Paise, Field(gt=0)]
+    method: Method
+    note: Note = ""
+    day: Annotated[int, Field(ge=1, le=31)]
+
+
+def next_time(day: int, after: date) -> date:
+    """The next date with this day of the month, or the last day of a shorter month."""
+    month = after.replace(day=1)
+    while True:
+        found = month.replace(day=min(day, monthrange(month.year, month.month)[1]))
+        if found > after:
+            return found
+        month = (month + timedelta(days=32)).replace(day=1)
+
+
+@router.get("/api/repeating-expenses")
+def repeating(caller: Annotated[Caller, needs("money.expenses.view")]):
+    return caller.db.execute(
+        "SELECT r.id, r.category, r.amount, r.method, r.note, r.day, r.next_on, s.name AS store "
+        "FROM repeating_expenses r JOIN stores s ON s.id = r.store_id WHERE r.active ORDER BY r.next_on, r.category"
+    ).fetchall()
+
+
+@router.post("/api/repeating-expenses", status_code=204)
+def add_repeating(body: Repeating, caller: Annotated[Caller, needs("money.expenses.edit")]):
+    """The first one enters itself on the next such day, today included."""
+    caller.db.execute(
+        "INSERT INTO repeating_expenses (id, business_id, store_id, category, amount, method, note, day, next_on, user_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+        (body.id, caller.business_id, one_store(caller), body.category, body.amount, body.method, body.note,
+         body.day, next_time(body.day, today() - timedelta(days=1)), caller.user_id),
+    )
+
+
+@router.post("/api/repeating-expenses/{expense_id}/stop", status_code=204)
+def stop_repeating(expense_id: UUID, caller: Annotated[Caller, needs("money.expenses.edit")]):
+    if not caller.db.execute(
+        "UPDATE repeating_expenses SET active = false WHERE id = %s", (expense_id,)
+    ).rowcount:
+        raise HTTPException(404, "Not found")
+
+
+def enter_repeating(caller: Caller) -> int:
+    """Enter what has come due. The nightly jobs run this, and running it twice changes nothing."""
+    due = caller.db.execute(
+        "SELECT * FROM repeating_expenses WHERE active AND next_on <= %s FOR UPDATE", (today(),)
+    ).fetchall()
+    for one in due:
+        day = one["next_on"]
+        while day <= today():  # After a pause every month that was missed is entered.
+            enter_expense(caller, one["store_id"], Expense(
+                id=uuid5(one["id"], str(day)), method=one["method"], amount=one["amount"], category=one["category"],
+                note=f"{one['note']} (monthly, due {day:%d-%m-%Y})".strip()[:300]))
+            day = next_time(one["day"], day)
+        caller.db.execute("UPDATE repeating_expenses SET next_on = %s WHERE id = %s", (day, one["id"]))
+    return len(due)
 
 
 # ---- Cash closing ----

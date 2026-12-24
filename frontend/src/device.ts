@@ -5,7 +5,7 @@ import type { Offer } from './offers';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
 export interface CounterData {
-  business: Business; store: { id: string; name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string }; items: Item[]; customers: Customer[];
+  business: Business; store: { id: string; name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string }; items: Item[]; customers: Customer[]; levels?: { id: string; name: string }[];
   salespeople?: { id: string; name: string }[]; offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
   price_lists?: PriceList[]; doctors?: Doctor[];
   last_seq: { year: string; seq: number };

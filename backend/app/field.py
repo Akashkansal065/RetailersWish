@@ -168,6 +168,19 @@ def last_goods(party_id: UUID, caller: Go):
     ).fetchall()
 
 
+class Spot(BaseModel):
+    """Where the phone was. The shop has to turn this on, and the browser asks the person."""
+
+    lat: Annotated[float, Field(ge=-90, le=90)]
+    lng: Annotated[float, Field(ge=-180, le=180)]
+    within: Annotated[int, Field(ge=0, le=1_000_000)]  # metres
+
+
+def spot(caller: Caller, body: BaseModel) -> dict:
+    on = caller.db.execute("SELECT visit_places FROM businesses").fetchone()["visit_places"]
+    return body.spot.model_dump() if on and body.spot else {}
+
+
 class Wanted(BaseModel):
     item_id: UUID
     qty: Qty
@@ -179,6 +192,7 @@ class FieldOrder(BaseModel):
     due: date | None = None
     note: Note = ""
     lines: Annotated[list[Wanted], Field(min_length=1, max_length=500)]
+    spot: Spot | None = None
 
 
 @router.post("/api/field/orders", status_code=201)
@@ -211,7 +225,7 @@ def take_order(body: FieldOrder, caller: Go):
         id=body.id, kind="order", party_id=body.party_id, due=body.due, note=body.note, lines=lines,
         salesperson_id=customer["salesperson"],
     ))
-    add_visit(caller, body.id, customer, "order", order_id=body.id)
+    add_visit(caller, body.id, customer, "order", order_id=body.id, **spot(caller, body))
     return saved
 
 
@@ -231,18 +245,19 @@ class Visit(BaseModel):
     party_id: UUID
     result: Literal["no_order", "closed"]
     note: Note = ""
+    spot: Spot | None = None
 
 
 @router.post("/api/field/visits", status_code=204)
 def note_visit(body: Visit, caller: Go):
-    add_visit(caller, body.id, my_customer(caller, body.party_id), body.result, note=body.note)
+    add_visit(caller, body.id, my_customer(caller, body.party_id), body.result, note=body.note, **spot(caller, body))
 
 
 @router.get("/api/visits")
 def visits(start: date, end: date, caller: See):
     """Everyone's visits, with what each order was worth."""
     return caller.db.execute(
-        "SELECT v.id, v.at, v.result, v.note, p.name AS customer, coalesce(b.name, '') AS beat, "
+        "SELECT v.id, v.at, v.result, v.note, v.lat, v.lng, v.within, p.name AS customer, coalesce(b.name, '') AS beat, "
         "  coalesce(s.name, u.name) AS salesperson, o.number, coalesce(o.total, 0) AS total "
         "FROM field_visits v JOIN parties p ON p.id = v.party_id JOIN users u ON u.id = v.user_id "
         "LEFT JOIN beats b ON b.id = p.beat_id LEFT JOIN salespeople s ON s.id = v.salesperson_id "

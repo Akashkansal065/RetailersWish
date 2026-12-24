@@ -37,6 +37,7 @@ class NewOffer(BaseModel):
     starts: date
     ends: date | None = None
     items: Annotated[list[OfferItem], Field(max_length=2000)] = []
+    level_id: UUID | None = None  # only for members of this level
 
     @model_validator(mode="after")
     def fits_together(self):
@@ -69,7 +70,7 @@ class OfferEdit(BaseModel):
 
 OFFERS = (
     "SELECT o.id, o.name, o.kind, o.scope, o.scope_name, o.value, o.buy, o.get, o.spend, "
-    "       o.starts, o.ends, o.active, coalesce((SELECT json_agg(json_build_object("
+    "       o.starts, o.ends, o.active, o.level_id, coalesce((SELECT json_agg(json_build_object("
     "         'item_id', i.item_id, 'qty', i.qty) ORDER BY i.item_id) "
     "         FROM offer_items i WHERE i.offer_id = o.id), '[]') AS items "
 )
@@ -97,6 +98,10 @@ def add_offer(body: NewOffer, caller: Annotated[Caller, needs("billing.offers.ed
     lock(caller, body.id)
     if caller.db.execute("SELECT 1 FROM offers WHERE id = %s", (body.id,)).fetchone():
         return
+    if body.level_id and not caller.db.execute(
+        "SELECT 1 FROM member_levels WHERE id = %s", (body.level_id,)
+    ).fetchone():
+        raise HTTPException(404, "No such member level")
     values = body.model_dump(exclude={"items"}) | {"business_id": caller.business_id}
     caller.db.execute(
         f"INSERT INTO offers ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
@@ -264,11 +269,20 @@ def best_offers(lines: list[dict], offers: list[dict]) -> list[list[tuple[str, i
     return result
 
 
-def offers_problem(caller: Caller, claimed: dict[UUID, int], lines: list[dict], at: datetime) -> str:
+def for_member(offers: list[dict], customer: dict | None, day: date) -> list[dict]:
+    """Leaves out the offers of member levels that this customer does not have on this day."""
+    level = customer and (not customer["member_until"] or customer["member_until"] >= day) and customer["level_id"]
+    return [one for one in offers if not one["level_id"] or one["level_id"] == level]
+
+
+def offers_problem(
+    caller: Caller, claimed: dict[UUID, int], lines: list[dict], at: datetime, customer: dict | None = None,
+) -> str:
     """Whether the counter gave more than the offers of that day allow."""
     if not claimed:
         return ""
-    allowed = best_offers(lines, running(caller, at.astimezone(IST).date()))
+    day = at.astimezone(IST).date()
+    allowed = best_offers(lines, for_member(running(caller, day), customer, day))
     most = sum(amount for line in allowed for _, amount in line)
     return "" if sum(claimed.values()) <= most else "Offers differ from the current ones"
 

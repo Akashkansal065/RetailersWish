@@ -62,7 +62,12 @@ Open `https://panel.example.com` and sign in.
      take several days.
    - *Google:* in Google Cloud, under Google Auth Platform, make a client of the type "Web
      application" with the redirect address that this page shows, and publish the app.
-6. **Our team:** a login and a role for everyone who helps you. "Viewer" can only look.
+6. **Assistant**, optional: an API key from [Anthropic](https://platform.claude.com). It costs you money for each
+   question and each bill that it reads: a shop may ask 50 questions and read 60 bills a day, which
+   `A_DAY` in `backend/app/assistant.py` sets. The model needs an account that allows 30 days of data retention.
+7. **GST provider**, optional: the address, client ID, client secret and public key from a GST Suvidha
+   Provider, to send e-invoices without a file. Use its sandbox first.
+8. **Our team:** a login and a role for everyone who helps you. "Viewer" can only look.
 
 Shops then sign up at `https://shop.example.com`. You can also add one in the panel, or
 without a trial and without an end:
@@ -93,6 +98,12 @@ counter with `--kiosk-printing` and make the bill printer the default printer.
 
 Any USB or Bluetooth scanner that works as a keyboard and sends Enter after the
 code will do. Most are sold set up this way.
+
+### Messages that go out by themselves
+
+A shop that wants bills and reminders on WhatsApp needs its own WhatsApp Business account with Meta, and three
+message templates that Meta approves. The page "Connections" in the shop shows the exact texts. The `jobs`
+service sends them. `docker compose logs jobs` says how many went out, and "Connections" shows what failed.
 
 ## Backups
 
@@ -186,6 +197,9 @@ docker compose up -d --build
 
 Counters keep billing while the server restarts. An open counter gets the new
 version the next time its page is opened.
+
+A server from before the `jobs` service existed gets it with the same command. Roles other than Owner do not
+have the new tabs until somebody gives them under "Roles and permissions".
 
 A server that was set up before the panel existed first needs `PANEL_DOMAIN`,
 `PANEL_PASSWORD` and `SECRETS_KEY` in its `.env`, made as under "Install". Its shops go on

@@ -1,0 +1,169 @@
+import { useState } from 'react';
+import { Bars } from '../charts';
+import { day, isoDay, packs, rupees, STATES } from '../format';
+import {
+  Amount, Dialog, lastMonth, Loading, matches, Page, PeriodPick, Pick, query, Table, Tag, Tile, useLoad, useMe,
+} from '../ui';
+
+interface Trend {
+  days: { day: string; total: number }[]; months: { day: string; total: number }[]; best: { label: string; total: number }[];
+  this_month: number; last_month: number; last_year: number;
+}
+const monthName = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+function Change({ now, before }: { now: number; before: number }) {
+  if (before <= 0) return <small>Nothing to compare with</small>;
+  const change = Math.round((now - before) * 100 / before);
+  return <small>{change >= 0 ? `▲ ${change}% more` : `▼ ${-change}% less`} this month</small>;
+}
+
+export function TrendCharts() {
+  const { data, error } = useLoad<Trend>('reports/trend');
+  if (!data) return <Loading error={error} />;
+  return <>
+    <h2>How sales are going</h2>
+    <div className="tiles">
+      <Tile label="This month so far">{rupees(data.this_month)}</Tile>
+      <Tile label="Same days last month">{rupees(data.last_month)}<Change now={data.this_month} before={data.last_month} /></Tile>
+      <Tile label="Same days last year">{rupees(data.last_year)}<Change now={data.this_month} before={data.last_year} /></Tile>
+    </div>
+    <div className="halves">
+      <Bars title="Sales by day, last 30 days" bars={data.days.map((one, place) => ({ label: day(one.day), value: one.total, short: place % 7 === 1 ? day(one.day).slice(0, 6) : '' }))} />
+      <Bars title="Sales by month" bars={data.months.map((one) => { const label = monthName.format(new Date(one.day)); return { label, value: one.total, short: label.slice(0, 3) }; })} />
+    </div>
+    {data.best.length > 0 && <><h2>Best sellers this month</h2>
+      <Table rows={data.best} rowKey={(row) => row.label} columns={[{ title: 'Item', get: (row) => row.label }, { title: 'Sales', get: (row) => row.total, kind: 'money' }]} /></>}
+  </>;
+}
+
+interface Slow { id: string; name: string; unit: string; category: string; brand: string; pack: number; qty: number; last_sold: string | null; first_in: string; value?: number | null }
+
+export function SlowStockPage() {
+  const { can } = useMe();
+  const [days, setDays] = useState('60');
+  const { data, error } = useLoad<Slow[]>(`reports/slow-stock?days=${days}`);
+  const cost = can('items.cost.view');
+  const value = (data ?? []).reduce((all, row) => all + (row.value ?? 0), 0);
+  return (
+    <Page title="Slow stock">
+      <div className="filters"><Pick label="Not sold for" value={days} onChange={setDays} options={[['30', '30 days'], ['60', '60 days'], ['90', '90 days'], ['180', '6 months'], ['365', '1 year']]} /></div>
+      <p className="quiet">Goods that are in stock and that nobody bought for this long. New goods appear only when they had as long to sell.</p>
+      {!data ? <Loading error={error} /> : <>
+        {cost && data.length > 0 && <div className="tiles"><Tile label="Money in these goods">{rupees(value)}<small>{data.length} items, at cost</small></Tile></div>}
+        <Table rows={data} rowKey={(row) => row.id} name="Slow stock" total={cost} empty="Everything in stock was sold in this time." columns={[
+          { title: 'Item', get: (row) => row.name, show: (row) => <>{row.name}<small>{[row.category, row.brand].filter(Boolean).join(' · ')}</small></> },
+          { title: 'Stock', get: (row) => row.qty, kind: 'qty', show: (row) => packs(row.qty, row.pack, row.unit) },
+          { title: 'Last sold', get: (row) => row.last_sold, kind: 'day', show: (row) => (row.last_sold ? day(row.last_sold) : <Tag tone="warn">Never</Tag>) },
+          { title: 'First came in', get: (row) => row.first_in, kind: 'day' },
+          ...(cost ? [{ title: 'Value at cost', get: (row: Slow) => row.value, kind: 'money' as const }] : []),
+        ]} /></>}
+    </Page>
+  );
+}
+
+interface Offer { supplier: string; price: number; day: string }
+interface Compared { item_id: string; name: string; unit: string; suppliers: Offer[]; last: Offer }
+interface Bought { id: string; number: string; day: string; supplier: string; qty: number; free: number; unit: string; price: number }
+
+export function SupplierPricesPage() {
+  const { data, error } = useLoad<Compared[]>('reports/supplier-prices');
+  const [search, setSearch] = useState('');
+  const [several, setSeveral] = useState(true);
+  const [open, setOpen] = useState<Compared>();
+  let rows = data ?? [];
+  if (search) { const found = new Set(matches(rows.map((row) => ({ id: row.item_id, name: `${row.name} ${row.suppliers.map((one) => one.supplier).join(' ')}` })), search).map((one) => one.id)); rows = rows.filter((row) => found.has(row.item_id)); }
+  if (several) rows = rows.filter((row) => row.suppliers.length > 1);
+  return (
+    <Page title="Supplier prices">
+      <div className="filters">
+        <input type="search" aria-label="Search" placeholder="Item or supplier" value={search} onChange={(event) => setSearch(event.target.value)} />
+        <label className="check"><input type="checkbox" checked={several} onChange={(event) => setSeveral(event.target.checked)} /> Only items with more than one supplier</label>
+      </div>
+      <p className="quiet">The last price of each supplier for one unit, before GST. Discounts and free goods are counted.</p>
+      {!data ? <Loading error={error} /> : (
+        <Table rows={rows} rowKey={(row) => row.item_id} name="Supplier prices" onRow={setOpen} empty="No items to compare. Prices come from the supplier bills." columns={[
+          { title: 'Item', get: (row) => row.name },
+          { title: 'Cheapest', get: (row) => row.suppliers[0].supplier, show: (row) => <>{row.suppliers[0].supplier}<small>{day(row.suppliers[0].day)}</small></> },
+          { title: 'Price', get: (row) => row.suppliers[0].price, kind: 'money' },
+          { title: 'Last bought from', get: (row) => row.last.supplier, show: (row) => <>{row.last.supplier}<small>{day(row.last.day)}</small></> },
+          { title: 'Last price', get: (row) => row.last.price, kind: 'money' },
+          { title: 'More than cheapest', get: (row) => row.last.price - row.suppliers[0].price || null, kind: 'money', show: (row) => row.last.price > row.suppliers[0].price && <Tag tone="warn">{rupees(row.last.price - row.suppliers[0].price)}</Tag> },
+        ]} />
+      )}
+      {open && <Dialog title={open.name} wide onClose={() => setOpen(undefined)}><History id={open.item_id} /></Dialog>}
+    </Page>
+  );
+}
+
+function History({ id }: { id: string }) {
+  const { data, error } = useLoad<Bought[]>(`reports/supplier-prices?item_id=${id}`);
+  if (!data) return <Loading error={error} />;
+  return <Table rows={data} rowKey={(row, place) => `${row.id}${place}`} columns={[
+    { title: 'Date', get: (row) => row.day, kind: 'day' }, { title: 'Supplier', get: (row) => row.supplier }, { title: 'Purchase', get: (row) => row.number },
+    { title: 'Quantity', get: (row) => row.qty, kind: 'qty' }, { title: 'Free', get: (row) => row.free || null, kind: 'qty' }, { title: 'Price of one', get: (row) => row.price, kind: 'money' },
+  ]} />;
+}
+
+interface Taxes { cgst: number; sgst: number; igst: number }
+interface Part extends Taxes { taxable: number }
+interface Sheet3b {
+  outward: Part; without_gst: number; reverse: Part; to_other_states: (Part & { place: string })[];
+  credit: { reverse: Part; other: Part }; to_pay: { cash: Taxes; credit_left: Taxes };
+}
+interface Row extends Partial<Part> { table: string; what: string }
+
+export function GstReturnsPage() {
+  const { data: business, error } = useLoad<{ gst_scheme: string }>('business');
+  if (!business) return <Page title="GST returns"><Loading error={error} /></Page>;
+  if (business.gst_scheme === 'unregistered') return <Page title="GST returns"><p className="quiet">The shop is not registered for GST, so it files no returns.</p></Page>;
+  return business.gst_scheme === 'regular' ? <Gstr3b /> : <Cmp08 />;
+}
+
+const COLUMNS = [
+  { title: 'Table', get: (row: Row) => row.table }, { title: 'What', get: (row: Row) => row.what },
+  { title: 'Taxable value', get: (row: Row) => row.taxable, kind: 'money' as const }, { title: 'IGST', get: (row: Row) => row.igst, kind: 'money' as const },
+  { title: 'CGST', get: (row: Row) => row.cgst, kind: 'money' as const }, { title: 'SGST', get: (row: Row) => row.sgst, kind: 'money' as const },
+];
+
+function Gstr3b() {
+  const [period, setPeriod] = useState(lastMonth);
+  const { data, error } = useLoad<Sheet3b>(`reports/gstr3b?${query(period)}`);
+  const rows: Row[] = data ? [
+    { table: '3.1 (a)', what: 'Sales with GST', ...data.outward }, { table: '3.1 (c)', what: 'Sales without GST', taxable: data.without_gst },
+    { table: '3.1 (d)', what: 'Purchases under reverse charge', ...data.reverse },
+    ...data.to_other_states.map((one) => ({ ...one, table: '3.2', what: `To customers without GSTIN in ${STATES[one.place] ?? one.place}` })),
+    { table: '4 (A)(3)', what: 'Credit for reverse charge', ...data.credit.reverse }, { table: '4 (A)(5)', what: 'All other credit', ...data.credit.other },
+    { table: '6.1', what: 'Left to pay in cash', ...data.to_pay.cash }, { table: '', what: 'Credit left for later months', ...data.to_pay.credit_left },
+  ] : [];
+  return (
+    <Page title="GSTR-3B worksheet">
+      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
+      <div className="warning">This is a worksheet, not a filed return. Claim only what GSTR-2B on the portal shows, so match supplier bills first. Credit from earlier months is not counted here. Ask your accountant before you file.</div>
+      {!data ? <Loading error={error} /> : <Table rows={rows} rowKey={(row) => row.table + row.what} name="GSTR-3B worksheet" columns={COLUMNS} />}
+    </Page>
+  );
+}
+
+function lastQuarter() {
+  const now = isoDay(), start = Math.floor((Number(now.slice(5, 7)) - 1) / 3) * 3;
+  const make = (month: number, date: number) => new Date(Date.UTC(Number(now.slice(0, 4)), month, date)).toISOString().slice(0, 10);
+  return { start: make(start - 3, 1), end: make(start, 0) };
+}
+
+function Cmp08() {
+  const [period, setPeriod] = useState(lastQuarter);
+  const [rate, setRate] = useState<number | null>(100);
+  const { data, error } = useLoad<{ sales: number; cgst: number; sgst: number; reverse: Part; to_pay: number }>(`reports/cmp08?${query(period)}&rate_bp=${rate ?? 0}`);
+  return (
+    <Page title="CMP-08 worksheet">
+      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /><Amount label="Rate %" value={rate} onChange={setRate} /></div>
+      <p className="quiet">For each quarter. Most traders under the composition scheme pay 1%. Ask your accountant about yours, and before you file.</p>
+      {!data ? <Loading error={error} /> : <>
+        <Table rows={[
+          { table: '1', what: 'Sales, less returns', taxable: data.sales, cgst: data.cgst, sgst: data.sgst, igst: 0 },
+          { table: '2', what: 'Purchases under reverse charge', ...data.reverse },
+        ]} rowKey={(row) => row.table} name="CMP-08 worksheet" total columns={COLUMNS} />
+        <div className="tiles"><Tile label="To pay for the period">{rupees(data.to_pay)}</Tile></div></>}
+    </Page>
+  );
+}

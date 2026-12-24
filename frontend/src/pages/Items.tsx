@@ -5,23 +5,24 @@ import { ImportDialog } from '../importing';
 import {
   Amount, Dialog, Form, Loading, matches, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
 } from '../ui';
+import { PhotoBox } from '../photo';
 import { toLabels } from './Labels';
 
 const UNITS = ['PCS', 'KGS', 'GMS', 'LTR', 'MLT', 'MTR', 'PAC', 'BOX', 'DOZ', 'SET', 'PRS', 'BTL'];
 const RATES = ['0', '3', '5', '18', '40'];
 
-export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, onClose }: {
-  item?: Item; barcode?: string; name?: string; onSaved: (item: Item) => void; onClose: () => void;
+export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenHsn = '', gst = 0, mrp: givenMrp = null, onSaved, onClose }: {
+  item?: Item; barcode?: string; name?: string; hsn?: string; gst?: number; mrp?: number | null; onSaved: (item: Item) => void; onClose: () => void;
 }) {
   const { me, can } = useMe();
   const [id] = useState(() => item?.id ?? crypto.randomUUID());
   const [name, setName] = useState(item?.name ?? givenName);
   const [code, setCode] = useState(item?.barcode ?? barcode);
   const [unit, setUnit] = useState(item?.unit ?? 'PCS');
-  const [hsn, setHsn] = useState(item?.hsn ?? '');
-  const [rate, setRate] = useState<number | null>(item?.gst_bp ?? 0);
+  const [hsn, setHsn] = useState(item?.hsn ?? givenHsn);
+  const [rate, setRate] = useState<number | null>(item?.gst_bp ?? gst);
   const [price, setPrice] = useState<number | null>(item?.price ?? null);
-  const [mrp, setMrp] = useState<number | null>(item?.mrp ?? null);
+  const [mrp, setMrp] = useState<number | null>(item?.mrp ?? givenMrp);
   const [cost, setCost] = useState<number | null>(item?.cost ?? null);
   const [low, setLow] = useState<number | null>(item?.low_stock ?? 0);
   const [opening, setOpening] = useState<number | null>(null);
@@ -39,6 +40,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
   const [schedule, setSchedule] = useState<Item['schedule']>(item?.schedule ?? '');
   const [pack, setPack] = useState<number | null>(item?.pack ?? 1);
   const [rack, setRack] = useState(item?.rack ?? '');
+  const [scale, setScale] = useState(item?.scale_code ?? '');
   const [size, setSize] = useState<number | null>(item?.case_size ?? 1);
   const [buy, setBuy] = useState<number | null>(item?.scheme_buy || null);
   const [free, setFree] = useState<number | null>(item?.scheme_free || null);
@@ -54,7 +56,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
     const body = {
       name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
       wholesale_qty: bulk || null, is_service: service, online, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
-      salt, schedule, pack: pack || 1, rack, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0,
+      salt, schedule, pack: pack || 1, rack, scale_code: scale.trim() ? scale.trim().padStart(5, '0') : null, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -104,6 +106,8 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
       </Field2>
       <label className="check"><input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> A service without stock, such as a delivery charge or a repair</label>
       <label className="check"><input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} /> Show on the online page</label>
+      {item && <PhotoBox id={id} version={item.photo ?? null} name={item.name} />}
+      {!item && online && <p className="quiet">Save the item first. Then open it again to add a photo.</p>}
       <details open={batches || serials || Boolean(warranty)}><summary>Expiry dates, serial numbers and warranty</summary>
         <label className="check"><input type="checkbox" checked={batches} onChange={(e) => setBatches(e.target.checked)} /> Comes in batches with an expiry date, or at more than one printed price</label>
         <label className="check"><input type="checkbox" checked={serials} onChange={(e) => setSerials(e.target.checked)} /> Each piece has a serial number or IMEI</label>
@@ -122,8 +126,9 @@ export function ItemForm({ item, barcode = '', name: givenName = '', onSaved, on
           <Amount label="Everyone gets it from this quantity" places={3} value={bulk} onChange={setBulk} hint="Empty means only wholesale customers" />
         </Field2>
       </details>
-      <details open={Boolean(more.style)}><summary>Category, brand, size, colour and rack</summary>
-        <Field2>{extra('Category', 'category')}{!me.medical && extra('Brand', 'brand')}<Text label="Rack or shelf" value={rack} onChange={setRack} maxLength={30} /></Field2>
+      <details open={Boolean(more.style)}><summary>Category, brand, size, colour, rack and scale</summary>
+        <Field2>{extra('Category', 'category')}{!me.medical && extra('Brand', 'brand')}<Text label="Rack or shelf" value={rack} onChange={setRack} maxLength={30} />
+          <Text label="Scale code" value={scale} onChange={setScale} pattern="[0-9]{1,5}" inputMode="numeric" hint="The item's number in the weighing scale" /></Field2>
         {extra('Style (the name shared by all its sizes)', 'style')}
         <Field2>{extra('Size', 'size')}{extra('Colour', 'colour')}</Field2>
       </details>
@@ -248,7 +253,7 @@ function ImportItems({ onClose, onSaved }: { onClose: () => void; onSaved: () =>
   const { me, can } = useMe();
   return <ImportDialog what="items" path="items/import" required="Only Name and Selling price are required." onClose={onClose} onSaved={onSaved}
     found={() => 'Opening stock is used only for new items.'}
-    columns={['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour', 'Wholesale price', 'Wholesale from', 'Rack',
+    columns={['Name', 'Barcode', 'Unit', 'HSN', 'GST %', 'Selling price', 'MRP', 'Low stock', 'Opening stock', 'Category', 'Brand', 'Style', 'Size', 'Colour', 'Wholesale price', 'Wholesale from', 'Rack', 'Scale code',
       ...(me.medical ? ['Salt', 'Schedule', 'Tablets in a strip'] : []), ...(me.distributor ? ['Units in a case', 'Scheme buy', 'Scheme free'] : []),
       ...(can('items.cost.view') ? ['Cost price'] : [])]} />;
 }

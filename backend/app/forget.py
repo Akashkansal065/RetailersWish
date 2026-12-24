@@ -40,16 +40,20 @@ STEPS: list[tuple[str, list[str]]] = [
                AND {LAST_SEEN} < now() - make_interval(years => b.keep_customers)))
           AND coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0) = 0""",
         """UPDATE change_log c SET
-             before = c.before - '{name,phone,gstin,address,city,pincode,drug_licence}'::text[],
-             after = c.after - '{name,phone,gstin,address,city,pincode,drug_licence}'::text[]
+             before = c.before - '{name,phone,gstin,address,city,pincode,drug_licence,birthday}'::text[],
+             after = c.after - '{name,phone,gstin,address,city,pincode,drug_licence,birthday}'::text[]
            FROM leaving l WHERE c.table_name = 'parties' AND c.row_id = l.id""",
         f"""UPDATE sale_orders o SET party_name = '{GONE}', phone = '', address = '', note = ''
             FROM leaving l WHERE o.party_id = l.id""",
         "UPDATE deliveries d SET phone = '' FROM documents x, leaving l WHERE x.id = d.document_id AND x.party_id = l.id",
         "UPDATE party_entries e SET note = '' FROM leaving l WHERE e.party_id = l.id",
+        "DELETE FROM customer_contacts x USING leaving l WHERE x.party_id = l.id",
+        f"UPDATE work_orders w SET party_name = '{GONE}', phone = '', wanted = '', measures = '[]' FROM leaving l WHERE w.party_id = l.id",
+        "UPDATE crate_moves m SET note = '' FROM leaving l WHERE m.party_id = l.id",
+        "UPDATE instalment_plans i SET note = '' FROM leaving l WHERE i.party_id = l.id",
         "UPDATE field_visits v SET note = '' FROM leaving l WHERE v.party_id = l.id",
         f"""UPDATE parties p SET name = '{GONE}', phone = '', gstin = NULL, address = '', city = '', pincode = '',
-              drug_licence = '', active = false, erased_at = now() FROM leaving l WHERE p.id = l.id""",
+              drug_licence = '', birthday = '', active = false, erased_at = now() FROM leaving l WHERE p.id = l.id""",
     ]),
     ("online orders", [
         f"""UPDATE online_orders SET name = '{GONE}', phone = '', address = '', note = ''
@@ -60,6 +64,16 @@ STEPS: list[tuple[str, list[str]]] = [
             WHERE at < now() - interval '3 years' AND (party_name NOT IN ('', '{GONE}') OR phone <> '' OR address <> '')""",
         ("UPDATE deliveries d SET phone = '' FROM documents x WHERE x.id = d.document_id AND d.phone <> '' "
         "AND x.at < now() - interval '1 year'"),
+    ]),
+    ("repairs and alterations", [
+        """UPDATE change_log c SET before = c.before - '{party_name,phone,wanted,measures}'::text[],
+             after = c.after - '{party_name,phone,wanted,measures}'::text[]
+           FROM work_orders w WHERE c.table_name = 'work_orders' AND c.row_id = w.id AND w.at < now() - interval '3 years'""",
+        f"""UPDATE work_orders SET party_name = '{GONE}', phone = '', wanted = '', measures = '[]'
+            WHERE at < now() - interval '3 years' AND party_name <> '{GONE}'""",
+    ]),
+    ("places of visits", [
+        "UPDATE field_visits SET lat = NULL, lng = NULL, within = NULL WHERE lat IS NOT NULL AND at < now() - interval '1 year'",
     ]),
     ("prescriptions", [
         f"""UPDATE prescriptions r SET patient = '{GONE}', patient_address = '', phone = '', doctor = '{GONE}',
@@ -79,11 +93,11 @@ STEPS: list[tuple[str, list[str]]] = [
     ("former staff", [
         """UPDATE pay_terms t SET pay_to = '' FROM employees e WHERE e.id = t.employee_id AND t.pay_to <> ''
              AND e.left_on < current_date - interval '1 year'""",
-        """UPDATE change_log c SET before = c.before - '{name,phone,title}'::text[],
-             after = c.after - '{name,phone,title}'::text[]
+        """UPDATE change_log c SET before = c.before - '{name,phone,title,uan,esi_number,pan}'::text[],
+             after = c.after - '{name,phone,title,uan,esi_number,pan}'::text[]
            FROM employees e JOIN businesses b ON b.id = e.business_id WHERE c.table_name = 'employees'
              AND c.row_id = e.id AND e.erased_at IS NULL AND e.left_on < current_date - make_interval(years => b.keep_bills)""",
-        f"""UPDATE employees e SET name = '{GONE}', phone = '', title = '', erased_at = now() FROM businesses b
+        f"""UPDATE employees e SET name = '{GONE}', phone = '', title = '', uan = '', esi_number = '', pan = '', erased_at = now() FROM businesses b
             WHERE b.id = e.business_id AND e.erased_at IS NULL
               AND e.left_on < current_date - make_interval(years => b.keep_bills)""",
         f"""UPDATE users u SET name = '{GONE}' FROM businesses b WHERE b.id = u.business_id AND u.name <> '{GONE}'
@@ -99,6 +113,9 @@ STEPS: list[tuple[str, list[str]]] = [
             AND invoice #>> '{{buyer,name}}' <> '{GONE}'""",
     ]),
     ("log entries", [
+        "DELETE FROM assistant_uses WHERE at < now() - interval '1 year'",
+        "DELETE FROM sent_messages WHERE at < now() - interval '1 year'",
+        "DELETE FROM bill_links WHERE at < now() - interval '1 year'",
         "DELETE FROM sign_ins WHERE at < now() - interval '1 year'",
         "DELETE FROM sign_ups WHERE at < now() - interval '1 year'",
         "DELETE FROM error_log WHERE at < now() - interval '1 year'",

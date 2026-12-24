@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { get } from '../api';
+import { LicenceNotice, type Licence } from './FollowUp';
+import { TrendCharts } from './Insights';
 import { METHODS, day, download, rupees, STATES, whatsapp } from '../format';
 import {
   lastMonth, Loading, Page, PeriodPick, Pick, Problem, query, Table, thisMonth, Tile, useAction, useLoad, useMe, type Column,
 } from '../ui';
 
 interface Today {
-  bills: number; sales: number; returns: number; to_check: number; low_stock?: number; customer_dues?: number; supplier_dues?: number;
+  bills: number; sales: number; returns: number; to_check: number; low_stock?: number; customer_dues?: number; supplier_dues?: number; licences?: Licence[];
   received: { method: string; amount: number }[];
 }
 
@@ -16,6 +18,7 @@ export function HomePage() {
   return (
     <Page title={`Today at ${me.stores.length > 1 && store ? store.name : me.business}`}>
       {!data ? <Loading error={error} /> : <>
+        <LicenceNotice rows={data.licences} />
         <div className="tiles">
           <Tile label="Sales today">{rupees(data.sales)}<small>{data.bills} {data.bills === 1 ? 'bill' : 'bills'}</small></Tile>
           <Tile label="Returned today">{rupees(data.returns)}</Tile>
@@ -27,6 +30,7 @@ export function HomePage() {
         <h2>Money received today</h2>
         <div className="tiles">{data.received.length ? data.received.map((one) => <Tile key={one.method} label={METHODS[one.method]}>{rupees(one.amount)}</Tile>)
           : <p className="quiet">Nothing yet.</p>}</div>
+        <TrendCharts />
       </>}
     </Page>
   );
@@ -140,8 +144,10 @@ interface Gst {
   hsn: (Tax & { buyer: string; hsn: string; unit: string; gst_bp: number; qty: number })[];
   documents: { kind: string; series: string; first: string; last: string; count: number; missing: number }[];
   purchases: (Tax & { gst_bp: number })[];
+  expenses: (Tax & { gst_bp: number; reverse: boolean; claimed: boolean })[];
 }
 const RATE: Column<{ gst_bp: number }> = { title: 'GST %', get: (row) => row.gst_bp, kind: 'rate' };
+const CLAIMED: Column<{ claimed: boolean }> = { title: 'Claimed', get: (row) => (row.claimed ? 'Yes' : 'No') };
 const TAX: Column<Tax>[] = [
   { title: 'Taxable value', get: (row) => row.taxable, kind: 'money' },
   { title: 'CGST', get: (row) => row.cgst, kind: 'money' },
@@ -191,6 +197,8 @@ export function GstPage() {
         { title: 'Count', get: (row) => row.count, kind: 'count' }, { title: 'Missing', get: (row) => row.missing, kind: 'count' },
       ], false)}
       {part('Purchases', 'GST paid to suppliers, less returns and price corrections. Match it with the GST portal before claiming. A bill dated in a locked month counts on the day it was entered.', data.purchases, [RATE, ...TAX])}
+      {part('Expenses', 'GST on bills for rent, courier and other expenses.', data.expenses.filter((row) => !row.reverse), [CLAIMED, RATE, ...TAX])}
+      {part('Reverse charge', 'GST that the shop owes to the government for its suppliers. It has to be paid in cash, and can then be claimed.', data.expenses.filter((row) => row.reverse), [CLAIMED, RATE, ...TAX])}
     </Page>
   );
 }

@@ -35,6 +35,7 @@ from app.dues import OVERDUE
 from app.fields import MAX_AMOUNT, Free, Gstin, Name, Note, Paise, Qty, StateCode
 from app.items import list_items
 from app.loyalty import Points, points_problem, settle_points, take_back_points
+from app.members import join
 from app.money import Payment, record
 from app.notes import give_back, late_flags
 from app.offers import for_counter, free_for, offers_problem, price_for
@@ -106,7 +107,8 @@ def counter_data(caller: Counter, code: str):
         "business": caller.db.execute(
             "SELECT code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
             "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy, "
-            "       point_spend, point_value, upi_id, medical, distributor, rx_ask "
+            "       point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, "
+            "  EXISTS (SELECT FROM shop_keys k WHERE k.name = 'razorpay.key_secret') AS pays "
             "FROM businesses"
         ).fetchone(),
         "store": caller.db.execute(
@@ -115,7 +117,7 @@ def counter_data(caller: Counter, code: str):
         "items": list_items(caller, active_only=True),
         "customers": caller.db.execute(
             "SELECT p.id, p.name, p.phone, p.gstin, p.wholesale, p.address, p.drug_licence, "
-            f"      p.credit_days, p.price_list_id, {OVERDUE} AS overdue, "
+            f"      p.credit_days, p.price_list_id, p.level_id, p.member_until, {OVERDUE} AS overdue, "
             "       (p.credit_limit - coalesce(e.balance, 0))::bigint AS credit_left, "
             "       coalesce(q.points, 0)::bigint AS points "
             "FROM parties p "
@@ -126,6 +128,7 @@ def counter_data(caller: Counter, code: str):
             "WHERE p.kind = 'customer' AND p.active ORDER BY p.name"
         ).fetchall(),
         "offers": for_counter(caller),
+        "levels": caller.db.execute("SELECT id, name FROM member_levels ORDER BY name").fetchall(),
         "price_lists": price_lists(caller, active_only=True),
         "doctors": medical.doctors(caller),
         "salespeople": caller.db.execute(
@@ -306,7 +309,7 @@ def things_to_check(
     if any(below_cost(line) for line in lines):
         flags.append(documents.BELOW_COST)
     flags += medical.problems(caller, bill, items, customer)
-    flags.append(offers_problem(caller, claimed, rows, bill.at))
+    flags.append(offers_problem(caller, claimed, rows, bill.at, customer))
     flags.append(points_problem(caller, bill))
     if (
         customer and bill.paid < bill.total and customer["credit_limit"] is not None
@@ -373,7 +376,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     customer = None
     if bill.party_id:
         customer = caller.db.execute(
-            "SELECT p.wholesale, p.credit_limit, p.credit_days, p.price_list_id, p.drug_licence, "
+            "SELECT p.wholesale, p.level_id, p.member_until, p.credit_limit, p.credit_days, p.price_list_id, p.drug_licence, "
             f"  {OVERDUE} AS overdue, coalesce((SELECT sum(amount) FROM party_entries e "
             "  WHERE e.party_id = p.id), 0)::bigint AS balance "
             "FROM parties p WHERE p.id = %s AND p.kind = 'customer'", (bill.party_id,)
@@ -423,6 +426,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
             (caller.business_id, bill.id, offer.id, offer.amount),
         )
     settle_points(caller, bill)
+    join(caller, bill.party_id, bill.lines, bill.at)
     serials.sell(caller, bill)
     if bill.rx:
         medical.save(caller, bill.id, bill.rx)

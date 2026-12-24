@@ -5,6 +5,7 @@ import {
 import { expect, test } from 'vitest';
 import type { Item } from '../src/api';
 import { bars, isEan13 } from '../src/barcode';
+import { readScale } from '../src/scale';
 import { addQty, belowCost, billLines, discountOf, settleUp } from '../src/cart';
 import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecimal, tablets } from '../src/format';
 import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type Breach, type ShopNotice } from '../src/notices';
@@ -147,8 +148,8 @@ test('a notice says only what is true for this shop, in both languages', () => {
   const all = { ...shop, medical: true, points: true, online: true };
   for (const language of ['en', 'hi'] as const) {
     const [small, big] = [shop, all].map((one) => shopNotice(one, language));
-    expect(small.sections[0].rows).toHaveLength(3);
-    expect(big.sections[0].rows).toHaveLength(7);
+    expect(small.sections[0].rows).toHaveLength(5);
+    expect(big.sections[0].rows).toHaveLength(9);
   }
   const count = (language: 'en' | 'hi') => serviceNotice({ ...shop, address: '', terms: TERMS }, language).sections.map((one) => one.rows?.length ?? 0);
   expect(count('hi')).toEqual(count('en'));
@@ -167,4 +168,14 @@ test('the report to the Board says what is still missing', () => {
   expect(full).toContain('No lock');
   expect(full).toContain('(not known yet)');
   expect(peopleText(breach, 'Asha Stores', shop)).toContain('Questions: Asha, 98110 22222');
+});
+
+test('labels of a weighing scale', () => {
+  const rice = { name: 'Rice', scale_code: '00012', price: 12000, is_service: false } as Item;
+  const shop = { scale_prefix: '21', scale_holds: 'weight' as const };
+  expect(readScale('2100012012508', shop, [rice])).toEqual({ item: rice, qty: 1250 });
+  expect(readScale('2100012012508', { ...shop, scale_holds: 'price' }, [rice])).toEqual({ item: rice, qty: 104 });
+  expect(readScale('2100012012509', shop, [rice])).toBeNull(); // A wrong check digit.
+  expect(readScale('2200012012507', shop, [rice])).toBeNull(); // Another prefix.
+  expect(readScale('2100013012507', shop, [rice])).toMatch('00013');
 });

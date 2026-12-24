@@ -12,7 +12,7 @@ export function EinvoicesPage() {
   const edit = can('billing.einvoices.edit');
   const [period, setPeriod] = useState(lastMonth);
   const [open, setOpen] = useState<Row>();
-  const { data, error, reload } = useLoad<{ documents: Row[]; file: unknown[] }>(`einvoices?${query(period)}`);
+  const { data, error, reload } = useLoad<{ documents: Row[]; file: unknown[]; can_send: boolean }>(`einvoices?${query(period)}`);
   return (
     <Page title="E-invoices" actions={data && data.file.length > 0 && <button className="primary"
       onClick={() => download(`e-invoices-${period.start}-${period.end}.json`, JSON.stringify(data.file), 'application/json')}>Save file for {data.file.length} {data.file.length === 1 ? 'document' : 'documents'}</button>}>
@@ -29,6 +29,9 @@ export function EinvoicesPage() {
         ]} />
       )}
       {open && <Dialog title={`E-invoice for ${open.number}`} onClose={() => setOpen(undefined)}>
+        {data?.can_send && !open.irn && (open.missing.length ? <p className="warning">Fill in first: {open.missing.join('; ')}.</p>
+          : <><p>Send it to the government now, or enter the number by hand below. A sent e-invoice can only be cancelled on the portal, within 24 hours.</p>
+            <Form label="Send to the government" save={async () => { await post(`einvoices/${open.id}/send`); setOpen(undefined); reload(); }}>{null}</Form></>)}
         <CodeForm id={open.id} kind="einvoice" known={open.irn} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} /></Dialog>}
     </Page>
   );
@@ -53,7 +56,7 @@ function CodeForm({ id, kind, known, onClose, onSaved }: { id: string; kind: 'ei
   );
 }
 
-interface Trip { number: string; total: number; eway: string; to_address: string; to_city: string; to_pincode: string; missing: string[] }
+interface Trip { number: string; total: number; eway: string; irn: string; to_address: string; to_city: string; to_pincode: string; missing: string[] }
 
 /** The e-way bill for goods that go out with a bill. */
 export function EwayDialog({ id, onClose }: { id: string; onClose: () => void }) {
@@ -79,11 +82,13 @@ function TripForm({ id, trip, onClose }: { id: string; trip: Trip; onClose: () =
   const [vehicle, setVehicle] = useState('');
   const [transporter, setTransporter] = useState('');
   const [transporterId, setTransporterId] = useState('');
+  const direct = Boolean(trip.irn && !trip.eway);
+  const [send, setSend] = useState(direct);
   return (
-    <Form label="Save file for the portal" onCancel={onClose} save={async () => {
-      const file = await post(`eway/${id}/file`, {
-        to_address: address, to_city: city, to_pincode: pincode, km: km ?? 0, vehicle, transporter, transporter_id: transporterId,
-      });
+    <Form label={send ? 'Send to the government' : 'Save file for the portal'} onCancel={onClose} save={async () => {
+      const body = { to_address: address, to_city: city, to_pincode: pincode, km: km ?? 0, vehicle, transporter, transporter_id: transporterId };
+      if (send) { await post(`eway/${id}/send`, body); return onClose(); }
+      const file = await post(`eway/${id}/file`, body);
       download(`e-way-${trip.number.replaceAll('/', '-')}.json`, JSON.stringify(file), 'application/json');
     }}>
       <Field label="Goods go to"><textarea value={address} required maxLength={500} onChange={(event) => setAddress(event.target.value)} /></Field>
@@ -94,6 +99,7 @@ function TripForm({ id, trip, onClose }: { id: string; trip: Trip; onClose: () =
       <details><summary>Sent with a transporter</summary>
         <Text label="Transporter's name" value={transporter} onChange={setTransporter} maxLength={100} />
         <Text label="Transporter's GSTIN or ID" value={transporterId} onChange={setTransporterId} maxLength={15} /></details>
+      {direct && <label className="check"><input type="checkbox" checked={send} onChange={(event) => setSend(event.target.checked)} /> Send it straight away. This bill has an e-invoice, so that works without a file.</label>}
     </Form>
   );
 }

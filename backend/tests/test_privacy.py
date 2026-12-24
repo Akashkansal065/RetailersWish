@@ -140,7 +140,8 @@ def test_everything_about_one_person(shop, other_shop):
     assert [(r["id"], r["balance"]) for r in found["records"]] == [(meena, 0)]
     helper = staff_with(shop, "privacy.requests.edit")
     seen = helper.post("/api/privacy-person", json={"name": "meena"}).json()
-    assert seen["hidden"] == ["Prescriptions", "Employee record", "Salaries", "Salespeople"]
+    assert seen["hidden"] == ["Instalments", "Repairs and alterations", "Daily deliveries", "Prescriptions", "Employee record", "Salaries",
+                              "Salespeople"]
     assert "Dr Mehta" not in str(seen)
     assert shop.owner.post("/api/privacy-person", json={"phone": "123"}).status_code == 422
     assert shop.ok("POST", "/api/privacy-person", json={"phone": "90000 00000"})["sections"] == []
@@ -314,13 +315,16 @@ NOT_PERSONAL = {
     "/api/me/login", "/api/proof", "/api/google", "/api/google/back",
     # Goods, money and settings. A supplier or a colleague may be named, but not described.
     "/api/accounts", "/api/batches", "/api/beats", "/api/breaches", "/api/business", "/api/closing",
-    "/api/counts", "/api/counts/{count_id}", "/api/expenses", "/api/help", "/api/help/{ticket}", "/api/items",
+    "/api/counts", "/api/counts/{count_id}", "/api/expenses", "/api/repeating-expenses", "/api/help", "/api/help/{ticket}", "/api/items",
     "/api/journals", "/api/offers", "/api/orders", "/api/orders/suggestions", "/api/orders/{order_id}",
     "/api/permissions", "/api/price-lists", "/api/purchase-returns/{return_id}", "/api/purchases",
     "/api/purchases/{purchase_id}", "/api/reports/books", "/api/reports/gst", "/api/reports/profit",
     "/api/reports/sales", "/api/reports/today", "/api/roles", "/api/stock", "/api/stock/moves", "/api/stores",
     "/api/subscription", "/api/transfers", "/api/transfers/{transfer_id}", "/api/trips",
-    "/api/books-lock", "/api/gst-match",
+    "/api/books-lock", "/api/gst-match", "/api/reports/trend", "/api/reports/slow-stock",
+    "/api/reports/supplier-prices", "/api/reports/gstr3b", "/api/reports/cmp08", "/api/repacks", "/api/member-levels", "/api/claims", "/api/assistant", "/api/connections", "/api/bill-link/{token}",
+    "/api/items/{item_id}/photo", "/api/shop/{code}/photos/{item_id}", "/api/shop/{code}/orders/{order_id}",
+    "/api/payment-requests/{request_id}",
 }
 
 

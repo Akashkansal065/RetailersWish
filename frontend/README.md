@@ -28,6 +28,8 @@ with Chromium. They save pictures of the screens and prints in `tests/out`.
 - Orders taken on a beat wait in the same way, in the outbox of `src/device.ts`.
 - Medicines are counted in strips. `packs` and `ofTablets` in `src/format.ts` turn parts of
   a strip into tablets.
+- `src/language.ts` swaps words on the page for those in `src/hi.ts`. For another language add such a file.
+- The look follows `DESIGN.md` in the root. Paper has its own rules, at the end of `src/style.css`.
 - `src/App.tsx` lists the tabs and the permission each one needs. Hiding a tab is
   only a convenience, because the server checks every request. Tabs marked
   `only` appear when the shop says it is a medical store or a distributor.

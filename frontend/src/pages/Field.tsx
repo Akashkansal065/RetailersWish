@@ -23,6 +23,13 @@ type Good = Omit<Item, 'low_stock'>;
 interface Round { beats: Beat[]; customers: Shopkeeper[]; price_lists: PriceList[]; items: Good[] }
 interface Kept { at: string; round: Round }
 
+/** Where the phone is, or nothing when it does not know soon or the person said no. */
+const whereAmI = () => new Promise<{ lat: number; lng: number; within: number } | null>((done) => {
+  if (!navigator.geolocation) return done(null);
+  navigator.geolocation.getCurrentPosition(({ coords }) => done({ lat: coords.latitude, lng: coords.longitude, within: Math.min(1_000_000, Math.round(coords.accuracy)) }),
+    () => done(null), { enableHighAccuracy: true, timeout: 6000, maximumAge: 60_000 });
+});
+
 export function FieldPage() {
   const { me } = useMe();
   const [kept, setKept] = useState<Kept>();
@@ -63,7 +70,9 @@ export function FieldPage() {
 
   /** Safe on the phone first, then on its way to the office. */
   const add = async (one: Omit<Queued, 'at'>) => {
-    await enqueue(me, one);
+    const visit = me.visit_places && (one.path === 'field/orders' || one.path === 'field/visits');
+    const spot = visit ? await whereAmI() : null;
+    await enqueue(me, spot ? { ...one, body: { ...one.body, spot } as Queued['body'] } : one);
     setQueue(await queued(me));
     setOpen(undefined);
     window.scrollTo(0, 0);
@@ -242,7 +251,7 @@ function NoOrder({ customer, add, onClose }: { customer: Shopkeeper; add: (one: 
 // ---- What the office sees ----
 
 interface BeatRow extends Beat { salesperson_id: string | null; salesperson: string | null; active: boolean; customers: number }
-interface VisitRow { id: string; at: string; result: 'order' | 'no_order' | 'closed'; note: string; customer: string; beat: string; salesperson: string; number: string | null; total: number }
+interface VisitRow { id: string; at: string; result: 'order' | 'no_order' | 'closed'; note: string; customer: string; beat: string; salesperson: string; number: string | null; total: number; lat: number | null; lng: number | null; within: number | null }
 const RESULTS = { order: 'Order', no_order: 'No order', closed: 'Shop closed' };
 
 export function BeatsPage() {
@@ -271,6 +280,7 @@ export function BeatsPage() {
           { title: 'Time', get: (row) => row.at, kind: 'time' }, { title: 'Salesperson', get: (row) => row.salesperson },
           { title: 'Beat', get: (row) => row.beat }, { title: 'Customer', get: (row) => row.customer },
           { title: 'Result', get: (row) => `${RESULTS[row.result]} ${row.number ?? ''}`, show: (row) => <><Tag tone={row.result === 'order' ? 'good' : ''}>{RESULTS[row.result]}</Tag>{row.number}<small>{row.note}</small></> },
+          ...(visits.data.some((row) => row.lat != null) ? [{ title: 'Where', get: (row: VisitRow) => (row.lat == null ? '' : `${row.lat}, ${row.lng}`), show: (row: VisitRow) => row.lat != null && <><a target="_blank" rel="noopener noreferrer" href={`https://www.openstreetmap.org/?mlat=${row.lat}&mlon=${row.lng}#map=17/${row.lat}/${row.lng}`}>Map</a><small>within {row.within} m</small></> }] : []),
           { title: 'Order worth', get: (row) => row.total || null, kind: 'money' },
         ]} />
       )}

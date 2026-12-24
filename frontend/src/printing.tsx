@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { get, type Business, type Document, type Me } from './api';
+import { get, post, type Business, type Document, type Me } from './api';
 import { bars } from './barcode';
 import { read, write, type CounterData, type StoredBill } from './device';
 import { day, METHODS, monthOf, packs, percent, quantity, rupees, STATES, when } from './format';
@@ -208,6 +208,14 @@ function Codes({ doc, narrow }: { doc: Printable; narrow: boolean }) {
   return doc.kind === 'sale' && !narrow ? <div className="codes"><Bars code={doc.number} /></div> : null;
 }
 
+/** The text of a bill with a link to it. Without internet the text alone has to do. */
+export async function billMessage(id: string, text: string): Promise<string> {
+  try {
+    const { token } = await post<{ token: string }>(`bills/${id}/link`);
+    return `${text}\n\n${location.origin}/#/bill/${token}`;
+  } catch { return text; }
+}
+
 export interface Voucher {
   id: string; code: string; kind: 'credit' | 'gift'; party_name: string; expires: string | null; at: string; by: string; amount: number;
   balance: number; cancelled: boolean; number: string | null;
@@ -348,14 +356,14 @@ export interface Payslip {
   id: string; number: string; month: string; note: string; name: string; title: string; joined: string; store: string; store_address: string;
   pay_type: 'monthly' | 'daily' | null; rate: number | null; days: Record<string, number>; half_days: number; overtime_minutes: number;
   salary: number; overtime: number; commission: number; bonus: number; deduction: number; gross: number;
-  pf: number; esi: number; ptax: number; employer_pf: number; employer_esi: number; recovered: number; net: number;
+  pf: number; esi: number; ptax: number; tds: number; employer_pf: number; employer_esi: number; recovered: number; net: number;
 }
 
 export function printPayslip(slip: Payslip, business: string) {
   const [year, month] = slip.month.split('-').map(Number);
   const name = new Date(Date.UTC(year, month - 1)).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const earned: [string, number][] = [['Salary', slip.salary], ['Overtime', slip.overtime], ['Commission', slip.commission], ['Bonus', slip.bonus]];
-  const off: [string, number][] = [['PF', slip.pf], ['ESI', slip.esi], ['Professional tax', slip.ptax], ['Advance taken back', slip.recovered], ['Other', slip.deduction]];
+  const off: [string, number][] = [['PF', slip.pf], ['ESI', slip.esi], ['Professional tax', slip.ptax], ['Income tax (TDS)', slip.tds], ['Advance taken back', slip.recovered], ['Other', slip.deduction]];
   const left = earned.filter(([, amount]) => amount), right = off.filter(([, amount]) => amount);
   printOn(
     <div className="sheet payslip">

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.core import IST, Caller, every_store, financial_year, needs
 from app.fields import MAX_AMOUNT, Note
+from app.money import NOT_CANCELLED
 from app.sheets import read_file
 
 router = APIRouter()
@@ -39,7 +40,7 @@ SECTIONS = {
     "cdnr": ("nt", "ntnum", None), "cdnra": ("nt", "ntnum", "ontnum"),
 }
 # The shop's own documents that each kind on the portal can belong to.
-OURS = {"bill": ("purchase",), "credit": ("purchase_return", "purchase_credit"), "debit": ("purchase_debit",)}
+OURS = {"bill": ("purchase", "expense"), "credit": ("purchase_return", "purchase_credit"), "debit": ("purchase_debit",)}
 
 
 # ---- Reading the file ----
@@ -198,7 +199,7 @@ def match(rows: list[dict], documents: list[dict], choices: dict[str, dict]) -> 
     # The number on the shop's own notes is not the supplier's, so only bills have a number to match.
     numbered: dict[str, list[dict]] = {}
     for one in free.values():
-        if one["kind"] == "purchase":
+        if one["kind"] in OURS["bill"]:
             key = key_of({"gstin": one["party_gstin"], "kind": "bill", "day": one["day"], "number": one["supplier_ref"]})
             numbered.setdefault(key, []).append(one)
     for row in rows:
@@ -241,7 +242,12 @@ def our_documents(caller: Caller) -> list[dict]:
             "  d.kind = 'purchase' AND coalesce((SELECT sum(r.taxable) FROM documents r "
             "    WHERE r.original_id = d.id AND r.kind = 'purchase_return'), 0) >= d.taxable AS undone "
             "FROM documents d WHERE d.kind LIKE 'purchase%%' AND d.party_gstin IS NOT NULL "
-            "  AND d.cgst + d.sgst + d.igst > 0 ORDER BY day, d.number"
+            "  AND d.cgst + d.sgst + d.igst > 0 UNION ALL "
+            # Rent, courier and phone bills are entered as expenses.
+            "SELECT m.id, 'expense', m.category, t.supplier, t.gstin, t.bill_number, t.taxable, t.cgst, t.sgst, t.igst, "
+            "  t.taxable + t.cgst + t.sgst + t.igst, t.bill_day, false "
+            "FROM expense_taxes t JOIN money_entries m ON m.id = t.entry_id "
+            f"WHERE t.gstin IS NOT NULL AND {NOT_CANCELLED} ORDER BY day, number"
         ).fetchall()
 
 
@@ -295,14 +301,14 @@ def gst_match(caller: See, month: date | None = None):
         # Bills from before the first file may have been on a list that was never uploaded.
         late = [
             one for one in missing
-            if one["kind"] == "purchase" and not one["undone"] and months[-1] <= one["day"] < end
+            if one["kind"] in OURS["bill"] and not one["undone"] and months[-1] <= one["day"] < end
         ]
     return {
         "months": months, "month": month, "rows": shown, "sums": sums, "missing": late,
         "missing_tax": sum(sum(one[tax] for tax in TAXES) for one in late),
         "files": [row for row in files if row["month"] == month],
         # For matching by hand.
-        "unmatched": [one for one in missing if month and not one["undone"]],
+        "unmatched": [one for one in missing if month and not one["undone"] and one["kind"] != "expense"],
     }
 
 
@@ -328,6 +334,8 @@ def choose(body: Annotated[list[Choice], Field(min_length=1, max_length=2000)], 
             if not ours or ours["party_gstin"] != row["gstin"] or ours["kind"] not in OURS[row["kind"]]:
                 raise HTTPException(422, "Choose a bill of the same supplier that has no match yet")
             del free[one.document_id]
+        if row["ours"] and row["ours"]["kind"] == "expense":
+            one.document_id = None  # It is found again by its number or its amount.
     with caller.db.cursor() as cursor:
         cursor.executemany(
             "INSERT INTO gst_choices (business_id, key, choice, document_id, note, user_id) "

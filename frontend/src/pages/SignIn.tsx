@@ -1,3 +1,4 @@
+import { chooseLanguage, language, LANGUAGES } from '../language';
 import { useEffect, useState } from 'react';
 import { get, post, request } from '../api';
 import { asAddress, backFromGoogle, CodeForm, GoogleLink, loadProof, type Proof, type Someone } from '../codes';
@@ -96,6 +97,7 @@ export function SignIn({ onDone, problem }: { onDone: () => void; problem: strin
           </Form>}
           {codes && (by === 'shop' ? <p className="join"><button type="button" className="plain link" onClick={() => { setForgot(true); setWithCode(true); setBy('address'); }}>Forgot your password?</button></p>
             : <p className="join"><button type="button" className="plain link" onClick={() => setWithCode(!withCode)}>{withCode ? 'Use a password instead' : 'Use a code instead'}</button></p>)}
+          <p className="join">{Object.entries(LANGUAGES).filter(([key]) => key !== language()).map(([key, name]) => <button key={key} type="button" lang={key} className="plain link" onClick={() => chooseLanguage(key)}>{name}</button>)}</p>
           {open && <p className="join">New here? <button type="button" className="plain link" onClick={() => setJoining(true)}>Start a free trial of {terms.trial_days} days</button></p>}
         </>}
       </div>

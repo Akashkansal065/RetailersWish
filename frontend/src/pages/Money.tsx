@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { post } from '../api';
-import { METHODS, rupees, when } from '../format';
+import { post, type Business } from '../api';
+import { day, isoDay, METHODS, percent, rupees, when } from '../format';
 import {
-  Amount, Confirm, Dialog, Form, Loading, MethodPick, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth, Tile, today,
-  useLoad, useMe,
+  Amount, Confirm, Dialog, Field, Form, Loading, MethodPick, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth, Tile, today,
+  Problem, useAction, useLoad, useMe,
 } from '../ui';
 
-interface Expense { id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string }
+interface Expense { id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string;
+  supplier: string | null; gstin: string | null; bill_number: string | null; bill_day: string | null; gst_bp: number | null; gst: number | null; claimed: boolean | null; reverse: boolean | null }
 const CATEGORIES = ['Rent', 'Salaries', 'Electricity', 'Transport', 'Packing', 'Repairs', 'Tea and snacks', 'Phone and internet', 'Cash taken by owner', 'Cash put in the bank'];
 
 export function ExpensesPage() {
@@ -14,16 +15,23 @@ export function ExpensesPage() {
   const [period, setPeriod] = useState(thisMonth);
   const [adding, setAdding] = useState(false);
   const [cancel, setCancel] = useState<Expense>();
+  const [monthly, setMonthly] = useState(false);
   const { data, error, reload } = useLoad<Expense[]>(`expenses?${query(period)}`);
   const edit = can('money.expenses.edit');
   return (
-    <Page title="Expenses" actions={edit && <button className="primary" onClick={() => setAdding(true)}>Add expense</button>}>
+    <Page title="Expenses" actions={<>
+      <button onClick={() => setMonthly(true)}>Every month</button>
+      {edit && <button className="primary" onClick={() => setAdding(true)}>Add expense</button>}</>}>
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row) => row.id} name="Expenses" total empty="No expenses in this period." columns={[
           { title: 'Date', get: (row) => row.at, kind: 'time' },
           { title: 'For', get: (row) => row.category, show: (row) => <>{row.category} {row.cancelled && <Tag tone="warn">Cancelled</Tag>}</> },
           { title: 'Note', get: (row) => row.note },
+          ...(data.some((row) => row.supplier) ? [
+            { title: 'Supplier bill', get: (row: Expense) => row.supplier && `${row.supplier}, ${row.bill_number}`, show: (row: Expense) => row.supplier && <>{row.supplier}<small>{row.bill_number}, {day(row.bill_day!)}</small></> },
+            { title: 'GST', get: (row: Expense) => (row.cancelled ? 0 : row.gst), kind: 'money' as const, show: (row: Expense) => row.gst != null && <>{rupees(row.gst)}<small>{row.reverse ? 'You pay it to the government' : row.claimed ? 'Claimed back' : 'Not claimed'}</small></> },
+          ] : []),
           { title: 'Paid by', get: (row) => METHODS[row.method] },
           { title: 'Entered by', get: (row) => row.by },
           ...(several ? [storeColumn] : []),
@@ -32,6 +40,7 @@ export function ExpensesPage() {
         ]} />
       )}
       {adding && <Dialog title="Add expense" onClose={() => setAdding(false)}><ExpenseForm onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} /></Dialog>}
+      {monthly && <Dialog title="Expenses that repeat every month" wide onClose={() => { setMonthly(false); reload(); }}><Repeating edit={edit} /></Dialog>}
       {cancel && <Confirm title="Cancel this expense?" label="Cancel expense" onClose={() => setCancel(undefined)}
         text={`${rupees(cancel.amount)} for ${cancel.category} will be reversed. Both entries stay in the day book.`}
         action={async () => { await post(`expenses/${cancel.id}/cancel`); setCancel(undefined); reload(); }} />}
@@ -45,11 +54,76 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   const [category, setCategory] = useState('');
   const [method, setMethod] = useState('cash');
   const [note, setNote] = useState('');
+  const { data: business } = useLoad<Business>('business');
+  const [taxed, setTaxed] = useState(false);
+  const [tax, setTax] = useState({ supplier: '', gstin: '', bill_number: '', bill_day: isoDay(), gst_bp: 1800, interstate: false, reverse: false, claim: true });
+  const set = (part: Partial<typeof tax>) => setTax({ ...tax, ...part });
+  const gst = amount ? (tax.reverse ? Math.round(amount * tax.gst_bp / 10000) : Math.round(amount * tax.gst_bp / (10000 + tax.gst_bp))) : 0;
+  const moving = category === 'Cash taken by owner' || category === 'Cash put in the bank';
   return (
-    <Form onCancel={onClose} save={async () => { await post('expenses', { id, amount, category, method, note }); onSaved(); }}>
+    <Form onCancel={onClose} save={async () => {
+      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null });
+      onSaved();
+    }}>
       <Amount label="Amount" value={amount} onChange={setAmount} required autoFocus />
       <Text label="For" value={category} onChange={setCategory} list="categories" required maxLength={120} hint={category === 'Salaries' ? 'Not for people who get a payslip here. Pay them under “Salaries”, or the cost counts twice.' : 'Choose one, or type your own'} />
       <datalist id="categories">{CATEGORIES.map((one) => <option key={one} value={one} />)}</datalist>
+      <MethodPick value={method} onChange={setMethod} />
+      <Text label="Note" value={note} onChange={setNote} maxLength={300} />
+      {business && business.gst_scheme !== 'unregistered' && !moving && (
+        <label className="check"><input type="checkbox" checked={taxed} onChange={(event) => setTaxed(event.target.checked)} />There is a GST bill for this</label>)}
+      {taxed && !moving && <>
+        <Text label="Supplier" value={tax.supplier} onChange={(supplier) => set({ supplier })} required maxLength={120} />
+        <Text label="Supplier's GSTIN" value={tax.gstin} onChange={(gstin) => set({ gstin })} required={!tax.reverse} maxLength={15} />
+        <div className="two">
+          <Text label="Bill number" value={tax.bill_number} onChange={(bill_number) => set({ bill_number })} required maxLength={60} />
+          <Field label="Bill date"><input type="date" required max={isoDay()} value={tax.bill_day} onChange={(event) => set({ bill_day: event.target.value })} /></Field>
+        </div>
+        <Amount label="GST %" value={tax.gst_bp} onChange={(gst_bp) => set({ gst_bp: gst_bp ?? 0 })} required />
+        <label className="check"><input type="checkbox" checked={tax.interstate} onChange={(event) => set({ interstate: event.target.checked })} />The supplier is in another state (IGST)</label>
+        <label className="check"><input type="checkbox" checked={tax.reverse} onChange={(event) => set({ reverse: event.target.checked })} />Reverse charge: the shop pays the GST itself</label>
+        {business?.gst_scheme === 'regular' && <label className="check"><input type="checkbox" checked={tax.claim} onChange={(event) => set({ claim: event.target.checked })} />Claim this GST back</label>}
+        {gst > 0 && <p className="quiet">{tax.reverse ? `${rupees(gst)} GST (${percent(tax.gst_bp)}) comes on top. The shop owes it to the government.` : `The amount includes ${rupees(gst)} GST.`}
+          {tax.claim && business?.gst_scheme === 'regular' && ' Some GST can never be claimed, such as on food for staff. Ask your accountant.'}</p>}
+      </>}
+    </Form>
+  );
+}
+
+interface Monthly { id: string; category: string; amount: number; method: string; note: string; day: number; next_on: string; store: string }
+
+function Repeating({ edit }: { edit: boolean }) {
+  const { several } = useMe();
+  const { data, error, reload } = useLoad<Monthly[]>('repeating-expenses');
+  const [round, setRound] = useState(0);
+  const { error: problem, run } = useAction();
+  if (!data) return <Loading error={error} />;
+  return <>
+    <p className="quiet">These enter themselves on their day. Only put things here that are always the same and always paid.</p>
+    <Problem text={problem} />
+    <Table rows={data} rowKey={(row) => row.id} empty="Nothing repeats yet." columns={[
+      { title: 'For', get: (row) => row.category, show: (row) => <>{row.category}<small>{row.note}</small></> }, { title: 'Next on', get: (row) => row.next_on, kind: 'day' },
+      { title: 'Paid by', get: (row) => METHODS[row.method] }, ...(several ? [storeColumn] : []), { title: 'Amount', get: (row) => row.amount, kind: 'money' },
+      { title: ' ', get: () => '', show: (row) => edit && <button className="plain link" onClick={() => void run(async () => { await post(`repeating-expenses/${row.id}/stop`); reload(); })}>Stop</button> },
+    ]} />
+    {edit && (several ? <p className="quiet">Choose one store at the top of the menu to add one.</p> : <MonthlyForm key={round} onSaved={() => { setRound(round + 1); reload(); }} />)}
+  </>;
+}
+
+function MonthlyForm({ onSaved }: { onSaved: () => void }) {
+  const [id] = useState(() => crypto.randomUUID());
+  const [amount, setAmount] = useState<number | null>(null);
+  const [category, setCategory] = useState('');
+  const [method, setMethod] = useState('bank');
+  const [note, setNote] = useState('');
+  const [on, setOn] = useState<number | null>(1);
+  return (
+    <Form label="Add" save={async () => { await post('repeating-expenses', { id, amount, category, method, note, day: on }); onSaved(); }}>
+      <h3>Add one</h3>
+      <Text label="For" value={category} onChange={setCategory} list="monthly" required maxLength={120} />
+      <datalist id="monthly">{CATEGORIES.map((one) => <option key={one} value={one} />)}</datalist>
+      <Amount label="Amount" value={amount} onChange={setAmount} required />
+      <Amount label="Day of the month" places={0} value={on} onChange={setOn} required hint="1 to 31. In a shorter month it is the last day." />
       <MethodPick value={method} onChange={setMethod} />
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
     </Form>

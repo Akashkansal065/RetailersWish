@@ -11,6 +11,7 @@ export interface Me {
   shop_code: string; business_id: string; permissions: string[];
   store_id: string | null; // the only store this person works in, or null for every store
   stores: StoreName[];
+  visit_places: boolean; // Visits outside note where the phone was.
   medical: boolean; distributor: boolean; // What the shop sells, which decides the tabs it needs.
   on_payroll: boolean; // Someone pays this person through the payroll, so they can see their own pay.
   may_give: string[]; // what this person may put into a role, whatever the plan is
@@ -40,7 +41,7 @@ function problem(status: number, body: unknown): string {
   return `The server could not do this (error ${status})`;
 }
 
-export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, wait?: number): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api/${path}`, {
@@ -50,7 +51,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
         ...(chosenStore ? { 'X-Store': chosenStore } : {}),
       },
       body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
-      signal: AbortSignal.timeout(body instanceof Blob ? 120_000 : 20_000),
+      signal: AbortSignal.timeout(wait ?? (body instanceof Blob ? 120_000 : 20_000)),
     });
   } catch {
     throw new Offline();
@@ -66,7 +67,7 @@ export async function request<T>(method: string, path: string, body?: unknown): 
 }
 
 export const get = <T>(path: string) => request<T>('GET', path);
-export const post = <T = void>(path: string, body?: unknown) => request<T>('POST', path, body);
+export const post = <T = void>(path: string, body?: unknown, wait?: number) => request<T>('POST', path, body, wait);
 export const put = (path: string, body: unknown) => request<void>('PUT', path, body);
 export const patch = (path: string, body: unknown) => request<void>('PATCH', path, body);
 export const remove = (path: string) => request<void>('DELETE', path);
@@ -77,7 +78,7 @@ export interface Item {
   category: string; brand: string; style: string; size: string; colour: string;
   wholesale_price: number | null; wholesale_qty: number | null;
   tracks_batches: boolean; tracks_serials: boolean; warranty_months: number; is_service: boolean; online: boolean;
-  salt: string; schedule: '' | 'H' | 'H1' | 'X'; rack: string;
+  salt: string; schedule: '' | 'H' | 'H1' | 'X'; rack: string; scale_code: string | null; photo?: number | null;
   pack: number; // Tablets in a strip, or 1 for goods that are not sold loose.
   case_size: number; scheme_buy: number; scheme_free: number;
 }
@@ -86,11 +87,14 @@ export interface Business {
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
   state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
   upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
-  medical: boolean; distributor: boolean; rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
+  medical: boolean; distributor: boolean; scale_prefix: string; scale_holds: 'weight' | 'price'; // The labels of a weighing scale.
+  visit_places: boolean; online_pay: boolean;
+  pays?: boolean; // Razorpay can tell a counter that the money came.
+  rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
 }
 export interface Customer { id: string; name: string; phone: string; gstin: string | null; wholesale?: boolean; credit_left?: number | null; points?: number;
-  address?: string; drug_licence?: string; credit_days?: number | null; price_list_id?: string | null; overdue?: number }
+  address?: string; drug_licence?: string; credit_days?: number | null; price_list_id?: string | null; overdue?: number; birthday?: string; level_id?: string | null; member_until?: string | null }
 export interface PriceList { id: string; name: string; base: 'price' | 'wholesale'; less_bp: number; active: boolean; items: Record<string, number> }
 /** Who prescribed the medicines on a bill, and for whom. */
 export interface Prescription {

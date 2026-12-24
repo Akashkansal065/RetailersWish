@@ -4,6 +4,7 @@ import { day, isoDay, percent, quantity, rupees } from '../format';
 import type { Offer, OfferKind } from '../offers';
 import { Amount, Dialog, Field, Finder, Form, Loading, NumberInput, Page, Pick, Table, Tag, Text, useLoad, useMe } from '../ui';
 import { Field2 } from './Items';
+import { LevelsDialog, type Level } from './Members';
 
 interface Listed extends Offer { given: number; bills: number }
 
@@ -34,21 +35,27 @@ export function OffersPage() {
   const { data, error, reload } = useLoad<Listed[]>('offers');
   const items = useLoad<Item[]>(can('items.list.view') ? 'items?active_only=true' : null);
   const [open, setOpen] = useState<Listed | 'new'>();
+  const [levels, setLevels] = useState(false);
+  const members = useLoad<Level[]>('member-levels');
   const done = () => { setOpen(undefined); reload(); };
   return (
-    <Page title="Offers" actions={can('billing.offers.edit') && <button className="primary" onClick={() => setOpen('new')} disabled={!items.data}>Add offer</button>}>
+    <Page title="Offers" actions={<>
+      <button onClick={() => setLevels(true)}>Member levels</button>
+      {can('billing.offers.edit') && <button className="primary" onClick={() => setOpen('new')} disabled={!items.data}>Add offer</button>}</>}>
+      {levels && <LevelsDialog items={items.data ?? []} onClose={() => { setLevels(false); members.reload(); }} />}
       <p className="quiet">Counters apply the best offer by themselves. An item gets one offer, and wholesale prices get none.</p>
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row) => row.id} onRow={setOpen} name="Offers" empty="No offers yet." columns={[
           { title: 'Offer', get: (row) => row.name, show: (row) => <>{row.name} <Tag tone={state(row)[1]}>{state(row)[0]}</Tag></> },
           { title: 'Gives', get: terms },
+          ...(data.some((row) => row.level_id) ? [{ title: 'Only for', get: (row: Listed) => members.data?.find((one) => one.id === row.level_id)?.name ?? '' }] : []),
           { title: 'First day', get: (row) => row.starts, show: (row) => day(row.starts) },
           { title: 'Last day', get: (row) => row.ends, show: (row) => (row.ends ? day(row.ends) : 'No end') },
           { title: 'Bills', get: (row) => row.bills },
           { title: 'Given so far', get: (row) => row.given, kind: 'money' },
         ]} />
       )}
-      {open === 'new' && <Dialog title="Add offer" onClose={() => setOpen(undefined)} wide><OfferForm items={items.data ?? []} onClose={() => setOpen(undefined)} onSaved={done} /></Dialog>}
+      {open === 'new' && <Dialog title="Add offer" onClose={() => setOpen(undefined)} wide><OfferForm levels={(members.data ?? []).filter((one) => one.active)} items={items.data ?? []} onClose={() => setOpen(undefined)} onSaved={done} /></Dialog>}
       {open && open !== 'new' && <OfferDialog offer={open} items={items.data ?? []} onClose={() => setOpen(undefined)} onSaved={done} />}
     </Page>
   );
@@ -77,7 +84,7 @@ function OfferDialog({ offer, items, onClose, onSaved }: { offer: Listed; items:
   );
 }
 
-function OfferForm({ items, onClose, onSaved }: { items: Item[]; onClose: () => void; onSaved: () => void }) {
+function OfferForm({ items, levels, onClose, onSaved }: { items: Item[]; levels: Level[]; onClose: () => void; onSaved: () => void }) {
   const [id] = useState(() => crypto.randomUUID());
   const [name, setName] = useState('');
   const [kind, setKind] = useState<OfferKind>('percent');
@@ -90,6 +97,7 @@ function OfferForm({ items, onClose, onSaved }: { items: Item[]; onClose: () => 
   const [starts, setStarts] = useState(isoDay());
   const [ends, setEnds] = useState('');
   const [chosen, setChosen] = useState<{ item: Item; qty: number | null }[]>([]);
+  const [level, setLevel] = useState('');
   const onBill = kind.startsWith('bill'), combo = kind === 'combo';
   const from = combo ? 'items' : scope;
   const groups = useMemo(() => (from === 'category' || from === 'brand'
@@ -101,7 +109,7 @@ function OfferForm({ items, onClose, onSaved }: { items: Item[]; onClose: () => 
       if (from === 'items' && !onBill && !chosen.length) throw new Error('Choose at least one item');
       await post('offers', {
         id, name, kind, scope: onBill ? 'all' : from, scope_name: group, value, buy: kind === 'buy_get' ? buy : 0, get: kind === 'buy_get' ? free : 0,
-        spend: onBill ? spend ?? 0 : 0, starts, ends: ends || null,
+        spend: onBill ? spend ?? 0 : 0, starts, ends: ends || null, level_id: level || null,
         items: onBill || from !== 'items' ? [] : chosen.map((one) => ({ item_id: one.item.id, qty: combo ? one.qty ?? 0 : 1000 })),
       });
       onSaved();
@@ -127,6 +135,7 @@ function OfferForm({ items, onClose, onSaved }: { items: Item[]; onClose: () => 
             <button type="button" className="plain" aria-label={`Remove ${one.item.name}`} onClick={() => setChosen((old) => old.filter((other) => other !== one))}>✕</button></li>
         ))}</ul>
       </>}
+      {levels.length > 0 && <Pick label="Who gets it" value={level} onChange={setLevel} options={[['', 'Everyone'], ...levels.map((one): [string, string] => [one.id, `Only ${one.name} members`])]} />}
       <Field2>
         <Field label="First day"><input type="date" value={starts} required onChange={(e) => setStarts(e.target.value)} /></Field>
         <Field label="Last day" hint="Empty means no end"><input type="date" value={ends} min={starts} onChange={(e) => setEnds(e.target.value)} /></Field>

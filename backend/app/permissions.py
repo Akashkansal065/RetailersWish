@@ -60,6 +60,8 @@ CATALOGUE = {
             "limits": _tab("Prices, credit limits, and credit above the limit", "edit"),
             "points": _tab("Loyalty point corrections", "edit"),
             "prices": _tab("Price lists", "view", "edit"),
+            "instalments": _tab("Dues in instalments", "view", "edit"),
+            "touch": _tab("Birthdays, and customers who stay away", "view", "edit"),
         },
     },
     "suppliers": {
@@ -83,6 +85,14 @@ CATALOGUE = {
             "beats": _tab("Beats, and everyone's visits", "view", "edit"),
             "collections": _tab("Money that salespeople collected", "view", "edit"),
             "trips": _tab("Loading sheets and trips", "view", "edit"),
+            "crates": _tab("Crates and bottles that come back", "view", "edit"),
+        },
+    },
+    "services": {
+        "label": "Services",
+        "tabs": {
+            "workshop": _tab("Repairs and alterations", "view", "edit"),
+            "rounds": _tab("Daily deliveries, such as milk", "view", "edit"),
         },
     },
     "money": {
@@ -106,9 +116,13 @@ CATALOGUE = {
             "tally": _tab("Tally export", "view"),
             "commission": _tab("Sales and commission by salesperson", "view"),
             "dues": _tab("Dues by age", "view"),
+            "assistant": _tab("Ask the assistant about the shop", "view"),
         },
     },
-    "business": {"label": "Business", "tabs": {"details": _tab("Details", "view", "edit")}},
+    "business": {"label": "Business", "tabs": {
+        "details": _tab("Details", "view", "edit"),
+        "connections": _tab("Own accounts with Razorpay, WhatsApp and the e-invoice portal", "view", "edit"),
+    }},
     "stores": {"label": "Stores", "tabs": {"list": _tab("Store list", "view", "edit")}},
     "staff": {
         "label": "Staff",
@@ -150,7 +164,7 @@ ALL = frozenset(
 # These reach past one store, so people limited to a store never have them,
 # whatever their role says.
 WHOLE_BUSINESS = frozenset({
-    "business.details.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
+    "business.details.edit", "business.connections.view", "business.connections.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
     "money.accounts.view", "money.accounts.edit", "money.bank.view", "money.bank.edit",
     "money.lock.edit", "purchases.gst.view", "purchases.gst.edit", "reports.books.view", "reports.tally.view",
     "history.changes.view", "staff.signins.view", "staff.signins.edit",
@@ -184,11 +198,19 @@ HISTORY_NEEDS = {
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
     "store_levels": {"stock.levels.view"},
+    "repeating_expenses": {"money.expenses.view"},
     "salespeople": {"staff.salespeople.view"},
     "employees": {"staff.employees.view", "staff.advances.view"},
     "batches": {"stock.batches.view"},
     "accounts": {"money.accounts.view"},
     "offers": {"billing.offers.view"},
+    "shop_keys": {"business.connections.view"},
+    "work_orders": {"services.workshop.view"},
+    "standing_orders": {"services.rounds.view"},
+    "sales_targets": {"staff.salespeople.view"},
+    "crate_kinds": {"field.crates.view"},
+    "member_levels": {"billing.offers.view"},
+    "instalment_plans": {"customers.instalments.view"},
     "parties": {"customers.list.view", "suppliers.list.view"},
     "subscriptions": {"subscription.plan.view"},
     "subscription_addons": {"subscription.plan.view"},
@@ -223,7 +245,8 @@ STARTER_ROLES = {
         "purchases.orders.view",
         "purchases.orders.edit", "purchases.bills.view", "purchases.bills.edit",
         "customers.list.edit", "customers.payments.edit", "customers.limits.edit",
-        "customers.points.edit", "suppliers.list.view",
+        "customers.points.edit", "customers.instalments.view", "customers.instalments.edit",
+        "customers.touch.view", "customers.touch.edit", "suppliers.list.view",
         "suppliers.list.edit", "suppliers.payments.edit", "money.expenses.view",
         "money.expenses.edit", "money.closing.view", "money.closing.edit", "money.daybook.view",
         "reports.sales.view", "reports.profit.view", "reports.gst.view", "reports.commission.view",
@@ -235,12 +258,13 @@ STARTER_ROLES = {
         "medical.register.view", "medical.refills.view", "medical.refills.edit",
         "customers.prices.view", "customers.prices.edit", "reports.dues.view",
         "field.orders.edit", "field.beats.view", "field.beats.edit", "field.collections.view",
-        "field.collections.edit", "field.trips.view", "field.trips.edit",
+        "field.collections.edit", "field.trips.view", "field.trips.edit", "field.crates.view", "field.crates.edit",
+        "services.workshop.view", "services.workshop.edit", "services.rounds.view", "services.rounds.edit",
         "privacy.notice.view", "privacy.requests.view", "privacy.requests.edit",
     },
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {
-        "staff.people.view", "staff.roles.view", "staff.salespeople.view",
+        "staff.people.view", "staff.roles.view", "staff.salespeople.view", "business.connections.view",
         "staff.signins.view", "help.requests.view",
         "privacy.notice.view", "privacy.requests.view", "privacy.breaches.view", "privacy.access.view",
         # What patients take is not an accountant's business.

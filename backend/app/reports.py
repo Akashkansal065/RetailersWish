@@ -8,6 +8,8 @@ from fastapi import APIRouter
 from app.core import Caller, between, day_start, every_store, needs, today
 from app.documents import ADDS, BELOW_COST, LATE, SALE_KINDS
 from app.items import LOW_STORES
+from app.licences import licences
+from app.money import NOT_CANCELLED
 
 router = APIRouter()
 
@@ -49,6 +51,8 @@ def today_summary(caller: Annotated[Caller, needs("reports.sales.view")]):
             "  WHERE i.active AND NOT i.is_service) low "
             "WHERE (level > 0 AND qty <= level) OR stores <> '{}'"
         ).fetchone()["n"]
+    if caller.can("stores.list.view"):
+        one["licences"] = licences(caller)
     for kind in ("customer", "supplier"):
         if caller.can(f"{kind}s.list.view"):
             one[f"{kind}_dues"] = caller.db.execute(
@@ -194,5 +198,12 @@ def gst_figures(caller: Caller, start: date, end: date) -> dict:
             "  (d.kind = 'purchase' AND coalesce(d.tax_day, d.supplier_date) BETWEEN %(first)s AND %(last)s) OR "
             "  (d.kind LIKE 'purchase_%%' AND d.at >= %(start)s AND d.at < %(end)s) "
             "GROUP BY l.gst_bp ORDER BY l.gst_bp", period,
+        ).fetchall(),
+        "expenses": caller.db.execute(
+            "SELECT t.gst_bp, t.reverse, t.claimed, sum(t.taxable)::bigint AS taxable, sum(t.cgst)::bigint AS cgst, "
+            "  sum(t.sgst)::bigint AS sgst, sum(t.igst)::bigint AS igst "
+            "FROM expense_taxes t JOIN money_entries m ON m.id = t.entry_id "
+            f"WHERE t.tax_day BETWEEN %(first)s AND %(last)s AND {NOT_CANCELLED} "
+            "GROUP BY t.reverse, t.claimed, t.gst_bp ORDER BY t.reverse, t.gst_bp", period,
         ).fetchall(),
     }
