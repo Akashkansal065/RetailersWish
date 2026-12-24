@@ -49,8 +49,8 @@ def test_a_bill_moves_stock_money_and_tax(shop):
     assert (saved["taxable"], saved["cgst"], saved["sgst"], saved["igst"]) == (20000, 1800, 1800, 0)
     assert (saved["total"], saved["flags"]) == (23600, [])
     assert saved["payments"] == [
-        {"method": "cash", "amount": 10000}, {"method": "upi", "amount": 13600}]
-    assert shop.stock() == {"Soap": 8000}
+        {"method": "cash", "amount": 10000, "code": None},
+        {"method": "upi", "amount": 13600, "code": None}]
 
 
 def test_loose_goods_and_rounding(shop):

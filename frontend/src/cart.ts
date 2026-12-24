@@ -1,5 +1,5 @@
 // The sums behind the counter screen.
-import type { Item, Line, Payment } from './api';
+import type { Credit, Item, Line, Payment } from './api';
 import { parseDecimal } from './format';
 import { share, sum, times } from './taxes';
 
@@ -37,6 +37,20 @@ export function billLines(cart: CartLine[], billDiscount: string, taxed: boolean
     };
   });
 }
+
+/** Takes store credit off a bill, oldest first, never more than the bill. */
+export function takeCredits(total: number, credits: Credit[]): Credit[] {
+  let left = total;
+  return credits.map(({ code, amount }) => {
+    const used = Math.min(left, amount);
+    left -= used;
+    return { code, amount: used };
+  }).filter((credit) => credit.amount > 0);
+}
+
+/** The digits of a new voucher. Random, so nobody can guess one from another. */
+export const voucherCode = () =>
+  String(crypto.getRandomValues(new BigUint64Array(1))[0] % 1_000_000_000_000n).padStart(12, '0');
 
 export interface Paying { by: PayBy; cash: number | null; upi: number | null; card: number | null }
 

@@ -1,5 +1,5 @@
 // What a counter keeps on its own device so that it can bill without internet.
-import { get as fetchFrom, post, type Business, type Customer, type Item, type Line, type Me, type Payment } from './api';
+import { get as fetchFrom, post, type Business, type Credit, type Customer, type Item, type Line, type Me, type Payment } from './api';
 import { financialYear } from './format';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
@@ -12,7 +12,7 @@ export interface Bill {
   id: string; counter: string; seq: number; number: string; at: string; user_id: string;
   party_id: string | null; party_name: string; party_gstin: string | null; place: string;
   interstate: boolean; gst_scheme: Business['gst_scheme']; lines: Line[]; round_off: number;
-  total: number; payments: Payment[]; note: string;
+  total: number; payments: Payment[]; credits?: Credit[]; note: string;
 }
 export interface StoredBill {
   id: string; business_id: string; cashier: string; state: 'waiting' | 'sent' | 'refused';
@@ -105,7 +105,7 @@ export async function refreshData(counter: Counter): Promise<CounterData> {
 // ---- Making a bill ----
 
 export interface Draft {
-  lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; note: string;
+  lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; note: string;
 }
 
 export function totals(lines: Line[], interstate: boolean) {
@@ -145,7 +145,7 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
           party_id: draft.customer?.id ?? null, party_name: draft.customer?.name ?? '',
           party_gstin: draft.customer?.gstin ?? null,
           place: draft.place, interstate, gst_scheme: business.gst_scheme,
-          lines: draft.lines, round_off, total, payments: draft.payments, note: draft.note,
+          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, note: draft.note,
         },
       };
       stored.bill.id = stored.id;

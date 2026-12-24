@@ -10,6 +10,7 @@ import { PartiesPage } from './pages/Parties';
 import { NewPurchasePage, PurchasesPage } from './pages/Purchases';
 import { GstPage, HomePage, ProfitPage, SalesPage } from './pages/Reports';
 import { BusinessPage, HistoryPage, PasswordPage, PrintingPage, RolesPage, StaffPage, StorePage } from './pages/Settings';
+import { VouchersPage } from './pages/Vouchers';
 import { MovesPage, StockPage } from './pages/Stock';
 import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext, Text } from './ui';
@@ -21,7 +22,8 @@ const TABS: Tab[] = [
   { path: 'home', label: 'Today', group: '', page: HomePage, needs: ['reports.sales.view'] },
   { path: 'counter', label: 'Make bills', group: 'Billing', page: CounterPage, needs: ['billing.counter.edit'] },
   { path: 'bills', label: 'Bills', group: 'Billing', page: BillsPage, needs: ['billing.bills.view', 'billing.counter.edit'] },
-  { path: 'returns', label: 'Returns', group: 'Billing', page: ReturnsPage, needs: ['billing.returns.view'] },
+  { path: 'returns', label: 'Returns and notes', group: 'Billing', page: ReturnsPage, needs: ['billing.returns.view'] },
+  { path: 'vouchers', label: 'Credit and vouchers', group: 'Billing', page: VouchersPage, needs: ['billing.vouchers.view'] },
   { path: 'items', label: 'Items', group: 'Goods', page: ItemsPage, needs: ['items.list.view'] },
   { path: 'labels', label: 'Barcode labels', group: 'Goods', page: LabelsPage, needs: ['items.list.view'] },
   { path: 'stock', label: 'Stock on hand', group: 'Goods', page: StockPage, needs: ['stock.levels.view'] },

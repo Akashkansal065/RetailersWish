@@ -12,6 +12,16 @@ from app.fields import MAX_AMOUNT
 from app.taxes import Tax, divide, round_off
 
 STOCK = {"sale": -1, "sale_return": 1, "purchase": 1, "purchase_return": -1}
+# Every other kind takes away from what was sold or bought.
+ADDS = "('sale', 'purchase', 'sale_debit', 'purchase_debit')"
+SALE_KINDS = "('sale', 'sale_return', 'sale_credit', 'sale_debit')"
+PURCHASE_KINDS = "('purchase', 'purchase_return', 'purchase_credit', 'purchase_debit')"
+# What returns and notes have taken off document d.
+TAKEN_OFF = (
+    f"coalesce((SELECT sum(CASE WHEN r.kind IN {ADDS} THEN -r.total ELSE r.total END) "
+    "FROM documents r WHERE r.original_id = d.id), 0)::bigint"
+)
+LATE = "After the GST cut-off, so it does not lower GST"
 
 
 @dataclass
@@ -85,6 +95,8 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
                 for one in lines
             ],
         )
+        if document["kind"] not in STOCK:  # A note about the value only.
+            return {key: document[key] for key in ("id", "number", "total")}
         cursor.executemany(
             "INSERT INTO stock_moves "
             "(business_id, store_id, item_id, qty, kind, document_id, user_id, at) "
@@ -99,14 +111,14 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
     return {"id": document["id"], "number": document["number"], "total": document["total"]}
 
 
-def load(caller: Caller, document_id: UUID, kind: str) -> dict:
+def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
     """One document with its lines, payments, and how much of each line came back."""
     document = caller.db.execute(
         "SELECT d.*, u.name AS made_by, o.number AS original_number, "
         "       s.name AS store, s.address AS store_address "
         "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "LEFT JOIN documents o ON o.id = d.original_id "
-        "WHERE d.id = %s AND d.kind = %s", (document_id, kind),
+        "WHERE d.id = %s AND d.kind = ANY(%s)", (document_id, list(kinds)),
     ).fetchone()
     if not document:
         raise HTTPException(404, "Not found")
@@ -122,10 +134,38 @@ def load(caller: Caller, document_id: UUID, kind: str) -> dict:
         for line in document["lines"]:
             del line["cost"]
     document["payments"] = caller.db.execute(
-        "SELECT method, abs(amount) AS amount FROM money_entries WHERE document_id = %s "
-        "ORDER BY seq", (document_id,),
+        "SELECT method, abs(amount) AS amount, NULL AS code FROM money_entries "
+        "WHERE document_id = %(id)s UNION ALL "
+        "SELECT 'credit', abs(e.amount), v.code FROM voucher_entries e "
+        "JOIN vouchers v ON v.id = e.voucher_id WHERE e.document_id = %(id)s", {"id": document_id},
+    ).fetchall()
+    document["changes"] = caller.db.execute(
+        "SELECT id, kind, number, at, total FROM documents WHERE original_id = %s ORDER BY at",
+        (document_id,),
     ).fetchall()
     return document
+
+
+def lines_left(caller: Caller, original_id: UUID) -> list[dict]:
+    """Each line of a bill as it stands after its credit and debit notes, with what has
+    come back already in the r_ columns."""
+    parts = ("discount", "taxable", "cgst", "sgst", "igst")
+    returned = ", ".join(
+        f"coalesce(sum(x.{part}) FILTER (WHERE d.kind IN ('sale_return', 'purchase_return')), 0)"
+        f"::bigint AS r_{part}" for part in ("qty", *parts)
+    )
+    changed = ", ".join(
+        f"(l.{part} + coalesce(sum(CASE WHEN d.kind IN ('sale_debit', 'purchase_debit') THEN x.{part} "
+        f"WHEN d.kind IN ('sale_credit', 'purchase_credit') THEN -x.{part} END), 0))::bigint "
+        f"AS {part}" for part in parts
+    )
+    return caller.db.execute(
+        "SELECT l.line, l.item_id, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.price, l.cost, "
+        f"      {changed}, {returned} "
+        "FROM document_lines l LEFT JOIN documents d ON d.original_id = l.document_id "
+        "LEFT JOIN document_lines x ON x.document_id = d.id AND x.line = l.line "
+        "WHERE l.document_id = %s GROUP BY l.document_id, l.line ORDER BY l.line", (original_id,),
+    ).fetchall()
 
 
 def lines_to_return(
@@ -136,18 +176,7 @@ def lines_to_return(
     Each amount is the returned share of the original. The last piece to come back
     takes whatever is left, so returning everything always adds up to the bill.
     """
-    rows = caller.db.execute(
-        "SELECT l.*, coalesce(r.qty, 0)::bigint AS r_qty, coalesce(r.discount, 0)::bigint AS r_discount, "
-        "  coalesce(r.taxable, 0)::bigint AS r_taxable, coalesce(r.cgst, 0)::bigint AS r_cgst, "
-        "  coalesce(r.igst, 0)::bigint AS r_igst "
-        "FROM document_lines l LEFT JOIN ("
-        "  SELECT line, sum(qty) AS qty, sum(x.discount) AS discount, sum(x.taxable) AS taxable, "
-        "         sum(x.cgst) AS cgst, sum(x.igst) AS igst "
-        "  FROM document_lines x JOIN documents d ON d.id = x.document_id "
-        "  WHERE d.original_id = %(id)s GROUP BY line"
-        ") r ON r.line = l.line WHERE l.document_id = %(id)s ORDER BY l.line",
-        {"id": original["id"]},
-    ).fetchall()
+    rows = lines_left(caller, original["id"])
     if not set(wanted) <= {row["line"] for row in rows}:
         raise HTTPException(422, "That line is not on the bill")
     lines, everything = [], True
@@ -173,8 +202,7 @@ def lines_to_return(
     total = sum(line.tax.total for line in lines)
     if everything:
         earlier = caller.db.execute(
-            "SELECT coalesce(sum(total), 0)::bigint AS n FROM documents WHERE original_id = %s",
-            (original["id"],),
+            f"SELECT {TAKEN_OFF} AS n FROM documents d WHERE d.id = %s", (original["id"],)
         ).fetchone()["n"]
         return lines, max(original["total"] - earlier - total, -total)
     return lines, round_off(total) if original["round_off"] or total % 100 else 0

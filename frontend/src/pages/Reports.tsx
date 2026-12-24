@@ -99,7 +99,7 @@ export function ProfitPage() {
 interface Tax { taxable: number; cgst: number; sgst: number; igst: number }
 interface Listed extends Tax { number: string; at: string; party_name: string; party_gstin: string | null; place: string; total: number; original_number: string | null; gst_bp: number }
 interface Gst {
-  b2b: Listed[]; b2b_returns: Listed[]; b2c_large: Listed[]; b2c_large_returns: Listed[];
+  b2b: Listed[]; b2b_returns: Listed[]; b2c_large: Listed[]; b2b_debits: Listed[]; b2c_large_debits: Listed[]; late: { count: number; total: number }; b2c_large_returns: Listed[];
   b2c: (Tax & { place: string; gst_bp: number })[];
   hsn: (Tax & { buyer: string; hsn: string; unit: string; gst_bp: number; qty: number })[];
   documents: { kind: string; series: string; first: string; last: string; count: number; missing: number }[];
@@ -132,18 +132,20 @@ export function GstPage() {
     <Page title="GST summary">
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
       <p className="quiet">These figures help your accountant fill in GSTR-1 and GSTR-3B. They are not a filed return. Bills still on a counter that has not reached the internet are missing.</p>
+      {data.late.count > 0 && <div className="warning">{data.late.count} credit notes for {rupees(data.late.total)} came after 30 November of the next financial year. They do not lower GST, so they are left out here.</div>}
       {part('Bills to GST-registered customers', 'GSTR-1 B2B', data.b2b, LISTED)}
       {part('Large bills to other states', 'GSTR-1 B2C (Large): over ₹1 lakh, to customers without a GSTIN', data.b2c_large, LISTED)}
       {part('All other bills', 'GSTR-1 B2C (Others), less returns', data.b2c, [PLACE, RATE, ...TAX])}
-      {part('Returns from GST-registered customers', 'GSTR-1 credit notes, registered', data.b2b_returns, RETURNED)}
-      {part('Returns of large bills to other states', 'GSTR-1 credit notes, unregistered', data.b2c_large_returns, RETURNED)}
+      {part('Credit notes to GST-registered customers', 'Returns and price corrections. GSTR-1 credit notes, registered.', data.b2b_returns, RETURNED)}
+      {part('Credit notes on large bills to other states', 'GSTR-1 credit notes, unregistered', data.b2c_large_returns, RETURNED)}
+      {part('Debit notes', 'GSTR-1 debit notes: amounts added to earlier bills', [...data.b2b_debits, ...data.b2c_large_debits], RETURNED)}
       {part('HSN summary', 'GSTR-1 table 12, less returns', data.hsn, HSN)}
       {part('Bill numbers used', 'GSTR-1 table 13. A missing number may still be on a counter.', data.documents, [
-        { title: 'Kind', get: (row) => (row.kind === 'sale' ? 'Bills' : 'Credit notes') }, { title: 'Series', get: (row) => row.series },
+        { title: 'Kind', get: (row) => (row.kind === 'sale' ? 'Bills' : row.series === 'SD' ? 'Debit notes' : 'Credit notes') }, { title: 'Series', get: (row) => row.series },
         { title: 'From', get: (row) => row.first }, { title: 'To', get: (row) => row.last },
         { title: 'Count', get: (row) => row.count, kind: 'count' }, { title: 'Missing', get: (row) => row.missing, kind: 'count' },
       ], false)}
-      {part('Purchases', 'GST paid to suppliers, less goods sent back. Match it with GSTR-2B before claiming.', data.purchases, [RATE, ...TAX])}
+      {part('Purchases', 'GST paid to suppliers, less returns and price corrections. Match it with GSTR-2B before claiming.', data.purchases, [RATE, ...TAX])}
     </Page>
   );
 }

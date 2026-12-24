@@ -1,22 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, Offline, type Customer, type Item, type Payment } from '../api';
-import { billLines, settleUp, type CartLine, type Paying, type PayBy } from '../cart';
+import { ApiError, get, Offline, post, type Credit, type Customer, type Document, type Item, type Payment } from '../api';
+import { billLines, settleUp, takeCredits, voucherCode, type CartLine, type Paying, type PayBy } from '../cart';
 import {
   read, recentBills, refreshData, retryRefused, sendBills, storeBill, takeCounter, totals, unsent, write,
   type Counter, type CounterData, type StoredBill,
 } from '../device';
 import { quantity, rupees, STATES, when } from '../format';
-import { fromCounter, printDocument, usePrinters } from '../printing';
+import { fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
 import { sum, times } from '../taxes';
 import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, Tag, Text, useMe, useTyping } from '../ui';
+import { asRefund, MoneyBack, useReturn } from './Bills';
 import { PartyForm } from './Parties';
 
 interface Cart {
   lines: CartLine[]; customer: Customer | null; discount: string; place: string; note: string; paying: Paying;
+  credits: Credit[]; exchange: Exchange | null;
 }
+/** Old goods coming back while this bill sells their replacement. */
+interface Exchange { id: string; code: string; bill_id: string; number: string; lines: { line: number; qty: number }[]; total: number; dues: boolean; how: string }
 const EMPTY: Cart = {
   lines: [], customer: null, discount: '', place: '', note: '',
   paying: { by: 'cash', cash: null, upi: null, card: null },
+  credits: [], exchange: null,
 };
 interface Held { at: string; cart: Cart }
 
@@ -98,11 +103,11 @@ function Billing({ counter, data, problem, onRefresh }: {
   const [cart, setCartState] = useState<Cart>(EMPTY);
   const [held, setHeldState] = useState<Held[]>([]);
   const [ready, setReady] = useState(false);
-  const [last, setLast] = useState<{ stored: StoredBill; change: number }>();
+  const [last, setLast] = useState<{ stored: StoredBill; change: number; returned?: string; kept: number }>();
   const [waiting, setWaiting] = useState<StoredBill[]>([]);
   const [online, setOnline] = useState(true);
   const [error, setError] = useState('');
-  const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | null>(null);
+  const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | 'credit' | 'exchange' | null>(null);
   const [printers] = usePrinters();
   const scan = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
@@ -119,7 +124,7 @@ function Billing({ counter, data, problem, onRefresh }: {
   useEffect(() => {
     void (async () => {
       const [savedCart, savedHeld] = await Promise.all([read<Cart>(cartKey), read<Held[]>(heldKey)]);
-      if (savedCart) setCartState(savedCart);
+      if (savedCart) setCartState({ ...EMPTY, ...savedCart });
       if (savedHeld) setHeldState(savedHeld);
       setReady(true);
     })();
@@ -152,7 +157,10 @@ function Billing({ counter, data, problem, onRefresh }: {
   const interstate = Boolean(cart.place && cart.place !== business.state_code);
   const bill = billLines(lines, cart.discount, business.gst_scheme === 'regular');
   const sums = totals(bill ?? [], interstate);
-  const settled = settleUp(sums.total, cart.paying);
+  const back = cart.exchange ? Math.min(cart.exchange.total, sums.total) : 0;
+  const credits = takeCredits(sums.total - back, cart.credits);
+  const settled = settleUp(sums.total - back - sum(credits.map((one) => one.amount)), cart.paying);
+  const spare = cart.exchange ? cart.exchange.total - back : 0;
   const gross = sum(lines.map((line) => times(line.item.price, line.qty ?? 0)));
   const overLimit = sums.discount * 100 > gross * business.discount_limit && !can('billing.discounts.edit');
   const refused = waiting.filter((one) => one.state === 'refused');
@@ -191,11 +199,21 @@ function Billing({ counter, data, problem, onRefresh }: {
     if (stop || saving.current) { setError(stop); return; }
     saving.current = true;
     try {
+      let paidWith = credits;
+      if (cart.exchange) {
+        // The old goods go back first. If this stops halfway, their value stays on the bill as store credit.
+        const { id, code, bill_id, lines: returned, total, how } = cart.exchange;
+        const { payments } = asRefund(how, spare, code);
+        const amount = how === 'credit' ? total : back;
+        await post('returns', { id, bill_id, lines: returned, refunds: payments, credit: amount ? { code, amount } : null, note: 'Replacement' });
+        setCartState((old) => ({ ...old, exchange: null, credits: [{ code, amount }, ...old.credits] }));
+        paidWith = [...(back ? [{ code, amount: back }] : []), ...credits];
+      }
       const stored = await storeBill(
-        { lines: bill!, customer: cart.customer, place: cart.place, payments: settled.payments, note: cart.note },
+        { lines: bill!, customer: cart.customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
         counter, business, me,
       );
-      setLast({ stored, change: settled.change });
+      setLast({ stored, returned: cart.exchange?.id, kept: cart.exchange?.how === 'credit' ? spare : 0, change: settled.change + (cart.exchange && !['dues', 'credit'].includes(cart.exchange.how) ? spare : 0) });
       setCart(EMPTY);
       setWaiting(await unsent(me.business_id));
       if (printers.auto) printDocument(fromCounter(stored), data, printers.paper);
@@ -206,6 +224,14 @@ function Billing({ counter, data, problem, onRefresh }: {
       setError(`The bill was not saved: ${(reason as Error).message}`);
     } finally {
       saving.current = false;
+    }
+  }
+  async function printReturn(id: string) {
+    try {
+      const doc = await get<Document>(`returns/${id}`);
+      printDocument(doc, await shopDetails(me, doc), printers.paper);
+    } catch (reason) {
+      setError((reason as Error).message);
     }
   }
   function hold() {
@@ -254,6 +280,8 @@ function Billing({ counter, data, problem, onRefresh }: {
           <div className="done" role="status">
             <div><b>{last.stored.bill.number}</b> saved, {rupees(last.stored.bill.total)}</div>
             {last.change > 0 && <div className="change">Give back {rupees(last.change)}</div>}
+            {last.kept > 0 && <div className="change">{rupees(last.kept)} stays as store credit. Print the credit note: the customer needs its code.</div>}
+            {last.returned && <button onClick={() => void printReturn(last.returned!)}>Print credit note</button>}
             <button onClick={() => printDocument(fromCounter(last.stored), data, printers.paper)}>Print{printers.auto ? ' again' : ''}</button>
           </div>
         )}
@@ -318,6 +346,16 @@ function Billing({ counter, data, problem, onRefresh }: {
           {sums.round_off !== 0 && <><dt>Round off</dt><dd>{rupees(sums.round_off)}</dd></>}
         </dl>
         <div className="grand"><span>Total</span><strong data-testid="total">{rupees(sums.total)}</strong></div>
+        {cart.exchange && (
+          <div className="pay-line off"><span>Bill {cart.exchange.number}, goods back</span><b>{rupees(-back)}</b>
+            <button className="plain" aria-label="Remove the replacement" onClick={() => setCart((old) => ({ ...old, exchange: null }))}>✕</button></div>
+        )}
+        {cart.credits.map((one) => (
+          <div className="pay-line off" key={one.code}><span>Store credit of {rupees(one.amount)}</span>
+            <b>{rupees(-(credits.find((used) => used.code === one.code)?.amount ?? 0))}</b>
+            <button className="plain" aria-label="Remove store credit" onClick={() => setCart((old) => ({ ...old, credits: old.credits.filter((other) => other !== one) }))}>✕</button></div>
+        ))}
+        {(cart.exchange || cart.credits.length > 0) && <div className="pay-line off"><span><b>To pay</b></span><b data-testid="to-pay">{rupees(settled.due + sum(settled.payments.map((one) => one.amount)))}</b></div>}
         <div className="segments wide" role="group" aria-label="Payment">
           {([['cash', 'Cash'], ['upi', 'UPI'], ['card', 'Card'], ['split', 'Split or credit']] as [PayBy, string][]).map(([by, label]) => (
             <button key={by} aria-pressed={cart.paying.by === by} onClick={() => pay({ by })}>{label}</button>
@@ -331,13 +369,21 @@ function Billing({ counter, data, problem, onRefresh }: {
           <PayBox label="Card" value={cart.paying.card} onChange={(card) => pay({ card })} />
         </>}
         {settled.change > 0 && <div className="change">Give back {rupees(settled.change)}</div>}
+        {spare > 0 && <>
+          <div className="change">Old goods were worth {rupees(spare)} more</div>
+          <MoneyBack dues={cart.exchange!.dues} value={cart.exchange!.how} onChange={(how) => setCart((old) => ({ ...old, exchange: { ...old.exchange!, how } }))} />
+        </>}
         {settled.due > 0 && !settled.error && <div className="change">On credit {rupees(settled.due)}</div>}
         <Problem text={error} />
         {stop && !error && <p className="quiet">{stop}</p>}
         <button className="primary big" onClick={() => void finish()}>Save {printers.auto ? 'and print ' : ''}(F9)</button>
         <div className="actions">
           <button onClick={hold} disabled={!lines.length}>Hold (F4)</button>
-          <button onClick={() => setCart(EMPTY)} disabled={!lines.length}>Clear</button>
+          <button onClick={() => setCart(EMPTY)} disabled={!lines.length && !cart.exchange && !cart.credits.length}>Clear</button>
+        </div>
+        <div className="actions">
+          {can('billing.returns.edit') && <button onClick={() => setDialog('exchange')} disabled={Boolean(cart.exchange)}>Replacement</button>}
+          <button onClick={() => setDialog('credit')}>Use store credit</button>
         </div>
       </aside>
 
@@ -351,7 +397,7 @@ function Billing({ counter, data, problem, onRefresh }: {
               <button onClick={() => {
                 const rest = held.filter((_, i) => i !== place);
                 setHeld(lines.length ? [...rest, { at: new Date().toISOString(), cart }] : rest);
-                setCart(one.cart);
+                setCart({ ...EMPTY, ...one.cart });
                 setDialog(null);
               }}>Open</button>
             </li>
@@ -359,6 +405,10 @@ function Billing({ counter, data, problem, onRefresh }: {
           {lines.length > 0 && <p className="quiet">The bill on the screen will be held when you open another.</p>}
         </Dialog>
       )}
+      {dialog === 'credit' && <UseCredit used={cart.credits.map((one) => one.code)} onClose={() => setDialog(null)}
+        onFound={(credit) => { setCart((old) => ({ ...old, credits: [...old.credits, credit] })); setDialog(null); }} />}
+      {dialog === 'exchange' && <StartExchange onClose={() => setDialog(null)}
+        onReady={(exchange) => { setCart((old) => ({ ...old, exchange })); setDialog(null); scan.current?.focus(); }} />}
       {dialog === 'customer' && (
         <Dialog title="New customer" onClose={() => setDialog(null)}>
           <PartyForm kind="customer" onClose={() => setDialog(null)} onSaved={(customer) => {
@@ -375,6 +425,53 @@ function Billing({ counter, data, problem, onRefresh }: {
 const PayBox = ({ label, value, onChange }: { label: string; value: number | null; onChange: (value: Payment['amount'] | null) => void }) => (
   <label className="pay-line"><span>{label}</span><NumberInput places={2} value={value} onChange={onChange} /></label>
 );
+
+function UseCredit({ used, onFound, onClose }: { used: string[]; onFound: (credit: Credit) => void; onClose: () => void }) {
+  const [code, setCode] = useState('');
+  return (
+    <Dialog title="Use store credit or a gift voucher" onClose={onClose}>
+      <Form label="Use" onCancel={onClose} save={async () => {
+        const typed = code.trim();
+        if (used.includes(typed)) throw new Error('This one is already on the bill');
+        if (!/^\d{12}$/.test(typed)) throw new Error('The code has 12 digits');
+        const { balance } = await get<{ balance: number }>(`vouchers/${typed}`);
+        onFound({ code: typed, amount: balance });
+      }}>
+        <Text label="Code" value={code} onChange={setCode} autoFocus required inputMode="numeric" hint="Scan it from the credit note or voucher. This needs the internet." />
+      </Form>
+    </Dialog>
+  );
+}
+
+function StartExchange({ onReady, onClose }: { onReady: (exchange: Exchange) => void; onClose: () => void }) {
+  const [number, setNumber] = useState('');
+  const [doc, setDoc] = useState<Document>();
+  return (
+    <Dialog title="Replace goods" onClose={onClose}>
+      {!doc ? (
+        <Form label="Find bill" onCancel={onClose} save={async () => setDoc(await get<Document>(`returns/bill?number=${encodeURIComponent(number)}`))}>
+          <Text label="Number of the old bill" value={number} onChange={setNumber} autoFocus required hint="Scan the barcode at the bottom of the bill, or type its number." />
+        </Form>
+      ) : <ExchangeLines doc={doc} onClose={onClose} onReady={onReady} />}
+    </Dialog>
+  );
+}
+
+function ExchangeLines({ doc, onReady, onClose }: { doc: Document; onReady: (exchange: Exchange) => void; onClose: () => void }) {
+  const { lines, total, error, boxes } = useReturn(doc, true);
+  return (
+    <Form label="Next: scan the new goods" onCancel={onClose} save={async () => {
+      if (!lines.length) throw new Error('Enter how many are coming back');
+      if (total === undefined) throw new Error(error || 'Wait for the amount to appear');
+      onReady({ id: crypto.randomUUID(), code: voucherCode(), bill_id: doc.id, number: doc.number, lines, total, dues: Boolean(doc.party_id), how: doc.party_id ? 'dues' : 'cash' });
+    }}>
+      <p>Bill <b>{doc.number}</b> of {when(doc.at)} {doc.party_name}</p>
+      {boxes}
+      <Problem text={error} />
+      {total !== undefined && <div className="grand"><span>Worth</span><strong>{rupees(total)}</strong></div>}
+    </Form>
+  );
+}
 
 function DeviceBills({ refused, onClose, onSend, onPrint }: {
   refused: StoredBill[]; onClose: () => void; onSend: () => Promise<void>; onPrint: (bill: StoredBill) => void;

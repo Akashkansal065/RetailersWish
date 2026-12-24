@@ -80,6 +80,7 @@ export function PartiesPage({ kind }: { kind: Kind }) {
 const ENTRY: Record<string, string> = {
   opening: 'Opening balance', payment: 'Payment', reversal: 'Payment cancelled',
   sale: 'Bill', sale_return: 'Return', purchase: 'Purchase', purchase_return: 'Return to supplier',
+  sale_credit: 'Credit note', sale_debit: 'Debit note', purchase_credit: 'Supplier reduced', purchase_debit: 'Supplier added',
 };
 const entryName = (entry: Entry) => ENTRY[entry.document_kind ?? entry.kind];
 

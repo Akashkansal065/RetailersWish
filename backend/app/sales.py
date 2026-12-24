@@ -32,8 +32,10 @@ from app.documents import Line
 from app.fields import MAX_AMOUNT, Gstin, Name, Note, Paise, Qty, StateCode
 from app.items import list_items
 from app.money import Payment, record
+from app.notes import give_back, late_flags
 from app.parties import add_entry
 from app.taxes import inside, round_off, times
+from app.vouchers import Credit, problem_with, spend
 
 router = APIRouter()
 
@@ -140,7 +142,13 @@ class Bill(BaseModel):
     round_off: Annotated[int, Field(ge=-100, le=100)]
     total: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
     payments: Annotated[list[Payment], Field(max_length=6)]
+    credits: Annotated[list[Credit], Field(max_length=10)] = []  # paid with vouchers
     note: Note = ""
+
+
+    @property
+    def paid(self) -> int:
+        return sum(one.amount for one in [*self.payments, *self.credits])
 
 
 class Refused(Exception):
@@ -172,7 +180,9 @@ def check_sums(bill: Bill, lines: list[Line]) -> None:
     net = sum(line.tax.total for line in lines)
     if bill.round_off not in (0, round_off(net)) or bill.total != net + bill.round_off:
         raise Refused("the total does not match the lines")
-    if sum(payment.amount for payment in bill.payments) > bill.total:
+    if len({credit.code for credit in bill.credits}) < len(bill.credits):
+        raise Refused("the same store credit is used twice")
+    if bill.paid > bill.total:
         raise Refused("the payments are more than the total")
 
 
@@ -227,7 +237,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     }
     lines = tax_lines(bill, items)
     check_sums(bill, lines)
-    paid = sum(payment.amount for payment in bill.payments)
+    paid = bill.paid
     if bill.party_id:
         if not caller.db.execute(
             "SELECT 1 FROM parties WHERE id = %s AND kind = 'customer'", (bill.party_id,)
@@ -236,18 +246,21 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     elif paid < bill.total:
         raise Refused("a bill that is not fully paid needs a customer")
 
+    problems = [problem_with(caller, credit, bill.at) for credit in bill.credits]
     documents.save(caller, {
         "id": bill.id, "store_id": counter["store_id"], "kind": "sale", "number": bill.number,
         "at": bill.at, "user_id": bill.user_id, "party_id": bill.party_id,
         "party_name": bill.party_name, "party_gstin": bill.party_gstin, "place": bill.place,
         "gst_scheme": bill.gst_scheme, "round_off": bill.round_off, "note": bill.note,
-        "flags": things_to_check(caller, bill, items), "request_hash": request_hash,
+        "flags": [*things_to_check(caller, bill, items), *filter(None, problems)], "request_hash": request_hash,
     }, lines)
     for payment in bill.payments:
         record(
             caller, counter["store_id"], payment.method, payment.amount, "sale",
             document_id=bill.id, at=bill.at, user_id=bill.user_id,
         )
+    for credit in bill.credits:
+        spend(caller, credit, bill)
     if paid < bill.total:
         add_entry(
             caller, bill.party_id, bill.total - paid, "document",
@@ -304,8 +317,7 @@ def bills(
         period = (datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC))
     return caller.db.execute(
         "SELECT d.id, d.number, d.at, d.party_name, d.total, d.flags, u.name AS made_by, "
-        "       s.name AS store, coalesce((SELECT sum(r.total) FROM documents r WHERE r.original_id = d.id), 0)"
-        "         ::bigint AS returned "
+        "       s.name AS store, " + documents.TAKEN_OFF + " AS returned "
         "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "WHERE d.kind = 'sale' AND d.at >= %(start)s AND d.at < %(end)s "
         "  AND (%(all)s OR d.user_id = %(me)s) AND (NOT %(check)s OR d.flags <> '{}') "
@@ -322,7 +334,7 @@ def bills(
 @router.get("/api/bills/{bill_id}")
 def bill(bill_id: UUID, caller: SeeBills):
     found = documents.load(caller, bill_id, "sale")
-    if not caller.can("billing.bills.view") and found["user_id"] != caller.user_id:
+    if not (caller.can("billing.bills.view") or caller.can("billing.returns.edit")) and found["user_id"] != caller.user_id:
         raise HTTPException(404, "Not found")
     return found
 
@@ -340,6 +352,7 @@ class Return(BaseModel):
     bill_id: UUID
     lines: Annotated[list[ReturnLine], Field(min_length=1, max_length=500)]
     refunds: Annotated[list[Payment], Field(max_length=6)] = []
+    credit: Credit | None = None  # the part to give as store credit
     note: Note = ""
 
 
@@ -348,18 +361,30 @@ def returns(
     start: date, end: date, caller: Annotated[Caller, needs("billing.returns.view")]
 ):
     return caller.db.execute(
-        "SELECT d.id, d.number, d.at, d.party_name, d.total, d.note, o.number AS bill, "
+        "SELECT d.id, d.kind, d.number, d.at, d.party_name, d.total, d.note, d.flags, "
+        "       o.number AS bill, "
         "       u.name AS made_by, s.name AS store "
         "FROM documents d JOIN documents o ON o.id = d.original_id JOIN users u ON u.id = d.user_id "
         "JOIN stores s ON s.id = d.store_id "
-        "WHERE d.kind = 'sale_return' AND d.at >= %s AND d.at < %s ORDER BY d.at DESC",
+        "WHERE d.kind IN ('sale_return', 'sale_credit', 'sale_debit') AND d.at >= %s AND d.at < %s ORDER BY d.at DESC",
         between(start, end),
     ).fetchall()
 
 
+@router.get("/api/returns/bill")
+def bill_to_return(number: str, caller: Annotated[Caller, needs("billing.returns.edit")]):
+    """Find a customer's bill by the number or barcode printed on it."""
+    found = caller.db.execute(
+        "SELECT id FROM documents WHERE kind = 'sale' AND number = upper(%s)", (number.strip(),)
+    ).fetchone()
+    if not found:
+        raise HTTPException(404, f"No bill {number.strip()} at this store")
+    return documents.load(caller, found["id"], "sale")
+
+
 @router.get("/api/returns/{return_id}")
 def one_return(return_id: UUID, caller: Annotated[Caller, needs("billing.returns.view")]):
-    return documents.load(caller, return_id, "sale_return")
+    return documents.load(caller, return_id, "sale_return", "sale_credit", "sale_debit")
 
 
 class ReturnPreview(BaseModel):
@@ -403,21 +428,8 @@ def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.ed
         "party_id": original["party_id"], "party_name": original["party_name"],
         "party_gstin": original["party_gstin"], "place": original["place"],
         "gst_scheme": original["gst_scheme"], "original_id": original["id"],
-        "round_off": rounding, "note": body.note, "request_hash": request_hash,
+        "round_off": rounding, "note": body.note, "flags": late_flags(original, lines),
+        "request_hash": request_hash,
     }, lines)
-    refunded = sum(refund.amount for refund in body.refunds)
-    if refunded > saved["total"]:
-        raise HTTPException(422, "The refund is more than the goods returned")
-    for refund in body.refunds:
-        record(
-            caller, original["store_id"], refund.method, -refund.amount, "refund",
-            document_id=body.id,
-        )
-    if refunded < saved["total"]:
-        if not original["party_id"]:
-            raise HTTPException(422, "This bill has no customer, so refund the full amount")
-        add_entry(
-            caller, original["party_id"], refunded - saved["total"], "document",
-            document_id=body.id,
-        )
+    give_back(caller, saved, original, body.refunds, body.credit)
     return saved

@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { get, type Business, type Document, type Me, type Payment } from './api';
+import { get, type Business, type Document, type Me } from './api';
 import { bars } from './barcode';
 import { read, write, type CounterData, type StoredBill } from './device';
 import { METHODS, percent, quantity, rupees, STATES, when } from './format';
@@ -43,11 +43,11 @@ export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
 export interface Shop { business: Business; store: { name: string; address: string } }
 type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_name' | 'party_gstin' | 'place'
   | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
-  & { payments: Payment[]; lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
+  & { payments: Document['payments']; lines: Omit<Document['lines'][number], 'line' | 'returned' | 'item_id'>[] };
 
 export function fromCounter({ bill, cashier }: StoredBill): Printable {
   return {
-    ...bill, kind: 'sale', made_by: cashier, original_number: null,
+    ...bill, payments: [...bill.payments, ...(bill.credits ?? []).map((one) => ({ ...one, method: 'credit' }))], kind: 'sale', made_by: cashier, original_number: null,
     lines: bill.lines.map((line) => {
       const total = times(line.price, line.qty) - line.discount;
       return { ...line, ...inside(total, line.gst_bp, bill.interstate), total };
@@ -67,8 +67,8 @@ export async function shopDetails(me: Me, doc: Pick<Document, 'store' | 'store_a
 }
 
 function titleOf(doc: Printable): string {
-  if (doc.kind === 'sale_return') return 'Credit Note';
-  if (doc.kind === 'purchase_return') return 'Debit Note';
+  if (doc.kind === 'sale_return' || doc.kind === 'sale_credit') return 'Credit Note';
+  if (doc.kind !== 'sale') return 'Debit Note';
   if (doc.gst_scheme === 'unregistered') return 'Bill';
   if (doc.gst_scheme === 'composition' || doc.lines.every((line) => !line.gst_bp)) return 'Bill of Supply';
   return 'Tax Invoice';
@@ -102,7 +102,7 @@ function Totals({ doc }: { doc: Printable }) {
   const interstate = doc.lines.some((line) => line.igst);
   const discount = sum(doc.lines.map((line) => line.discount));
   const paid = sum(doc.payments.map((payment) => payment.amount));
-  const refund = doc.kind !== 'sale';
+  const refund = doc.kind !== 'sale' && doc.kind !== 'sale_debit';
   return (
     <>
       <table className="sums"><tbody>
@@ -110,7 +110,7 @@ function Totals({ doc }: { doc: Printable }) {
         {doc.round_off !== 0 && <tr><td>Round off</td><td>{money(doc.round_off)}</td></tr>}
         <tr className="grand"><td>Total</td><td>{rupees(doc.total)}</td></tr>
         {doc.payments.map((payment, place) => (
-          <tr key={place}><td>{refund ? 'Refunded by' : 'Paid by'} {METHODS[payment.method]}</td><td>{money(payment.amount)}</td></tr>
+          <tr key={place}><td>{refund ? 'Refunded by' : 'Paid by'} {METHODS[payment.method].toLowerCase().replace('upi', 'UPI')}</td><td>{money(payment.amount)}</td></tr>
         ))}
         {paid < doc.total && <tr><td>{refund ? 'Taken off dues' : 'Balance due'}</td><td>{money(doc.total - paid)}</td></tr>}
       </tbody></table>
@@ -139,6 +139,42 @@ const Details = ({ doc }: { doc: Printable }) => (
   </div>
 );
 
+const Bars = ({ code }: { code: string }) => {
+  const pattern = bars(code)!;
+  return (
+    <svg className="bars" width={`${pattern.length * 0.25}mm`} height="10mm" viewBox={`0 0 ${pattern.length} 1`} preserveAspectRatio="none" shapeRendering="crispEdges">
+      {[...pattern.matchAll(/1+/g)].map((bar) => <rect key={bar.index} x={bar.index} width={bar[0].length} height={1} />)}
+    </svg>
+  );
+};
+
+/** A bill's number as a barcode finds it again for a return. Store credit has its own code to spend. */
+function Codes({ doc, narrow }: { doc: Printable; narrow: boolean }) {
+  const credit = doc.kind.startsWith('sale_') && doc.payments.find((payment) => payment.code);
+  if (credit) {
+    return <div className="codes"><p>Store credit {rupees(credit.amount)}. Show this code to spend what is left.</p><Bars code={credit.code!} /><p>{credit.code}</p></div>;
+  }
+  return doc.kind === 'sale' && !narrow ? <div className="codes"><Bars code={doc.number} /></div> : null;
+}
+
+export interface Voucher {
+  id: string; code: string; kind: 'credit' | 'gift'; party_name: string; expires: string | null; at: string; by: string; amount: number;
+  balance: number; cancelled: boolean; number: string | null;
+}
+
+export function printVoucher(voucher: Voucher, name: string, paper: Printers['paper']) {
+  const width = paper === 'A4' ? 80 : Number(paper);
+  printOn(
+    <div className={`receipt ${paper === '58' ? 'narrow' : ''}`}>
+      <h1>{name}</h1>
+      <h2>{voucher.kind === 'gift' ? 'Gift Voucher' : 'Store Credit'}</h2>
+      <p className="worth">{rupees(voucher.balance)}</p>
+      {voucher.party_name && <p>For {voucher.party_name}</p>}
+      <div className="codes"><Bars code={voucher.code} /><p>{voucher.code}</p></div>
+      <p>{voucher.expires ? `Use it before ${voucher.expires.split('-').reverse().join('-')}.` : 'It does not expire.'} It can be spent in parts.</p>
+    </div>, width);
+}
+
 function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: boolean }) {
   return (
     <div className={`receipt ${narrow ? 'narrow' : ''}`}>
@@ -149,13 +185,14 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
         <tbody>{doc.lines.map((line, place) => (
           <tr key={place}>
             <td>{line.name}{doc.gst_scheme !== 'unregistered' && line.hsn && <small> HSN {line.hsn}</small>}</td>
-            <td>{quantity(line.qty)} × {money(line.price)}{line.discount > 0 && <small> less {money(line.discount)}</small>}</td>
+            <td>{line.qty > 0 ? `${quantity(line.qty)} × ${money(line.price)}` : 'Price change'}{line.discount > 0 && <small> less {money(line.discount)}</small>}</td>
             <td>{money(line.total)}</td>
           </tr>
         ))}</tbody>
       </table>
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
+      <Codes doc={doc} narrow={narrow} />
       <p className="footer">{shop.business.bill_footer || 'Thank you. Please visit again.'}</p>
     </div>
   );
@@ -172,8 +209,8 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
           {taxed && <><th>Taxable</th><th>GST</th><th>Tax</th></>}<th>Amount</th></tr></thead>
         <tbody>{doc.lines.map((line, place) => (
           <tr key={place}>
-            <td>{place + 1}</td><td>{line.name}</td><td>{line.hsn}</td><td>{quantity(line.qty)} {line.unit}</td>
-            <td>{money(line.price)}</td><td>{line.discount ? money(line.discount) : ''}</td>
+            <td>{place + 1}</td><td>{line.name}</td><td>{line.hsn}</td><td>{line.qty > 0 ? `${quantity(line.qty)} ${line.unit}` : 'Price change'}</td>
+            <td>{line.qty > 0 && money(line.price)}</td><td>{line.discount ? money(line.discount) : ''}</td>
             {taxed && <><td>{money(line.taxable)}</td><td>{percent(line.gst_bp)}</td><td>{money(line.cgst + line.sgst + line.igst)}</td></>}
             <td>{money(line.total)}</td>
           </tr>
@@ -181,6 +218,7 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
       </table>
       <Totals doc={doc} />
       {doc.note && <p>{doc.note}</p>}
+      <Codes doc={doc} narrow={false} />
       <p className="footer">{shop.business.bill_footer}</p>
       <p className="sign">For {shop.business.name}<br /><br /><br />Authorised signatory</p>
     </div>

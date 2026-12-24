@@ -123,8 +123,12 @@ def every_store(caller: Caller) -> Iterator[None]:
 
 
 def fingerprint(body: BaseModel) -> bytes:
-    """Tells a repeat of the same request from a different one with the same ID."""
-    return hashlib.sha256(body.model_dump_json().encode()).digest()
+    """Tells a repeat of the same request from a different one with the same ID.
+
+    Leaves out defaults, so adding an optional field later does not make a bill that
+    is still waiting on a counter look different.
+    """
+    return hashlib.sha256(body.model_dump_json(exclude_defaults=True).encode()).digest()
 
 
 def lock(caller: Caller, name: object, shared: bool = False) -> None:

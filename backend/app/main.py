@@ -10,7 +10,18 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import items, money, parties, purchases, reports, sales, staff, transfers
+from app import (
+    items,
+    money,
+    notes,
+    parties,
+    purchases,
+    reports,
+    sales,
+    staff,
+    transfers,
+    vouchers,
+)
 from app.core import SignedIn
 from app.db import act_as, open_pool, transaction
 from app.fields import Password, ShopCode, Username
@@ -31,7 +42,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="RetailersWish", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 ROUTERS = [m.router for m in (
-    staff, items, parties, sales, purchases, transfers, money, reports,
+    staff, items, parties, sales, notes, vouchers, purchases, transfers, money,
+    reports,
 )]
 for router in ROUTERS:
     app.include_router(router)

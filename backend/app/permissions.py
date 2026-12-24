@@ -16,7 +16,8 @@ CATALOGUE = {
             "counter": _tab("Make bills", "edit"),
             "bills": _tab("Everyone's bills", "view"),
             "discounts": _tab("Discounts above the limit", "edit"),
-            "returns": _tab("Customer returns", "view", "edit"),
+            "returns": _tab("Customer returns, credit and debit notes", "view", "edit"),
+            "vouchers": _tab("Store credit and gift vouchers", "view", "edit"),
         },
     },
     "items": {
@@ -116,7 +117,7 @@ STARTER_ROLES = {
     "Owner": ALL,
     "Manager": _CASHIER | {
         "billing.bills.view", "billing.discounts.edit", "billing.returns.view",
-        "billing.returns.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
+        "billing.returns.edit", "billing.vouchers.view", "billing.vouchers.edit", "items.list.edit", "items.cost.view", "stock.adjustments.view",
         "stock.adjustments.edit", "stock.transfers.view", "stock.transfers.edit",
         "purchases.bills.view", "purchases.bills.edit",
         "customers.list.edit", "customers.payments.edit", "suppliers.list.view",

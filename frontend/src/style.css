@@ -121,3 +121,7 @@ dialog > header { display: flex; justify-content: space-between; align-items: ce
 .label-page { position: relative; overflow: hidden; break-after: page; } .label-page:last-child { break-after: auto; }
 .label { color: #000; font-family: Arial, 'Noto Sans', sans-serif; line-height: 1.18; display: flex; flex-direction: column; align-items: center; justify-content: center; overflow: hidden; text-align: center; padding: .5mm; } .label svg { flex: none; } .label .price { white-space: nowrap; } .one-line { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media print { html, body { background: #fff; } #root { display: none !important; } #print { position: static; } }
+#print .codes { margin-top: .8em; } #print .codes .bars { display: block; margin: .3em auto; } #print .worth { font-size: 2em; font-weight: 700; }
+nav select.store { color: #1d2b2c; background: #fff; }
+.pay-line.off { grid-template-columns: 1fr auto auto; align-items: center; } .pay-line.off b { text-align: right; }
+td .plain.link + .plain.link { margin-left: .8rem; }

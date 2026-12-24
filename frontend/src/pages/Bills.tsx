@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { get, post, type Document, type Payment } from '../api';
-import { METHODS, percent, quantity, rupees, STATES, when } from '../format';
+import { get, post, type Document, type Kind, type Payment } from '../api';
+import { voucherCode } from '../cart';
+import { day, isoDay, METHODS, percent, quantity, rupees, STATES, when } from '../format';
 import { printDocument, shopDetails, usePrinters } from '../printing';
 import {
-  Dialog, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, Problem, query, storeColumn, Table, Tag, Text, thisMonth, today,
+  Dialog, Form, Loading, MONEY, NumberInput, Page, PeriodPick, Pick, Problem, query, storeColumn, Table, Tag, Text, thisMonth, today,
   useAction, useLoad, useMe,
 } from '../ui';
 
@@ -49,7 +50,10 @@ export function BillsPage() {
   );
 }
 
-const TITLES = { sale: 'Bill', sale_return: 'Customer return', purchase: 'Purchase', purchase_return: 'Return to supplier' };
+const TITLES: Record<Kind, string> = {
+  sale: 'Bill', sale_return: 'Customer return', sale_credit: 'Credit note', sale_debit: 'Debit note',
+  purchase: 'Purchase', purchase_return: 'Return to supplier', purchase_credit: 'Supplier bill reduced', purchase_debit: 'Supplier bill raised',
+};
 
 /** Any saved bill, purchase or return, with printing and returning. */
 export function DocumentDialog({ path, onClose, extra }: {
@@ -58,12 +62,12 @@ export function DocumentDialog({ path, onClose, extra }: {
   const { me, can } = useMe();
   const { data: doc, error, reload } = useLoad<Document>(path);
   const [printers] = usePrinters();
-  const [returning, setReturning] = useState(false);
+  const [returning, setReturning] = useState<'goods' | 'value'>();
   const { busy, error: problem, run } = useAction();
   if (!doc) return <Dialog title="Loading" onClose={onClose}><Loading error={error} /></Dialog>;
   const bought = doc.kind.startsWith('purchase');
   const left = doc.lines.some((line) => line.returned < line.qty);
-  const mayReturn = left && ((doc.kind === 'sale' && can('billing.returns.edit')) || (doc.kind === 'purchase' && can('purchases.bills.edit')));
+  const mayChange = (doc.kind === 'sale' && can('billing.returns.edit')) || (doc.kind === 'purchase' && can('purchases.bills.edit'));
   const paid = doc.payments.reduce((all, one) => all + one.amount, 0);
   return (
     <Dialog title={`${TITLES[doc.kind]} ${doc.number}`} onClose={onClose} wide>
@@ -75,11 +79,13 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.original_number && <><dt>Against</dt><dd>{doc.original_number}</dd></>}
         {doc.place && <><dt>Place of supply</dt><dd>{STATES[doc.place]}</dd></>}
         {doc.note && <><dt>Note</dt><dd>{doc.note}</dd></>}
+        {doc.changes.length > 0 && <><dt>Changed by</dt><dd>{doc.changes.map((one) => (
+          <div key={one.id}>{TITLES[one.kind]} {one.number}, {rupees(one.total)}, {when(one.at)}</div>))}</dd></>}
       </dl>
       <Table rows={doc.lines} rowKey={(line) => String(line.line)} columns={[
         { title: 'Item', get: (line) => line.name, show: (line) => <>{line.name}{line.returned > 0 && <Tag>{quantity(line.returned)} returned</Tag>}</> },
-        { title: 'Quantity', get: (line) => line.qty, kind: 'qty' },
-        { title: bought ? 'Rate before tax' : 'Price', get: (line) => line.price, kind: 'money' },
+        { title: 'Quantity', get: (line) => line.qty || null, kind: 'qty' },
+        { title: bought ? 'Rate before tax' : 'Price', get: (line) => (line.qty ? line.price : null), kind: 'money' },
         { title: 'Discount', get: (line) => line.discount || null, kind: 'money' },
         { title: 'GST %', get: (line) => line.gst_bp, kind: 'rate', show: (line) => percent(line.gst_bp) },
         { title: 'Taxable', get: (line) => line.taxable, kind: 'money' },
@@ -90,58 +96,108 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.round_off !== 0 && <><dt>Round off</dt><dd>{rupees(doc.round_off)}</dd></>}
         <dt><b>Total</b></dt><dd><b>{rupees(doc.total)}</b></dd>
         {doc.payments.map((one, place) => <Pair key={place} label={METHODS[one.method]} amount={one.amount} />)}
-        {paid < doc.total && <Pair label={doc.kind.endsWith('return') ? 'Taken off dues' : 'Added to dues'} amount={doc.total - paid} />}
+        {paid < doc.total && <Pair label={/return|credit/.test(doc.kind) ? 'Taken off dues' : 'Added to dues'} amount={doc.total - paid} />}
       </dl>
       <Problem text={problem} />
       <div className="actions end">
         {extra?.(doc)}
-        {mayReturn && <button onClick={() => setReturning(true)}>{bought ? 'Send goods back' : 'Take goods back'}</button>}
-        {doc.kind !== 'purchase' && (
+        {mayChange && <button onClick={() => setReturning('value')}>Correct the amount</button>}
+        {mayChange && left && <button onClick={() => setReturning('goods')}>{bought ? 'Send goods back' : 'Take goods back'}</button>}
+        {!['purchase', 'purchase_debit'].includes(doc.kind) && (
           <button className="primary" disabled={busy} onClick={() => void run(async () => printDocument(doc, await shopDetails(me, doc), printers.paper))}>Print</button>
         )}
       </div>
-      {returning && <ReturnForm doc={doc} onClose={() => setReturning(false)} onSaved={() => { setReturning(false); reload(); }} />}
+      {returning === 'goods' && <ReturnForm doc={doc} onClose={() => setReturning(undefined)} onSaved={() => { setReturning(undefined); reload(); }} />}
+      {returning === 'value' && <NoteForm doc={doc} onClose={() => setReturning(undefined)} onSaved={() => { setReturning(undefined); reload(); }} />}
     </Dialog>
   );
 }
 const Pair = ({ label, amount }: { label: string; amount: number }) => <><dt>{label}</dt><dd>{rupees(amount)}</dd></>;
 
-function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => void; onSaved: () => void }) {
-  const { me } = useMe();
-  const sale = doc.kind === 'sale';
-  const [id] = useState(() => crypto.randomUUID());
+/** After this day a credit note no longer lowers the GST on a bill. */
+function pastCutOff(doc: Document): string {
+  const [year, month] = new Date(new Date(doc.at).getTime() + 19_800_000).toISOString().split('-').map(Number);
+  const last = `${year + (month >= 4 ? 1 : 0)}-11-30`;
+  return doc.kind === 'sale' && doc.taxable !== doc.total - doc.round_off && isoDay() > last ? last : '';
+}
+const CutOff = ({ doc }: { doc: Document }) => {
+  const last = pastCutOff(doc);
+  return last ? <div className="warning">The last day for lowering the GST on this bill was {day(last)}. The customer gets the full amount, but your GST stays the same.</div> : null;
+};
+
+const dearest = (doc: Document) => (doc.payments.find((one) => one.method !== 'credit')?.method ?? (doc.party_id ? 'dues' : 'cash'));
+
+/** How the customer gets the money: dues, store credit, or real money. */
+export function MoneyBack({ dues, value, onChange }: { dues: boolean; value: string; onChange: (value: string) => void }) {
+  return <Pick label="Give the money back" value={value} onChange={onChange} options={[
+    ...(dues ? [['dues', "Take it off the customer's dues"] as [string, string]] : []), ['credit', 'As store credit'], ...MONEY]} />;
+}
+/** The same choice as the server wants it. */
+export const asRefund = (how: string, amount: number, code: string) => ({
+  payments: how === 'dues' || how === 'credit' || !amount ? [] : [{ method: how, amount }] as Payment[],
+  credit: how === 'credit' && amount ? { code, amount } : null,
+});
+
+/** Which goods come back, and what the server says they are worth. */
+export function useReturn(doc: Document, priced: boolean) {
   const [qty, setQty] = useState<Record<number, number | null>>({});
-  const [note, setNote] = useState('');
-  const [how, setHow] = useState<string>(doc.payments[0]?.method ?? (doc.party_id ? 'dues' : 'cash'));
   const [total, setTotal] = useState<number>();
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState<Document>();
-  const [printers] = usePrinters();
-  const lines = doc.lines.filter((line) => qty[line.line]).map((line) => ({ line: line.line, qty: qty[line.line] }));
+  const lines = doc.lines.filter((line) => qty[line.line]).map((line) => ({ line: line.line, qty: qty[line.line]! }));
   const asked = JSON.stringify(lines);
   useEffect(() => {
     setTotal(undefined);
     setError('');
-    if (!sale || asked === '[]') return;
+    if (!priced || asked === '[]') return;
     let current = true;
     const timer = setTimeout(() => {
       post<{ total: number }>('returns/preview', { bill_id: doc.id, lines: JSON.parse(asked) }).then(
         (answer) => current && setTotal(answer.total), (reason) => current && setError(reason.message));
     }, 250);
     return () => { current = false; clearTimeout(timer); };
-  }, [asked, sale, doc.id]);
+  }, [asked, priced, doc.id]);
+  const boxes = (
+    <>
+      <table><thead><tr><th>Item</th><th className="number">Can return</th><th>Returning</th></tr></thead>
+        <tbody>{doc.lines.filter((line) => line.returned < line.qty).map((line) => (
+          <tr key={line.line}>
+            <td>{line.name}</td><td className="number">{quantity(line.qty - line.returned)}</td>
+            <td><NumberInput places={3} aria-label={`Returning ${line.name}`} value={qty[line.line] ?? null}
+              onChange={(value) => setQty((old) => ({ ...old, [line.line]: value }))} /></td>
+          </tr>
+        ))}</tbody></table>
+      <button type="button" className="plain link" onClick={() => setQty(Object.fromEntries(doc.lines.map((line) => [line.line, line.qty - line.returned])))}>Everything</button>
+    </>
+  );
+  return { lines, total, error, boxes };
+}
 
-  if (saved) {
-    return (
-      <Dialog title="Goods taken back" onClose={onSaved}>
-        <p>Credit note <b>{saved.number}</b> for {rupees(saved.total)} is saved. {how === 'dues' ? "It came off the customer's dues." : `Give back ${rupees(saved.total)} by ${METHODS[how]}.`}</p>
-        <div className="actions end">
-          <button onClick={onSaved}>Close</button>
-          <button className="primary" onClick={() => void shopDetails(me, saved).then((shop) => printDocument(saved, shop, printers.paper))}>Print credit note</button>
-        </div>
-      </Dialog>
-    );
-  }
+function Saved({ saved, onDone, children }: { saved: Document; onDone: () => void; children: React.ReactNode }) {
+  const { me } = useMe();
+  const [printers] = usePrinters();
+  const name = saved.kind === 'sale_debit' ? 'debit note' : 'credit note';
+  return (
+    <Dialog title="Saved" onClose={onDone}>
+      <p>{name[0].toUpperCase() + name.slice(1)} <b>{saved.number}</b> for {rupees(saved.total)} is saved. {children}</p>
+      <div className="actions end">
+        <button onClick={onDone}>Close</button>
+        <button className="primary" onClick={() => void shopDetails(me, saved).then((shop) => printDocument(saved, shop, printers.paper))}>Print {name}</button>
+      </div>
+    </Dialog>
+  );
+}
+const givenBack = (how: string, total: number) => (how === 'dues' ? "It came off the customer's dues."
+  : how === 'credit' ? 'Print it now: the customer needs its code to spend the store credit.' : `Give back ${rupees(total)} by ${METHODS[how]}.`);
+
+function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => void; onSaved: () => void }) {
+  const sale = doc.kind === 'sale';
+  const [id] = useState(() => crypto.randomUUID());
+  const [code] = useState(voucherCode);
+  const { lines, total, error, boxes } = useReturn(doc, sale);
+  const [note, setNote] = useState('');
+  const [how, setHow] = useState<string>(dearest(doc));
+  const [saved, setSaved] = useState<Document>();
+  if (saved) return <Saved saved={saved} onDone={onSaved}>{givenBack(how, saved.total)}</Saved>;
   return (
     <Dialog title={sale ? 'Take goods back' : 'Send goods back'} onClose={onClose}>
       <Form label={sale ? 'Save return' : 'Save'} onCancel={onClose} save={async () => {
@@ -151,28 +207,13 @@ function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => v
           return onSaved();
         }
         if (total === undefined) throw new Error(error || 'Wait for the amount to appear, then save');
-        const refunds: Payment[] = how === 'dues' || !total ? [] : [{ method: how, amount: total }];
-        await post('returns', { id, bill_id: doc.id, lines, refunds, note });
+        const { payments, credit } = asRefund(how, total, code);
+        await post('returns', { id, bill_id: doc.id, lines, refunds: payments, credit, note });
         setSaved(await get<Document>(`returns/${id}`));
       }}>
-        <table><thead><tr><th>Item</th><th className="number">Can return</th><th>Returning</th></tr></thead>
-          <tbody>{doc.lines.filter((line) => line.returned < line.qty).map((line) => (
-            <tr key={line.line}>
-              <td>{line.name}</td><td className="number">{quantity(line.qty - line.returned)}</td>
-              <td><NumberInput places={3} aria-label={`Returning ${line.name}`} value={qty[line.line] ?? null}
-                onChange={(value) => setQty((old) => ({ ...old, [line.line]: value }))} /></td>
-            </tr>
-          ))}</tbody></table>
-        <button type="button" className="plain link" onClick={() => setQty(Object.fromEntries(doc.lines.map((line) => [line.line, line.qty - line.returned])))}>Everything</button>
-        {sale && (
-          doc.party_id ? (
-            <label className="field"><span>Give the money back</span>
-              <select value={how} onChange={(event) => setHow(event.target.value)}>
-                <option value="dues">Take it off the customer's dues</option>
-                {Object.entries(METHODS).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-              </select></label>
-          ) : <MethodPick label="Give the money back by" value={how} onChange={setHow} />
-        )}
+        <CutOff doc={doc} />
+        {boxes}
+        {sale && <MoneyBack dues={Boolean(doc.party_id)} value={how} onChange={setHow} />}
         <Text label="Reason" value={note} onChange={setNote} maxLength={300} />
         <Problem text={error} />
         {total !== undefined && <div className="grand"><span>Refund</span><strong>{rupees(total)}</strong></div>}
@@ -182,30 +223,91 @@ function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => v
   );
 }
 
-interface ReturnRow { id: string; number: string; at: string; bill: string; party_name: string; total: number; note: string; made_by: string; store: string }
+/** Corrects the value of a bill when no goods move. */
+function NoteForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => void; onSaved: () => void }) {
+  const sale = doc.kind === 'sale';
+  const [id] = useState(() => crypto.randomUUID());
+  const [code] = useState(voucherCode);
+  const [change, setChange] = useState('less');
+  const [amounts, setAmounts] = useState<Record<number, number | null>>({});
+  const [note, setNote] = useState('');
+  const [how, setHow] = useState<string>(dearest(doc));
+  const [saved, setSaved] = useState<Document>();
+  const lines = doc.lines.filter((line) => amounts[line.line]).map((line) => ({ line: line.line, amount: amounts[line.line]! }));
+  const total = lines.reduce((all, one) => all + one.amount, 0);
+  if (saved) return <Saved saved={saved} onDone={onSaved}>{change === 'less' ? givenBack(how, saved.total) : how === 'dues' ? "It was added to the customer's dues." : `Take ${rupees(saved.total)} by ${METHODS[how]}.`}</Saved>;
+  return (
+    <Dialog title="Correct the amount" onClose={onClose}>
+      <Form onCancel={onClose} save={async () => {
+        if (!lines.length) throw new Error('Enter an amount for at least one item');
+        const body = { id, original_id: doc.id, change, lines, note };
+        if (!sale) {
+          await post('purchase-notes', body);
+          return onSaved();
+        }
+        const { payments, credit } = asRefund(how, total, code);
+        await post('bill-notes', { ...body, payments, credit });
+        setSaved(await get<Document>(`returns/${id}`));
+      }}>
+        <p className="quiet">For a wrong price, a discount given later, or goods billed but not received. No stock moves.</p>
+        <Pick label="What changes" value={change} onChange={(value) => { setChange(value); if (value === 'more' && how === 'credit') setHow('cash'); }} options={sale
+          ? [['less', 'The customer pays less (credit note)'], ['more', 'The customer pays more (debit note)']]
+          : [['less', 'The shop owes the supplier less (debit note)'], ['more', 'The shop owes the supplier more']]} />
+        {change === 'less' && <CutOff doc={doc} />}
+        <table><thead><tr><th>Item</th><th className="number">Billed</th><th>{change === 'less' ? 'Less by' : 'More by'} ₹ {sale ? 'with GST' : 'before GST'}</th></tr></thead>
+          <tbody>{doc.lines.map((line) => (
+            <tr key={line.line}><td>{line.name}</td><td className="number">{rupees(sale ? line.total : line.taxable)}</td>
+              <td><NumberInput places={2} aria-label={`Change for ${line.name}`} value={amounts[line.line] ?? null}
+                onChange={(value) => setAmounts((old) => ({ ...old, [line.line]: value }))} /></td></tr>
+          ))}</tbody></table>
+        {sale && (change === 'less' ? <MoneyBack dues={Boolean(doc.party_id)} value={how} onChange={setHow} />
+          : <Pick label="The customer pays the extra" value={how} onChange={setHow}
+            options={[...(doc.party_id ? [['dues', 'Later, add it to the dues'] as [string, string]] : []), ...MONEY]} />)}
+        <Text label="Reason" value={note} onChange={setNote} required maxLength={300} />
+        {sale && total > 0 && <div className="grand"><span>{change === 'less' ? 'Give back' : 'Extra to pay'}</span><strong>{rupees(total)}</strong></div>}
+      </Form>
+    </Dialog>
+  );
+}
+
+interface ReturnRow { id: string; kind: Kind; number: string; at: string; bill: string; party_name: string; total: number; note: string; made_by: string; store: string }
 
 export function ReturnsPage() {
-  const { several } = useMe();
+  const { several, can } = useMe();
+  const [number, setNumber] = useState('');
+  const [bill, setBill] = useState<string>();
+  const { error: problem, run } = useAction();
   const [period, setPeriod] = useState(thisMonth);
   const [open, setOpen] = useState<string>();
-  const { data, error } = useLoad<ReturnRow[]>(`returns?${query(period)}`);
+  const { data, error, reload } = useLoad<ReturnRow[]>(`returns?${query(period)}`);
   return (
-    <Page title="Customer returns">
+    <Page title="Returns, credit and debit notes">
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
-      <p className="quiet">To take goods back, open the bill on the Bills screen.</p>
+      {can('billing.returns.edit') && (
+        <form className="filters" onSubmit={(event) => {
+          event.preventDefault();
+          void run(async () => { setBill((await get<Document>(`returns/bill?number=${encodeURIComponent(number)}`)).id); setNumber(''); });
+        }}>
+          <input type="search" autoFocus aria-label="Bill number" placeholder="Scan or type the bill number to change it" value={number} onChange={(e) => setNumber(e.target.value)} />
+          <button disabled={!number.trim()}>Open bill</button>
+        </form>
+      )}
+      <Problem text={problem} />
       {!data ? <Loading error={error} /> : (
-        <Table rows={data} rowKey={(row) => row.id} onRow={(row) => setOpen(row.id)} name="Returns" total empty="No returns in this period." columns={[
+        <Table rows={data} rowKey={(row) => row.id} onRow={(row) => setOpen(row.id)} name="Returns" total empty="Nothing in this period." columns={[
           { title: 'Number', get: (row) => row.number },
+          { title: 'Kind', get: (row) => TITLES[row.kind] },
           { title: 'Time', get: (row) => row.at, kind: 'time' },
           { title: 'Bill', get: (row) => row.bill },
           { title: 'Customer', get: (row) => row.party_name },
           { title: 'Reason', get: (row) => row.note },
           ...(several ? [storeColumn] : []),
           { title: 'By', get: (row) => row.made_by },
-          { title: 'Amount', get: (row) => row.total, kind: 'money' },
+          { title: 'Given back', get: (row) => (row.kind === 'sale_debit' ? -row.total : row.total), kind: 'money' },
         ]} />
       )}
       {open && <DocumentDialog path={`returns/${open}`} onClose={() => setOpen(undefined)} />}
+      {bill && <DocumentDialog path={`bills/${bill}`} onClose={() => { setBill(undefined); reload(); }} />}
     </Page>
   );
 }

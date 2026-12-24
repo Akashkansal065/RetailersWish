@@ -52,7 +52,7 @@ export const STATES: Record<string, string> = {
   '35': 'Andaman and Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh',
 };
 
-export const METHODS: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', bank: 'Bank' };
+export const METHODS: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', bank: 'Bank', credit: 'Store credit' };
 
 type Cell = string | number | null | undefined;
 

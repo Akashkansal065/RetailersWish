@@ -13,9 +13,11 @@ import { toLabels } from './Labels';
 import { PartyForm, type Party } from './Parties';
 
 interface Row {
-  id: string; kind: 'purchase' | 'purchase_return'; number: string; at: string; party_name: string; supplier_ref: string;
+  id: string; kind: 'purchase' | 'purchase_return' | 'purchase_credit' | 'purchase_debit'; number: string; at: string; party_name: string; supplier_ref: string;
   supplier_date: string | null; total: number; made_by: string; original_number: string | null; store: string;
 }
+
+const CHANGES = { purchase_return: 'Return of', purchase_credit: 'Less for', purchase_debit: 'More for' };
 
 export function PurchasesPage() {
   const { can, several } = useMe();
@@ -31,11 +33,11 @@ export function PurchasesPage() {
           { title: 'Entered', get: (row) => row.at, kind: 'time' },
           { title: 'Supplier', get: (row) => row.party_name },
           { title: 'Supplier bill', get: (row) => row.supplier_ref },
-          { title: 'Kind', get: (row) => (row.kind === 'purchase' ? 'Purchase' : `Return of ${row.original_number}`),
-            show: (row) => (row.kind === 'purchase' ? 'Purchase' : <Tag>Return of {row.original_number}</Tag>) },
+          { title: 'Kind', get: (row) => (row.kind === 'purchase' ? 'Purchase' : `${CHANGES[row.kind]} ${row.original_number}`),
+            show: (row) => (row.kind === 'purchase' ? 'Purchase' : <Tag>{CHANGES[row.kind]} {row.original_number}</Tag>) },
           { title: 'By', get: (row) => row.made_by },
           ...(several ? [storeColumn] : []),
-          { title: 'Total', get: (row) => (row.kind === 'purchase' ? row.total : -row.total), kind: 'money' },
+          { title: 'Total', get: (row) => (row.kind === 'purchase' || row.kind === 'purchase_debit' ? row.total : -row.total), kind: 'money' },
         ]} total />
       )}
       {open && <DocumentDialog path={`${open.kind === 'purchase' ? 'purchases' : 'purchase-returns'}/${open.id}`}

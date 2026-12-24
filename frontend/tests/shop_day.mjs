@@ -311,7 +311,7 @@ try {
   await owner.getByText('short by ₹5.00').waitFor();
   done('cash closing finds the missing ₹5');
 
-  for (const tab of ['Today', 'Returns', 'Stock movements', 'Suppliers', 'Day book', 'Sales', 'Gross profit', 'Roles and permissions', 'Change history']) {
+  for (const tab of ['Today', 'Returns and notes', 'Stock movements', 'Suppliers', 'Day book', 'Sales', 'Gross profit', 'Roles and permissions', 'Change history']) {
     await go(owner, tab);
     await owner.waitForLoadState('networkidle');
     await picture(owner, `tab-${tab}`);
@@ -376,6 +376,75 @@ try {
   await owner.getByText('No bills here.').waitFor();
   await go(owner, 'Make bills');
   await owner.getByText('Set up this counter').waitFor();
+  done('a second store gets stock by transfer, and keeps its own bills');
+
+  // ---- Replacement, store credit and corrections ----
+  await owner.getByRole('button', { name: 'Start billing' }).click();
+  await owner.getByLabel('Scan or search items').waitFor();
+  const bill = async (keys) => {
+    await owner.keyboard.press('F9');
+    await owner.getByRole('status').getByText(keys).waitFor();
+    await owner.getByText('All bills sent').waitFor();
+    return (await owner.getByRole('status').locator('b').first().textContent()).trim();
+  };
+  await owner.getByLabel('Scan or search items').focus();
+  await scan(owner, '8901234567890');
+  const first = await bill('₹46.00');
+  const [receipt] = await paper(owner, 'print-bill-code');
+  assert.equal(readBarcode(receipt, 0, Math.round(receipt.height / 2), receipt.width, Math.round(receipt.height / 2)), first);
+  const replace = async (number, item) => {
+    await owner.getByRole('button', { name: 'Replacement' }).click();
+    await owner.getByLabel('Number of the old bill').waitFor();
+    await scan(owner, number);
+    await owner.getByLabel(`Returning ${item}`).fill('1');
+    await owner.getByText('Worth').waitFor();
+    await save(owner, 'Next: scan the new goods');
+  };
+  await replace(first, 'Bath soap 100 g');
+  await scan(owner, '2000000000022');
+  assert.equal(await owner.getByTestId('to-pay').textContent(), '₹303.00');
+  await picture(owner, 'replacement');
+  const second = await bill('₹349.00');
+  await replace(second, 'Steel bottle');
+  await scan(owner, '8901234567890');
+  await owner.getByLabel('Give the money back').selectOption('As store credit');
+  const third = await bill('₹46.00');
+  await owner.getByRole('button', { name: 'Print credit note' }).click();
+  await owner.waitForFunction(() => document.getElementById('print').textContent.includes('Store credit'));
+  await paper(owner, 'print-credit-note');
+  const code = await owner.evaluate(() => document.getElementById('print').textContent.match(/\d{12}/)[0]);
+  await scan(owner, '2000000000022');
+  await owner.getByRole('button', { name: 'Use store credit' }).click();
+  await owner.getByLabel('Code').waitFor();
+  await scan(owner, code);
+  await owner.getByTestId('to-pay').getByText('₹46.00').waitFor();
+  await bill('₹349.00');
+  assert.equal(server.sql("SELECT sum(amount) FROM voucher_entries"), '0');
+  assert.equal(server.sql("SELECT sum(m.amount) FROM money_entries m JOIN stores s ON s.id = m.store_id WHERE s.name = 'Station Road'"), '39500'); // 46 + 303 + 46
+  assert.equal(server.sql("SELECT count(*) FROM documents WHERE flags <> '{}'"), '0');
+
+  await go(owner, 'Returns and notes');
+  await owner.getByLabel('Bill number').focus();
+  await scan(owner, third);
+  await owner.getByRole('button', { name: 'Correct the amount' }).click();
+  await owner.getByLabel('Change for Bath soap 100 g').fill('6');
+  await owner.getByLabel('Reason').fill('Shelf price was lower');
+  await picture(owner, 'note');
+  await save(owner);
+  await owner.getByText('for ₹6.00 is saved').waitFor();
+  await owner.getByRole('button', { name: 'Print credit note' }).click();
+  await owner.getByRole('button', { name: 'Close', exact: true }).last().click();
+  await owner.getByText('Credit note CN/').waitFor();
+  await owner.getByRole('button', { name: 'Close', exact: true }).last().click();
+  await go(owner, 'Credit and vouchers');
+  await owner.getByRole('button', { name: 'Sell gift voucher' }).click();
+  await owner.getByLabel('Amount').fill('500');
+  await save(owner, 'Save and print');
+  await table(owner).getByText('Gift voucher').waitFor();
+  await picture(owner, 'vouchers');
+  await paper(owner, 'print-voucher');
+  done('replacement, store credit, a price correction and a gift voucher');
+
   await nav.getByLabel('Store', { exact: true }).selectOption('All stores');
   await go(owner, 'Sales');
   await owner.getByLabel('Group by').selectOption('Store');
@@ -383,7 +452,7 @@ try {
   await go(owner, 'Staff');
   await table(owner).getByText('All stores').first().waitFor();
   await picture(owner, 'staff-stores');
-  done('a second store gets stock by transfer, and keeps its own bills');
+  done('all stores together');
 
   await till.setViewportSize({ width: 390, height: 844 });
   await till.getByLabel('Scan or search items').focus();

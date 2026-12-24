@@ -62,7 +62,7 @@ def purchases(start: date, end: date, caller: See):
         "       s.name AS store "
         "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
         "LEFT JOIN documents o ON o.id = d.original_id "
-        "WHERE d.kind IN ('purchase', 'purchase_return') AND d.at >= %s AND d.at < %s "
+        f"WHERE d.kind IN {documents.PURCHASE_KINDS} AND d.at >= %s AND d.at < %s "
         "ORDER BY d.at DESC", between(start, end),
     ).fetchall()
 
@@ -74,7 +74,9 @@ def purchase(purchase_id: UUID, caller: See):
 
 @router.get("/api/purchase-returns/{return_id}")
 def purchase_return(return_id: UUID, caller: See):
-    return documents.load(caller, return_id, "purchase_return")
+    return documents.load(
+        caller, return_id, "purchase_return", "purchase_credit", "purchase_debit"
+    )
 
 
 @router.post("/api/purchases", status_code=201)
@@ -142,8 +144,7 @@ def refuse_second_entry(caller: Caller, body: Purchase) -> None:
         "SELECT d.number, d.supplier_date FROM documents d "
         "WHERE d.party_id = %s AND d.kind = 'purchase' AND lower(d.supplier_ref) = lower(%s) "
         # A bill that was sent back in full was a mistake, and may be entered again.
-        "  AND d.total > (SELECT coalesce(sum(r.total), 0) FROM documents r "
-        "                 WHERE r.original_id = d.id)",
+        "  AND d.total > " + documents.TAKEN_OFF,
         (body.supplier_id, body.supplier_ref.strip()),
     ).fetchall()
     for row in earlier:

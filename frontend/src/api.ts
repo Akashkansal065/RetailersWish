@@ -66,7 +66,7 @@ export interface Item {
 }
 export interface Business {
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
-  state_code: string; phone: string; bill_footer: string; discount_limit: number;
+  state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
 }
 export interface Customer { id: string; name: string; phone: string; gstin: string | null }
 export interface Payment { method: string; amount: number }
@@ -74,13 +74,16 @@ export interface Line {
   item_id: string; name: string; hsn: string; unit: string; gst_bp: number; qty: number;
   price: number; discount: number;
 }
-/** A saved bill, purchase or return as the server sends it. */
+export interface Credit { code: string; amount: number }
+export type Kind = 'sale' | 'sale_return' | 'sale_credit' | 'sale_debit' | 'purchase' | 'purchase_return' | 'purchase_credit' | 'purchase_debit';
+/** A saved bill, purchase, return or note as the server sends it. */
 export interface Document {
-  id: string; kind: 'sale' | 'sale_return' | 'purchase' | 'purchase_return'; store: string; store_address: string;
+  id: string; kind: Kind; store: string; store_address: string;
   number: string; at: string; made_by: string; party_id: string | null;
   party_name: string; party_gstin: string | null; place: string; gst_scheme: Business['gst_scheme'];
   original_number: string | null; supplier_ref: string | null; supplier_date: string | null;
   discount: number; taxable: number; cgst: number; sgst: number; igst: number; round_off: number;
-  total: number; note: string; flags: string[]; payments: Payment[];
+  total: number; note: string; flags: string[]; payments: (Payment & { code?: string | null })[];
+  changes: { id: string; kind: Kind; number: string; at: string; total: number }[];
   lines: (Line & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number })[];
 }

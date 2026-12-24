@@ -39,14 +39,17 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <Field label="Largest discount without special permission (%)">
         <NumberInput places={0} value={form.discount_limit} onChange={(value) => set({ discount_limit: value ?? 0 })} required />
       </Field>
+      <Field label="Store credit and gift vouchers last (days)" hint="0 means they never expire">
+        <NumberInput places={0} value={form.credit_days} onChange={(value) => set({ credit_days: value ?? 0 })} required />
+      </Field>
     </fieldset>
   );
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days });
       setSaved(true);
       onSaved();
     }}>
