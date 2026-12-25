@@ -2,10 +2,14 @@ import { useState } from 'react';
 import { post, type Business } from '../api';
 import { day, isoDay, METHODS, percent, rupees, when } from '../format';
 import {
-  Amount, Confirm, Dialog, Field, Form, Loading, MethodPick, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth, Tile, today, Problem, useAction, useLoad, useMe, Pick,
+  Amount, Confirm, Dialog, Field, Form, Loading, MethodPick, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth, Tile, today, Problem, useAction, useLoad, useMe, Pick, BankPick,
 } from '../ui';
+import { LimitsDialog, type ExpenseLimit } from './Cheques';
+import { printOwnInvoice } from '../printing';
+import { gstinProblem } from '../gst';
+import { TdsDialog, TdsFields, type TdsKind, type TdsTaken } from './Tds';
 
-interface Expense { id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string;
+interface Expense { own_number: string | null; taxable: number | null; cgst: number | null; sgst: number | null; igst: number | null; tds: number | null; payee: string | null; id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string;
   supplier: string | null; gstin: string | null; bill_number: string | null; bill_day: string | null; gst_bp: number | null; gst: number | null; claimed: boolean | null; reverse: boolean | null }
 const CATEGORIES = ['Rent', 'Salaries', 'Electricity', 'Transport', 'Packing', 'Repairs', 'Tea and snacks', 'Phone and internet', 'Cash taken by owner', 'Cash put in the bank'];
 
@@ -15,10 +19,15 @@ export function ExpensesPage() {
   const [adding, setAdding] = useState(false);
   const [cancel, setCancel] = useState<Expense>();
   const [monthly, setMonthly] = useState(false);
+  const [limiting, setLimiting] = useState(false);
+  const [taxing, setTaxing] = useState(false);
+  const { data: business } = useLoad<Business>('business');
   const { data, error, reload } = useLoad<Expense[]>(`expenses?${query(period)}`);
   const edit = can('money.expenses.edit');
   return (
     <Page title="Expenses" actions={<>
+      <button onClick={() => setLimiting(true)}>Limits</button>
+      <button onClick={() => setTaxing(true)}>Income tax (TDS)</button>
       <button onClick={() => setMonthly(true)}>Every month</button>
       {edit && <button className="primary" onClick={() => setAdding(true)}>Add expense</button>}</>}>
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
@@ -26,7 +35,7 @@ export function ExpensesPage() {
         <Table rows={data} rowKey={(row) => row.id} name="Expenses" total empty="No expenses in this period." columns={[
           { title: 'Date', get: (row) => row.at, kind: 'time' },
           { title: 'For', get: (row) => row.category, show: (row) => <>{row.category} {row.cancelled && <Tag tone="warn">Cancelled</Tag>}</> },
-          { title: 'Note', get: (row) => row.note },
+          { title: 'Note', get: (row) => row.note, show: (row) => <>{row.note}{Boolean(row.tds) && <small>{rupees(row.tds)} income tax taken off, {row.payee}</small>}</> },
           ...(data.some((row) => row.supplier) ? [
             { title: 'Supplier bill', get: (row: Expense) => row.supplier && `${row.supplier}, ${row.bill_number}`, show: (row: Expense) => row.supplier && <>{row.supplier}<small>{row.bill_number}, {day(row.bill_day!)}</small></> },
             { title: 'GST', get: (row: Expense) => (row.cancelled ? 0 : row.gst), kind: 'money' as const, show: (row: Expense) => row.gst != null && <>{rupees(row.gst)}<small>{row.reverse ? 'You pay it to the government' : row.claimed ? 'Claimed back' : 'Not claimed'}</small></> },
@@ -35,11 +44,14 @@ export function ExpensesPage() {
           { title: 'Entered by', get: (row) => row.by },
           ...(several ? [storeColumn] : []),
           { title: 'Amount', get: (row) => (row.cancelled ? 0 : row.amount), kind: 'money' },
-          { title: ' ', get: () => '', show: (row) => edit && !row.cancelled && <button className="plain link" onClick={() => setCancel(row)}>Cancel</button> },
+          { title: ' ', get: () => '', show: (row) => !row.cancelled && <span className="actions">{row.own_number && business && <button className="plain link" onClick={() => printOwnInvoice({ ...row, own_number: row.own_number! }, business)}>Own invoice</button>}
+            {edit && <button className="plain link" onClick={() => setCancel(row)}>Cancel</button>}</span> },
         ]} />
       )}
       {adding && <Dialog title="Add expense" onClose={() => setAdding(false)}><ExpenseForm onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} /></Dialog>}
       {monthly && <Dialog title="Expenses that repeat every month" wide onClose={() => { setMonthly(false); reload(); }}><Repeating edit={edit} /></Dialog>}
+      {taxing && <TdsDialog edit={edit} onClose={() => setTaxing(false)} />}
+      {limiting && <LimitsDialog edit={edit} onClose={() => setLimiting(false)} />}
       {cancel && <Confirm title="Cancel this expense?" label="Cancel expense" onClose={() => setCancel(undefined)}
         text={`${rupees(cancel.amount)} for ${cancel.category} will be reversed. Both entries stay in the day book.`}
         action={async () => { await post(`expenses/${cancel.id}/cancel`); setCancel(undefined); reload(); }} />}
@@ -59,13 +71,18 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   const { can } = useMe();
   const { data: staff } = useLoad<{ id: string; name: string; left_on: string | null }[]>(can('staff.employees.view') ? 'employees' : null);
   const [who, setWho] = useState('');
+  const [account, setAccount] = useState('');
+  const [tds, setTds] = useState<TdsTaken | null>(null);
+  const { data: kinds } = useLoad<TdsKind[]>('tds-kinds');
+  const { data: limits } = useLoad<ExpenseLimit[]>('expense-limits');
+  const limit = limits?.find((one) => one.category.toLowerCase() === category.trim().toLowerCase());
   const [tax, setTax] = useState({ supplier: '', gstin: '', bill_number: '', bill_day: isoDay(), gst_bp: 1800, interstate: false, reverse: false, claim: true });
   const set = (part: Partial<typeof tax>) => setTax({ ...tax, ...part });
   const gst = amount ? (tax.reverse ? Math.round(amount * tax.gst_bp / 10000) : Math.round(amount * tax.gst_bp / (10000 + tax.gst_bp))) : 0;
   const moving = category === 'Cash taken by owner' || category === 'Cash put in the bank';
   return (
     <Form onCancel={onClose} save={async () => {
-      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null, day: method !== 'cash' && on !== isoDay() ? on : null, employee_id: moving ? null : who || null });
+      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null, day: method !== 'cash' && on !== isoDay() ? on : null, employee_id: moving ? null : who || null, account: method === 'cash' || moving ? null : account || null, tds: moving || who ? null : tds });
       onSaved();
     }}>
       <Amount label="Amount" value={amount} onChange={setAmount} required autoFocus />
@@ -73,14 +90,17 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
       <datalist id="categories">{CATEGORIES.map((one) => <option key={one} value={one} />)}</datalist>
       {!moving && !!staff?.length && <Pick label="Paid with" value={who} onChange={(value) => { setWho(value); if (value) setMethod('cash'); }}
         options={[['', 'Money of the shop'], ...staff.filter((one) => !one.left_on || one.left_on >= isoDay()).map((one): [string, string] => [one.id, `${one.name}'s own money`])]} />}
-      {who && !moving ? <p className="quiet">It lowers the advance they owe. The rest is added to what the shop owes them, under “Salaries”.</p> : <MethodPick value={method} onChange={setMethod} />}
+      {who && !moving ? <p className="quiet">It lowers the advance they owe. The rest is added to what the shop owes them, under “Salaries”.</p> : <><MethodPick value={method} onChange={setMethod} />{!moving && <BankPick method={method} value={account} onChange={setAccount} />}</>}
+      {Boolean(kinds?.length) && !moving && !who && amount && <TdsFields kinds={kinds!} amount={amount - (taxed && !tax.reverse ? gst : 0)} payee={taxed ? tax.supplier : ''} day={method !== 'cash' ? on : null} onChange={setTds} />}
+      {tds && tds.tds > 0 && amount && <p><b>Pay {rupees(amount - tds.tds)}</b>, and {rupees(tds.tds)} to the government.</p>}
+      {limit && amount && limit.spent + amount > limit.amount && <div className="warning">With this, {limit.category} comes to {rupees(limit.spent + amount)} this month. You set a limit of {rupees(limit.amount)}.</div>}
       {method !== 'cash' && <Text label="Paid on" type="date" value={on} onChange={setOn} max={isoDay()} required />}
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
       {business && business.gst_scheme !== 'unregistered' && !moving && (
         <label className="check"><input type="checkbox" checked={taxed} onChange={(event) => setTaxed(event.target.checked)} />There is a GST bill for this</label>)}
       {taxed && !moving && <>
         <Text label="Supplier" value={tax.supplier} onChange={(supplier) => set({ supplier })} required maxLength={120} />
-        <Text label="Supplier's GSTIN" value={tax.gstin} onChange={(gstin) => set({ gstin })} required={!tax.reverse} maxLength={15} />
+        <Text label="Supplier's GSTIN" value={tax.gstin} onChange={(gstin) => set({ gstin })} required={!tax.reverse} maxLength={15} hint={gstinProblem(tax.gstin)} />
         <div className="two">
           <Text label="Bill number" value={tax.bill_number} onChange={(bill_number) => set({ bill_number })} required maxLength={60} />
           <Field label="Bill date"><input type="date" required max={isoDay()} value={tax.bill_day} onChange={(event) => set({ bill_day: event.target.value })} /></Field>

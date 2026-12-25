@@ -40,7 +40,15 @@ def counts(caller: See):
 # that somebody counted by its number is not a part of the rest.
 SAME_GOODS = (
     "m.item_id = n.item_id AND CASE WHEN n.batch_id IS NOT NULL THEN m.batch_id = n.batch_id ELSE NOT EXISTS ("
-    "  SELECT FROM stock_count_entries o WHERE o.count_id = %(count)s AND o.item_id = n.item_id AND o.batch_id = m.batch_id) END"
+    "  SELECT FROM stock_count_entries o WHERE o.count_id = %(count)s AND o.item_id = n.item_id AND o.batch_id = m.batch_id "
+    "  GROUP BY o.batch_id HAVING sum(o.qty) <> 0 OR NOT bool_or(o.moved)) END"
+)
+
+
+# What was counted. Where every scan was moved to another batch, nobody has counted anything.
+COUNTED = (
+    "SELECT item_id, batch_id, sum(qty)::bigint AS counted, max(at) AS last FROM stock_count_entries "
+    "WHERE count_id = %(count)s GROUP BY item_id, batch_id HAVING sum(qty) <> 0 OR NOT bool_or(moved)"
 )
 
 
@@ -59,9 +67,7 @@ def compare(caller: Caller, count: dict) -> list[dict]:
         )
     rows = caller.db.execute(
         f"SELECT n.item_id, n.batch_id, b.number AS batch, b.expires, i.name, i.unit, i.pack, i.barcode, {AVERAGE} AS cost, n.counted, n.last, "
-        f"       {expected} AS expected FROM ("
-        "  SELECT item_id, batch_id, sum(qty)::bigint AS counted, max(at) AS last FROM stock_count_entries "
-        "  WHERE count_id = %(count)s GROUP BY item_id, batch_id) n JOIN items i ON i.id = n.item_id "
+        f"       {expected} AS expected FROM ({COUNTED}) n JOIN items i ON i.id = n.item_id "
         "LEFT JOIN batches b ON b.id = n.batch_id "
         "ORDER BY n.last DESC", {"count": count["id"], "store": count["store_id"]},
     ).fetchall()
@@ -78,10 +84,9 @@ def missed(caller: Caller, count: dict) -> list[dict]:
     """In stock by the system, but not counted by anyone. An item without any count is one row, and
     of the others each batch that nobody saw."""
     return caller.db.execute(
-        "SELECT i.id AS item_id, x.batch_id, b.number AS batch, i.name, i.unit, i.pack, sum(x.qty)::bigint AS expected FROM ("
-        "  SELECT m.item_id, m.qty, CASE WHEN EXISTS (SELECT FROM stock_count_entries n WHERE n.count_id = %(count)s "
-        "    AND n.item_id = m.item_id) THEN m.batch_id END AS batch_id FROM stock_totals m WHERE m.store_id = %(store)s "
-        "    AND NOT EXISTS (SELECT FROM stock_count_entries n WHERE n.count_id = %(count)s AND n.item_id = m.item_id "
+        f"WITH n AS ({COUNTED}) SELECT i.id AS item_id, x.batch_id, b.number AS batch, i.name, i.unit, i.pack, sum(x.qty)::bigint AS expected FROM ("
+        "  SELECT m.item_id, m.qty, CASE WHEN EXISTS (SELECT FROM n WHERE n.item_id = m.item_id) THEN m.batch_id END AS batch_id FROM stock_totals m WHERE m.store_id = %(store)s "
+        "    AND NOT EXISTS (SELECT FROM n WHERE n.item_id = m.item_id "
         "      AND (n.batch_id IS NULL OR n.batch_id = m.batch_id))) x "
         "JOIN items i ON i.id = x.item_id LEFT JOIN batches b ON b.id = x.batch_id "
         "GROUP BY i.id, x.batch_id, b.number HAVING sum(x.qty) <> 0 ORDER BY i.name, b.number",
@@ -140,6 +145,7 @@ class Entry(BaseModel):
     id: UUID
     item_id: UUID
     batch_id: UUID | None = None
+    moved: bool = False  # this scan goes to another batch
     qty: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)]  # below zero takes back
 
 
@@ -155,9 +161,9 @@ def add_entries(
         raise HTTPException(422, "This batch does not belong to the item")
     with caller.db.cursor() as cursor:
         cursor.executemany(
-            "INSERT INTO stock_count_entries (id, business_id, count_id, item_id, batch_id, qty, user_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
-            [(one.id, caller.business_id, count_id, one.item_id, one.batch_id, one.qty, caller.user_id)
+            "INSERT INTO stock_count_entries (id, business_id, count_id, item_id, batch_id, moved, qty, user_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+            [(one.id, caller.business_id, count_id, one.item_id, one.batch_id, one.moved, one.qty, caller.user_id)
              for one in entries],
         )
 

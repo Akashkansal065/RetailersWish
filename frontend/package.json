@@ -15,6 +15,7 @@
     "test:privacy": "node tests/privacy.mjs",
     "test:goods-in": "node tests/goods_in.mjs",
     "test:compared": "node tests/compared.mjs",
+    "test:study": "node tests/study.mjs",
     "test:medical": "node tests/medical.mjs",
     "test:distributor": "node tests/distributor.mjs"
   },

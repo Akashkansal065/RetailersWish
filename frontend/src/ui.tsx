@@ -248,6 +248,12 @@ export function Pick({ label, value, onChange, options, ...rest }: {
 export const MethodPick = ({ value, onChange, label = 'Paid by' }: {
   value: string; onChange: (value: string) => void; label?: string;
 }) => <Pick label={label} value={value} onChange={onChange} options={MONEY} />;
+/** Which bank account, for a shop that has more than one. */
+export function BankPick({ method, value, onChange }: { method: string; value: string; onChange: (value: string) => void }) {
+  const { me } = useMe();
+  if (method === 'cash' || !me.banks?.length) return null;
+  return <Pick label="Bank account" value={value} onChange={onChange} options={[['', 'Main bank account'], ...me.banks.map((one): [string, string] => [one.id, one.name])]} />;
+}
 /** Real money, unlike store credit. */
 export const MONEY = Object.entries(METHODS).filter(([method]) => method !== 'credit' && method !== 'points');
 

@@ -60,6 +60,19 @@ def test_the_rest_of_an_item_never_comes_out_of_a_batch_that_was_counted(shop, s
     assert left["A"] == 10000 and sum(left.values()) == 14000
 
 
+def test_a_scan_that_moves_to_a_batch_leaves_no_zero_behind(shop, syrup):
+    count, _ = start(shop)
+    ids = {number: row["id"] for number, row in batches(shop).items()}
+    for qty, batch, moved in ((1000, None, False), (-1000, None, True), (1000, ids["A"], False), (-1000, ids["A"], True), (5000, ids["B"], False)):
+        shop.ok("POST", f"/api/counts/{count}/entries", json=[
+            {"id": str(uuid4()), "item_id": syrup["id"], "qty": qty, "batch_id": batch, "moved": moved}])
+    found = shop.ok("GET", f"/api/counts/{count}")
+    assert [(one["batch"], one["counted"]) for one in found["lines"]] == [("B", 5000)]
+    assert [one["batch"] for one in found["missed"]] == ["A", "C"]
+    shop.ok("POST", f"/api/counts/{count}/finish", json={})
+    assert shop.stock()["Syrup"] == 18000
+
+
 def test_a_count_without_batches_works_as_before(shop, syrup):
     count, scan = start(shop)
     scan(syrup, 17000)

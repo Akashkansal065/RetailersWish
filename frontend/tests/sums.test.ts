@@ -14,6 +14,7 @@ import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type B
 import { bestOffers, freeFor, nearly, priceFor, withCoupon, type Offer } from '../src/offers';
 import { byCode } from '../src/ui';
 import { perPiece } from '../src/pages/InCases';
+import { gstinDigit, gstinProblem, pinProblem } from '../src/gst';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
 test('the tax sums match the server', () => {
@@ -235,4 +236,14 @@ test('cases become pieces, and the line still comes to the price of the cases', 
     expect(times(one.price, one.qty) - one.discount).toBe(times(price, cases));
     expect(one.discount).toBeGreaterThanOrEqual(0);
   }
+});
+
+test('a typing mistake in a GSTIN shows, and a PIN code of another state', () => {
+  expect(gstinDigit('27AAPFU0939F1Z')).toBe('V');
+  expect(gstinDigit('27ABCDE1234F1Z')).toBe('0');
+  expect(gstinProblem('27AAPFU0939F1ZV')).toBeUndefined();
+  expect(gstinProblem('27AAPFU0993F1ZV')).toBeTruthy();
+  expect(gstinProblem('27AAPF')).toBeUndefined(); // Not finished yet.
+  expect(pinProblem('27AAPFU0939F1ZV', '411001')).toBeUndefined();
+  expect(pinProblem('27AAPFU0939F1ZV', '560001')).toBeTruthy();
 });

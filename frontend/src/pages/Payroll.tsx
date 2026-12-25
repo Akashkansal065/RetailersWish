@@ -3,7 +3,7 @@ import { get, patch, post, remove } from '../api';
 import { day, download, downloadCsv, isoDay, METHODS, quantity, rupees, whatsapp } from '../format';
 import { printPayslip, type Payslip } from '../printing';
 import {
-  Amount, Confirm, Dialog, Form, Loading, MethodPick, Page, Pick, Problem, storeColumn, Table, Tag, Text, Tile, useAction, useLoad, useMe,
+  Amount, BankPick, Confirm, Dialog, Form, Loading, MethodPick, Page, Pick, Problem, storeColumn, Table, Tag, Text, Tile, useAction, useLoad, useMe,
 } from '../ui';
 import { LeaveRequests, LeavingDialog, MyLeave, ThingsDialog, type MyTime } from './StaffMore';
 
@@ -664,6 +664,7 @@ type Owed = Pick<SalaryRow, 'id' | 'name' | 'due' | 'pay_to'>;
 function PayAll({ rows: given, onClose }: { rows: Owed[]; onClose: () => void }) {
   const [rows] = useState(() => given.map((row) => ({ ...row, payment: crypto.randomUUID() })));
   const [method, setMethod] = useState('bank');
+  const [account, setAccount] = useState('');
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const chosen = rows.filter((row) => !skipped.has(row.id));
   return (
@@ -671,7 +672,7 @@ function PayAll({ rows: given, onClose }: { rows: Owed[]; onClose: () => void })
       <Form label="Record as paid" onCancel={onClose} save={async () => {
         // If one fails, the same ids make sure that nobody is paid twice.
         if (!chosen.length) throw new Error('Choose at least one person');
-        for (const row of chosen) await post('salary-payments', { id: row.payment, employee_id: row.id, method, amount: row.due });
+        for (const row of chosen) await post('salary-payments', { id: row.payment, employee_id: row.id, method, amount: row.due, account: method === 'cash' ? null : account || null });
         onClose();
       }}>
         <Table rows={rows} rowKey={(row) => row.id} total columns={[{ title: 'Name', get: (row) => row.name, show: (row) => <label className="check"><input type="checkbox" checked={!skipped.has(row.id)}
@@ -679,6 +680,7 @@ function PayAll({ rows: given, onClose }: { rows: Owed[]; onClose: () => void })
           { title: 'Pay to', get: (row) => row.pay_to }, { title: 'To pay', get: (row) => (skipped.has(row.id) ? 0 : row.due), kind: 'money' }]} />
         <button type="button" onClick={() => downloadCsv(`Salaries ${isoDay()}.csv`, [['Name', 'Pay to', 'Amount'], ...chosen.map((row) => [row.name, row.pay_to, row.due / 100])])}>Save the list for the bank</button>
         <MethodPick value={method} onChange={setMethod} />
+        <BankPick method={method} value={account} onChange={setAccount} />
         <p className="quiet">This only records the payments. Send the money yourself.</p>
       </Form>
     </Dialog>
@@ -768,11 +770,13 @@ function PayForm({ row, onClose, onSaved }: { row: SalaryRow; onClose: () => voi
   const [id] = useState(() => crypto.randomUUID());
   const [amount, setAmount] = useState<number | null>(row.due);
   const [method, setMethod] = useState('bank');
+  const [account, setAccount] = useState('');
   const [note, setNote] = useState('');
   return (
-    <Form label="Record as paid" onCancel={onClose} save={async () => { await post('salary-payments', { id, employee_id: row.id, method, amount, note }); onSaved(); }}>
+    <Form label="Record as paid" onCancel={onClose} save={async () => { await post('salary-payments', { id, employee_id: row.id, method, amount, note, account: method === 'cash' ? null : account || null }); onSaved(); }}>
       <div className="two"><Amount label="Amount" value={amount} onChange={setAmount} required hint={`${rupees(row.due)} is still to pay`} />
         <MethodPick value={method} onChange={setMethod} /></div>
+      <BankPick method={method} value={account} onChange={setAccount} />
       {row.pay_to && <p>Pay to <b>{row.pay_to}</b></p>}
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
     </Form>

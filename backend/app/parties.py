@@ -2,17 +2,17 @@
 
 from datetime import date, datetime
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from psycopg.errors import ForeignKeyViolation
+from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
 from app.core import Caller, every_store, lock, needs, one_store, update
 from app.dues import open_bills
 from app.fields import Address, City, Gstin, Licence, Name, Note, Phone, Pincode
-from app.money import Payment, moment, record, reverse_money
+from app.money import Payment, another_bank, moment, record, reverse_money
 from app.sheets import MAX_ROWS, cell, read_file, read_rows
 
 router = APIRouter()
@@ -95,6 +95,7 @@ class LetGo(BaseModel):
 class PartyPayment(Payment):
     id: UUID
     day: date | None = None  # when it was paid, if not today
+    account: UUID | None = None  # another bank account than the main one
     note: Note = ""
 
 
@@ -153,7 +154,7 @@ def reverse_payment(caller: Caller, party_id: UUID, entry_id: UUID) -> None:
     entry = caller.db.execute(
         "SELECT e.amount, e.note, e.kind, "
         "       EXISTS (SELECT FROM party_entries r WHERE r.reverses = e.id) AS cancelled "
-        "FROM party_entries e WHERE e.id = %s AND e.party_id = %s AND e.kind IN ('payment', 'let_go')",
+        "FROM party_entries e WHERE e.id = %s AND e.party_id = %s AND e.kind IN ('payment', 'let_go', 'set_off')",
         (entry_id, party_id),
     ).fetchone()
     if not entry:
@@ -171,6 +172,57 @@ def reverse_payment(caller: Caller, party_id: UUID, entry_id: UUID) -> None:
         raise HTTPException(409, "This payment belongs to another store")
     for one in money:
         reverse_money(caller, one)
+
+
+class SameAs(BaseModel):
+    supplier_id: UUID | None
+
+
+class SetOff(BaseModel):
+    id: UUID
+
+
+Both = Annotated[Caller, needs("customers.payments.edit")]
+
+
+def may_do_both(caller: Caller) -> None:
+    if not caller.can("suppliers.payments.edit"):
+        raise HTTPException(403, "This changes a supplier's dues as well, and your role does not allow that")
+
+
+@router.put("/api/customers/{party_id}/same-as", status_code=204)
+def same_as(party_id: UUID, body: SameAs, caller: Both):
+    may_do_both(caller)
+    find_party(caller, party_id, "customer")
+    if body.supplier_id:
+        find_party(caller, body.supplier_id, "supplier")
+    try:
+        caller.db.execute("UPDATE parties SET same_as = %s WHERE id = %s", (body.supplier_id, party_id))
+    except UniqueViolation:
+        raise HTTPException(409, "This supplier already belongs to another customer") from None
+
+
+@router.post("/api/customers/{party_id}/set-off", status_code=204)
+def set_off(party_id: UUID, body: SetOff, caller: Both):
+    """Takes the smaller of the two balances off both, so that only the difference has to be paid."""
+    may_do_both(caller)
+    find_party(caller, party_id, "customer")
+    supplier = caller.db.execute("SELECT same_as FROM parties WHERE id = %s", (party_id,)).fetchone()["same_as"]
+    lock(caller, body.id)
+    if caller.db.execute("SELECT 1 FROM party_entries WHERE id = %s", (body.id,)).fetchone():
+        return
+    if not supplier:
+        raise HTTPException(409, "Choose which supplier this customer is first")
+    for one in sorted((party_id, supplier)):
+        lock(caller, one)
+    owed = {row["party_id"]: row["amount"] for row in caller.db.execute(
+        "SELECT party_id, sum(amount)::bigint AS amount FROM party_entries WHERE party_id = ANY(%s) GROUP BY party_id",
+        ([party_id, supplier],))}
+    amount = min(owed.get(party_id, 0), owed.get(supplier, 0))
+    if amount <= 0:
+        raise HTTPException(409, "Only when each side owes the other something")
+    add_entry(caller, party_id, -amount, "set_off", id=body.id, note="Set off against what the shop owes")
+    add_entry(caller, supplier, -amount, "set_off", id=uuid5(body.id, "other"), note="Set off against what they owe")
 
 
 def insert_party(caller: Caller, kind: str, party: NewParty) -> None:
@@ -251,6 +303,10 @@ def add_routes(kind: str) -> None:
         with every_store(caller):
             party["entries"] = ledger_entries(caller, party_id, before)
             party["open"] = open_bills(caller.db, party_id)
+            # The same person on the other side, and what the shop owes them or gets from them there.
+            party["other"] = caller.db.execute(
+                "SELECT o.id, o.name, coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = o.id), 0)::bigint AS balance "
+                "FROM parties p JOIN parties o ON o.id = p.same_as OR o.same_as = p.id WHERE p.id = %s", (party_id,)).fetchone()
         return party
 
     @router.post(path + "/{party_id}/payments", status_code=204, name=f"{kind} payment")
@@ -264,11 +320,12 @@ def add_routes(kind: str) -> None:
             if old != {"party_id": party_id, "amount": -body.amount}:
                 raise HTTPException(409, "Something different was already saved with this ID")
             return
+        another_bank(caller, body.account, body.method)
         when = moment(caller, body.day, body.method)
         add_entry(caller, party_id, -body.amount, "payment", id=body.id, note=body.note, **when)
         record(
             caller, one_store(caller), body.method, money_sign * body.amount, f"{kind}_payment",
-            note=body.note, party_entry_id=body.id, **when,
+            note=body.note, party_entry_id=body.id, account=body.account, **when,
         )
 
     @router.post(path + "/{party_id}/let-go", status_code=204, name=f"let go of {kind} dues")
@@ -293,6 +350,15 @@ def add_routes(kind: str) -> None:
                  name=f"cancel {kind} payment")
     def cancel_payment(party_id: UUID, entry_id: UUID, caller: pay):
         find_party(caller, party_id, kind)
+        entry = caller.db.execute("SELECT kind FROM party_entries WHERE id = %s", (entry_id,)).fetchone()
+        if caller.db.execute("SELECT 1 FROM cheques WHERE id = %s", (entry_id,)).fetchone():
+            raise HTTPException(409, "This was paid by cheque. Say under Cheques that it bounced.")
+        if entry and entry["kind"] == "set_off":
+            if kind == "supplier":
+                raise HTTPException(409, "Cancel this on the customer's page. It changes both sides.")
+            may_do_both(caller)
+            other = caller.db.execute("SELECT party_id FROM party_entries WHERE id = %s", (uuid5(entry_id, "other"),)).fetchone()
+            reverse_payment(caller, other["party_id"], uuid5(entry_id, "other"))
         reverse_payment(caller, party_id, entry_id)
 
 

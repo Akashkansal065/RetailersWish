@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { post } from '../api';
+import { patch, post } from '../api';
 import { day, isoDay, percent, rupees } from '../format';
 import { Amount, Confirm, Dialog, Form, Loading, Page, Pick, Table, Tag, Text, useLoad, useMe } from '../ui';
 
 interface Asset {
-  id: string; name: string; bought: string; cost: number; scrap: number; method: 'line' | 'falling'; months: number | null; rate_bp: number | null;
+  id: string; service_on: string | null; warranty_until: string | null; insured_until: string | null; name: string; bought: string; cost: number; scrap: number; method: 'line' | 'falling'; months: number | null; rate_bp: number | null;
   lost: number; worth: number; ended: string | null;
 }
 
@@ -14,6 +14,7 @@ export function EquipmentPage() {
   const [adding, setAdding] = useState(false);
   const [gone, setGone] = useState<Asset>();
   const [wrong, setWrong] = useState<Asset>();
+  const [dates, setDates] = useState<Asset>();
   const edit = can('money.accounts.edit');
   return (
     <Page title="Equipment" actions={edit && <button className="primary" onClick={() => setAdding(true)}>Add equipment</button>}>
@@ -25,15 +26,26 @@ export function EquipmentPage() {
         { title: 'Cost', get: (row) => row.cost, kind: 'money' },
         { title: 'Lost so far', get: (row) => row.lost, kind: 'money' },
         { title: 'Worth now', get: (row) => (row.ended ? 0 : row.worth), kind: 'money' },
-        { title: ' ', get: () => '', show: (row) => edit && <>{!row.ended && <button className="plain link" onClick={() => setGone(row)}>Sold or thrown away</button>}
+        { title: ' ', get: () => '', show: (row) => edit && <>{!row.ended && <><button className="plain link" onClick={() => setDates(row)}>Dates</button> <button className="plain link" onClick={() => setGone(row)}>Sold or thrown away</button></>}
           <button className="plain link" onClick={() => setWrong(row)}>Remove</button></> },
       ]} />}
       {adding && <Dialog title="Add equipment" onClose={() => setAdding(false)}><AssetForm onClose={() => setAdding(false)} onSaved={() => { setAdding(false); reload(); }} /></Dialog>}
       {wrong && <Confirm title={`Remove ${wrong.name}?`} text="Only if it was entered by mistake. Everything that it wrote in the books is cancelled with today's date." label="Remove" onClose={() => setWrong(undefined)}
         action={async () => { await post(`assets/${wrong.id}/remove`); setWrong(undefined); reload(); }} />}
+      {dates && <Dialog title={dates.name} onClose={() => setDates(undefined)}><AssetDates asset={dates} onClose={() => setDates(undefined)} onSaved={() => { setDates(undefined); reload(); }} /></Dialog>}
       {gone && <Dialog title={gone.name} onClose={() => setGone(undefined)}><GoneForm asset={gone} onClose={() => setGone(undefined)} onSaved={() => { setGone(undefined); reload(); }} /></Dialog>}
     </Page>
   );
+}
+
+function AssetDates({ asset, onClose, onSaved }: { asset: Asset; onClose: () => void; onSaved: () => void }) {
+  const [form, setForm] = useState({ service_on: asset.service_on ?? '', warranty_until: asset.warranty_until ?? '', insured_until: asset.insured_until ?? '' });
+  return <Form onCancel={onClose} save={async () => { await patch(`assets/${asset.id}/dates`, Object.fromEntries(Object.entries(form).map(([key, value]) => [key, value || null]))); onSaved(); }}>
+    <p>The page of the day reminds you 60 days before each of them.</p>
+    <Text label="Next service" type="date" value={form.service_on} onChange={(service_on) => setForm({ ...form, service_on })} />
+    <div className="two"><Text label="Warranty until" type="date" value={form.warranty_until} onChange={(warranty_until) => setForm({ ...form, warranty_until })} />
+      <Text label="Insured until" type="date" value={form.insured_until} onChange={(insured_until) => setForm({ ...form, insured_until })} /></div>
+  </Form>;
 }
 
 function AssetForm({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {

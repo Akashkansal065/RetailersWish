@@ -84,6 +84,7 @@ class BusinessEdit(BaseModel):
     usual_credit: Paise | None = None
     overdue_ignore: Paise = None
     stock_check: Literal["off", "warn", "stop"] = None
+    hsn_digits: Literal[4, 6] = None
     point_days: Annotated[int, Field(ge=30, le=3650)] | None = None
     late_bp: Annotated[int, Field(ge=0, le=6000)] = None
     late_free: Annotated[int, Field(ge=0, le=365)] = None
@@ -98,7 +99,7 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
         "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, "
         "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
-        "       let_go_limit, usual_credit, overdue_ignore, stock_check, point_days, late_bp, late_free, late_marks, quote_terms, order_terms, "
+        "       let_go_limit, usual_credit, overdue_ignore, stock_check, hsn_digits, point_days, late_bp, late_free, late_marks, quote_terms, order_terms, "
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
         "FROM businesses"
     ).fetchone()

@@ -13,6 +13,7 @@ export interface Me {
   stores: StoreName[];
   visit_places: boolean; // Visits outside note where the phone was.
   medical: boolean; distributor: boolean; // What the shop sells, which decides the tabs it needs.
+  banks?: { id: string; name: string }[]; // Bank accounts besides the main one.
   on_payroll: boolean; // Someone pays this person through the payroll, so they can see their own pay.
   may_give: string[]; // what this person may put into a role, whatever the plan is
   subscription: Standing; notices: { id: string; text: string }[]; new_password_due: boolean;
@@ -82,7 +83,7 @@ export interface Item {
   pack: number; // Tablets in a strip, or 1 for goods that are not sold loose.
   case_size: number; scheme_buy: number; scheme_free: number;
   barcodes?: { code: string; qty: number }[]; held?: number; lead_days?: number | null; order_min?: number;
-  ask_price?: boolean; discount_limit?: number | null; no_commission?: boolean; shelf_days?: number | null;
+  ask_price?: boolean; discount_limit?: number | null; no_commission?: boolean; no_gst?: 'nil' | 'exempt' | 'outside'; shelf_days?: number | null;
   parts?: { item_id: string; qty: number }[]; // Of a kit, which has no stock of its own.
 }
 export interface Business {
@@ -92,7 +93,7 @@ export interface Business {
   upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
   medical: boolean; distributor: boolean; scale_prefix: string; scale_holds: 'weight' | 'price'; // The labels of a weighing scale.
   visit_places: boolean; online_pay: boolean;
-  let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop'; late_marks: number | null; point_days: number | null; late_bp: number; late_free: number; quote_terms: string; order_terms: string;
+  let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop'; hsn_digits: 4 | 6; late_marks: number | null; point_days: number | null; late_bp: number; late_free: number; quote_terms: string; order_terms: string;
   pays?: boolean; // Razorpay can tell a counter that the money came.
   rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.

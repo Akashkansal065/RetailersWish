@@ -77,6 +77,7 @@ class NewItem(BaseModel):
     scheme_free: Count = 0
     lead_days: Annotated[int, Field(ge=0, le=365)] | None = None  # from an order to its delivery
     order_min: Level = 0  # the least that a supplier sends
+    no_gst: Literal["nil", "exempt", "outside"] = "nil"  # why it has no GST, when its rate is 0
     discount_limit: Percent | None = None  # instead of the shop's, such as 0 for milk
     no_commission: bool = False
     ask_price: bool = False  # the cashier types the price, such as for loose vegetables
@@ -116,6 +117,7 @@ class ItemEdit(BaseModel):
     scheme_free: Count = None
     lead_days: Annotated[int, Field(ge=0, le=365)] | None = None
     order_min: Level = None
+    no_gst: Literal["nil", "exempt", "outside"] = None
     discount_limit: Percent | None = None
     no_commission: bool = None
     ask_price: bool = None
@@ -139,7 +141,7 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
         f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
         "       i.tracks_batches, i.tracks_serials, i.warranty_months, i.is_service, i.online, "
         "       i.salt, i.schedule, i.pack, i.rack, i.scale_code, i.case_size, i.scheme_buy, i.scheme_free, "
-        "       i.lead_days, i.order_min, i.ask_price, i.shelf_days, i.discount_limit, i.no_commission, coalesce(c.codes, '[]') AS barcodes, coalesce(k.parts, '[]') AS parts, "
+        "       i.lead_days, i.order_min, i.ask_price, i.shelf_days, i.discount_limit, i.no_commission, i.no_gst, coalesce(c.codes, '[]') AS barcodes, coalesce(k.parts, '[]') AS parts, "
         f"      i.active, extract(epoch FROM f.changed_at)::bigint AS photo{extra} "
         "FROM items i LEFT JOIN item_photos f ON f.item_id = i.id LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_totals GROUP BY item_id"

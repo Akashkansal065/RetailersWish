@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { Bars } from '../charts';
-import { day, isoDay, packs, rupees, STATES } from '../format';
+import { post, remove } from '../api';
+import { day, isoDay, packs, percent, rupees, STATES } from '../format';
 import {
-  Amount, Dialog, lastMonth, Loading, matches, Page, PeriodPick, Pick, query, Table, Tag, Tile, useLoad, useMe,
+  Amount, Dialog, Form, lastMonth, Loading, matches, Page, PeriodPick, Pick, Problem, query, Table, Tag, Text, Tile, useAction, useLoad, useMe,
 } from '../ui';
 
 interface Trend {
@@ -108,6 +109,7 @@ interface Taxes { cgst: number; sgst: number; igst: number }
 interface Part extends Taxes { taxable: number }
 interface Sheet3b {
   outward: Part; without_gst: number; reverse: Part; to_other_states: (Part & { place: string })[];
+  portal: { claim: Taxes; check: Taxes; missing: number } | null; given_back: Part; reversals: (Taxes & { id: string; day: string; note: string })[]; share_without_gst: number; bought_without_gst: number;
   credit: { reverse: Part; other: Part }; to_pay: { cash: Taxes; credit_left: Taxes };
 }
 interface Row extends Partial<Part> { table: string; what: string }
@@ -127,21 +129,51 @@ const COLUMNS = [
 
 function Gstr3b() {
   const [period, setPeriod] = useState(lastMonth);
-  const { data, error } = useLoad<Sheet3b>(`reports/gstr3b?${query(period)}`);
+  const { can } = useMe();
+  const [portal, setPortal] = useState(false);
+  const [giving, setGiving] = useState(false);
+  const { data, error, reload } = useLoad<Sheet3b>(`reports/gstr3b?${query(period)}&by_portal=${portal}`);
+  const { error: problem, run } = useAction();
   const rows: Row[] = data ? [
     { table: '3.1 (a)', what: 'Sales with GST', ...data.outward }, { table: '3.1 (c)', what: 'Sales without GST', taxable: data.without_gst },
     { table: '3.1 (d)', what: 'Purchases under reverse charge', ...data.reverse },
     ...data.to_other_states.map((one) => ({ ...one, table: '3.2', what: `To customers without GSTIN in ${STATES[one.place] ?? one.place}` })),
     { table: '4 (A)(3)', what: 'Credit for reverse charge', ...data.credit.reverse }, { table: '4 (A)(5)', what: 'All other credit', ...data.credit.other },
+    { table: '4 (B)', what: 'Credit given back', ...data.given_back, taxable: undefined }, { table: '5', what: 'Purchases without GST', taxable: data.bought_without_gst },
     { table: '6.1', what: 'Left to pay in cash', ...data.to_pay.cash }, { table: '', what: 'Credit left for later months', ...data.to_pay.credit_left },
   ] : [];
   return (
     <Page title="GSTR-3B worksheet">
-      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
+      <div className="filters"><PeriodPick value={period} onChange={setPeriod} />{can('money.accounts.edit') && <button onClick={() => setGiving(true)}>Give credit back</button>}</div>
       <div className="warning">This is a worksheet, not a filed return. Claim only what GSTR-2B on the portal shows, so match supplier bills first. Credit from earlier months is not counted here. Ask your accountant before you file.</div>
       {!data ? <Loading error={error} /> : <Table rows={rows} rowKey={(row) => row.table + row.what} name="GSTR-3B worksheet" columns={COLUMNS} />}
+      {data?.portal && <><h2>What the portal allows</h2>
+        <p>The file of GSTR-2B for this month allows {rupees(taxSum(data.portal.claim))} of credit. {taxSum(data.portal.check) > 0 && `${rupees(taxSum(data.portal.check))} is still to check. `}{data.portal.missing > 0 && `${rupees(data.portal.missing)} of your bills is not on the portal yet.`}</p>
+        <label className="check"><input type="checkbox" checked={portal} onChange={(event) => setPortal(event.target.checked)} /> Count the credit of the portal instead of your own bills</label></>}
+      {data && data.share_without_gst > 0 && <p className="quiet">{percent(data.share_without_gst)} of these sales had no GST. The credit on what you use for all sales, such as rent, has to be given back in that share (rule 42). Credit on goods that you sell only without GST cannot be claimed at all. Ask your accountant for the sum.</p>}
+      <Problem text={problem} />
+      {Boolean(data?.reversals.length) && <><h2>Credit given back</h2><Table rows={data!.reversals} rowKey={(row) => row.id} total columns={[
+        { title: 'Month', get: (row) => row.day, kind: 'day' }, { title: 'Why', get: (row) => row.note }, { title: 'IGST', get: (row) => row.igst, kind: 'money' }, { title: 'CGST', get: (row) => row.cgst, kind: 'money' }, { title: 'SGST', get: (row) => row.sgst, kind: 'money' },
+        { title: ' ', get: () => '', show: (row) => can('money.accounts.edit') && <button className="plain" aria-label={`Remove ${row.note}`} onClick={() => void run(async () => { await remove(`credit-reversals/${row.id}`); reload(); })}>✕</button> }]} /></>}
+      {giving && data && <Dialog title="Give credit back" onClose={() => setGiving(false)}><GiveBack end={period.end} share={data.share_without_gst} onClose={() => setGiving(false)} onSaved={() => { setGiving(false); reload(); }} /></Dialog>}
     </Page>
   );
+}
+
+const taxSum = (one: Taxes) => one.cgst + one.sgst + one.igst;
+
+/** The sum comes from the accountant. The button only works out the share of the sales without GST. */
+function GiveBack({ end, share, onClose, onSaved }: { end: string; share: number; onClose: () => void; onSaved: () => void }) {
+  const [id] = useState(() => crypto.randomUUID());
+  const [common, setCommon] = useState<number | null>(null);
+  const [form, setForm] = useState<{ cgst: number | null; sgst: number | null; igst: number | null }>({ cgst: null, sgst: null, igst: null });
+  const [note, setNote] = useState(share ? 'Goods sold without GST' : '');
+  return <Form onCancel={onClose} save={async () => { await post('credit-reversals', { id, day: end, note, cgst: form.cgst ?? 0, sgst: form.sgst ?? 0, igst: form.igst ?? 0 }); onSaved(); }}>
+    <p>GST on purchases that the shop may not keep. It becomes an expense, and more GST is left to pay.</p>
+    {share > 0 && <Amount label="GST on what is used for all sales, such as rent" value={common} onChange={(value) => { setCommon(value); const half = Math.round(((value ?? 0) * share) / 20000); setForm({ ...form, cgst: half, sgst: half }); }} hint={`${percent(share)} of it is filled in below, as half CGST and half SGST`} />}
+    <div className="grid"><Amount label="CGST" value={form.cgst} onChange={(cgst) => setForm({ ...form, cgst })} /><Amount label="SGST" value={form.sgst} onChange={(sgst) => setForm({ ...form, sgst })} /><Amount label="IGST" value={form.igst} onChange={(igst) => setForm({ ...form, igst })} /></div>
+    <Text label="Why" value={note} onChange={setNote} required maxLength={300} />
+  </Form>;
 }
 
 function lastQuarter() {

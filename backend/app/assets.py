@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from app.accounts import EXPENSE, Journal, JournalLine, add_journal, reverse_journal
-from app.core import Caller, lock, locked_until, needs, one_store, refuse_locked, today
+from app.core import Caller, lock, locked_until, needs, one_store, refuse_locked, today, update
 from app.fields import MAX_AMOUNT, Name
 from app.money import EQUIPMENT, Expense, ExpenseTax, enter_expense, reverse_money
 from app.taxes import divide, on_top
@@ -61,6 +61,18 @@ class Asset(BaseModel):
 @router.get("/api/assets")
 def assets(caller: See):
     return caller.db.execute(LISTING + "WHERE NOT a.removed ORDER BY a.ended IS NOT NULL, a.name").fetchall()
+
+
+class Dates(BaseModel):
+    service_on: date | None = None
+    warranty_until: date | None = None
+    insured_until: date | None = None
+
+
+@router.patch("/api/assets/{asset_id}/dates", status_code=204)
+def set_dates(asset_id: UUID, body: Dates, caller: Edit):
+    """The page of the day warns before each of them."""
+    update(caller, "assets", asset_id, body)
 
 
 @router.post("/api/assets", status_code=204)

@@ -184,14 +184,40 @@ def eway_file(document_id: UUID, body: Trip, caller: EditTrips):
     if not body.vehicle and not body.transporter_id:
         raise HTTPException(422, "Enter the vehicle number, or the transporter's ID")
     [one] = with_lines(caller, [one])
+    return waybill(one, body, "INV" if one["cgst"] or one["igst"] else "BIL", 1)
+
+
+@router.post("/api/transfers/{transfer_id}/eway-file")
+def transfer_eway(transfer_id: UUID, body: Trip, caller: Annotated[Caller, needs("stock.transfers.edit")]):
+    """For goods that go to another store of the same GSTIN with a delivery challan."""
+    one = caller.db.execute(
+        "SELECT t.number, t.at, b.name AS seller, b.gstin, b.state_code, s.address AS from_address, s.city AS from_city, "
+        "  s.pincode AS from_pincode, '' AS place, b.gstin AS party_gstin, o.name AS party_name, 0 AS cgst, 0 AS sgst, 0 AS igst, 0 AS round_off "
+        "FROM transfers t JOIN stores s ON s.id = t.from_store JOIN stores o ON o.id = t.to_store JOIN businesses b ON b.id = t.business_id "
+        "WHERE t.id = %s", (transfer_id,)).fetchone()
+    if not one:
+        raise HTTPException(404, "Not found")
+    if not one["gstin"]:
+        raise HTTPException(409, "Fill in the GSTIN of the business first")
+    if not body.vehicle and not body.transporter_id:
+        raise HTTPException(422, "Enter the vehicle number, or the transporter's ID")
+    one["lines"] = [row | {"gst_bp": 0, "igst": 0} for row in caller.db.execute(
+        "SELECT name, hsn, unit, qty, round(coalesce(cost, 0) * qty / 1000.0)::bigint AS taxable FROM transfer_lines WHERE transfer_id = %s ORDER BY line",
+        (transfer_id,))]
+    one["taxable"] = one["total"] = sum(line["taxable"] for line in one["lines"])
+    return waybill(one | {"address": "-", "city": "---", "pincode": "100000"}, body, "CHL", 5)  # 5 is "for own use"
+
+
+def waybill(one: dict, body: Trip, document: str, why: int) -> dict:
     if gaps := [gap for gap in missing(one) if "customer" not in gap]:
         raise HTTPException(409, f"Fill in first: {'; '.join(gaps)}")
+    km = body.km or int(body.to_pincode == one["from_pincode"])  # The portal cannot work out a way inside one PIN code.
     state = int(one["state_code"] or one["gstin"][:2])
     to_state = int(one["place"] or state)
     plate = re.sub(r"[^A-Z0-9]", "", body.vehicle)
     return {"version": "1.0.0621", "billLists": [{
-        "userGstin": one["gstin"], "supplyType": "O", "subSupplyType": 1, "subSupplyDesc": "",
-        "docType": "INV" if one["cgst"] or one["igst"] else "BIL", "docNo": one["number"], "docDate": day(one["at"]),
+        "userGstin": one["gstin"], "supplyType": "O", "subSupplyType": why, "subSupplyDesc": "",
+        "docType": document, "docNo": one["number"], "docDate": day(one["at"]),
         "transType": 1, "fromGstin": one["gstin"], "fromTrdName": tidy(one["seller"], 100),
         "fromAddr1": tidy(one["from_address"], 120), "fromAddr2": "", "fromPlace": tidy(one["from_city"], 50),
         "fromPincode": int(one["from_pincode"]), "fromStateCode": state, "actualFromStateCode": state,
@@ -200,7 +226,7 @@ def eway_file(document_id: UUID, body: Trip, caller: EditTrips):
         "toPincode": int(body.to_pincode), "toStateCode": to_state, "actualToStateCode": to_state,
         "totalValue": rupees(one["taxable"]), "cgstValue": rupees(one["cgst"]), "sgstValue": rupees(one["sgst"]),
         "igstValue": rupees(one["igst"]), "cessValue": 0, "TotNonAdvolVal": 0, "OthValue": rupees(one["round_off"]),
-        "totInvValue": rupees(one["total"]), "transMode": 1, "transDistance": body.km,
+        "totInvValue": rupees(one["total"]), "transMode": 1, "transDistance": km,
         "transporterName": tidy(body.transporter, 100), "transporterId": body.transporter_id,
         "transDocNo": "", "transDocDate": "", "vehicleNo": plate, "vehicleType": "R",
         "mainHsnCode": int(max(one["lines"], key=lambda line: line["taxable"])["hsn"]),

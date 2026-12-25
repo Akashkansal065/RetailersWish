@@ -13,7 +13,8 @@ from fastapi import APIRouter, HTTPException
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import AfterValidator, BaseModel, Field
 
-from app.core import Caller, between, lock, needs, one_store, update
+from app import cheques
+from app.core import Caller, between, lock, needs, one_store, today, update
 from app.dues import LIMIT, OVERDUE
 from app.fields import MAX_AMOUNT, Name, Note, Qty
 from app.money import record
@@ -339,6 +340,11 @@ def end_collection(
         (collection_id, caller.business_id, body.kind, body.note, caller.user_id),
     )
     if body.kind == "declined":
+        return
+    if found["method"] == "cheque" and found["cheque_date"] > today():  # The bank does not take it yet.
+        cheques.add(caller, cheques.NewCheque(
+            id=collection_id, party_id=found["party_id"], number=found["reference"][:30] or "-", day=found["cheque_date"],
+            amount=found["amount"], note=f"Collected by {found['salesperson']}"[:300]))
         return
     cheque = f", cheque {found['reference']}" if found["method"] == "cheque" else ""
     note = f"Collected by {found['salesperson']}{cheque}"[:300]

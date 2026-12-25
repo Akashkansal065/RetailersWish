@@ -16,7 +16,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from app.core import IST, Caller, every_store, financial_year, needs
+from app.core import IST, Caller, every_store, financial_year, needs, today
 from app.fields import MAX_AMOUNT, Note
 from app.money import NOT_CANCELLED
 from app.sheets import read_file
@@ -175,6 +175,18 @@ def portal_rows(caller: Caller) -> list[dict]:
     return [row for row in rows if row["replaces"] or amended.get(row["key"], date.min) < row["month"]]
 
 
+def without_year(gstin: str, number: str, day: date) -> str:
+    """The same bill number without the financial year, however it is written."""
+    year = year_of(day)
+    start, end = year[:2], year[2:]
+    text = f"/{plain(number)}/"
+    for spelling in (f"20{start}/20{end}", f"20{start}/{end}", f"{start}/{end}", f"20{start}{end}", year):
+        if (shorter := text.replace(f"/{spelling}/", "/", 1)) != text and re.search(r"[0-9]", shorter):
+            text = shorter
+            break
+    return f"{gstin}:{year}:{text}"
+
+
 def same_tax(row: dict, ours: dict) -> bool:
     return all(abs(row[part] - ours[part]) <= CLOSE for part in ("taxable", *TAXES))
 
@@ -208,6 +220,16 @@ def match(rows: list[dict], documents: list[dict], choices: dict[str, dict]) -> 
                 if one["id"] in free:
                     join(row, one, "number")
                     break
+    # The year inside a number, such as INV/26-27/123, that one of the two left out.
+    short: dict[str, list[dict]] = {}
+    for one in free.values():
+        if one["kind"] in OURS["bill"]:
+            short.setdefault(without_year(one["party_gstin"], one["supplier_ref"], one["day"]), []).append(one)
+    for row in rows:
+        if not row["ours"] and row["kind"] == "bill":
+            same = [one for one in short.get(without_year(row["gstin"], row["number"], row["day"]), []) if one["id"] in free]
+            if len(same) == 1:
+                join(row, same[0], "number")
     by_supplier: dict[str, list[dict]] = {}
     for one in free.values():
         by_supplier.setdefault(one["party_gstin"], []).append(one)
@@ -221,9 +243,21 @@ def match(rows: list[dict], documents: list[dict], choices: dict[str, dict]) -> 
         ]
         if len(near) == 1:  # With two alike, a person has to choose.
             join(row, near[0], "amount")
+    # The supplier reported it under their GSTIN of another state. The PAN inside it is the same.
+    by_pan: dict[tuple, list[dict]] = {}
+    for one in free.values():
+        if one["kind"] in OURS["bill"]:
+            by_pan.setdefault((one["party_gstin"][2:12], year_of(one["day"]), plain(one["supplier_ref"])), []).append(one)
+    for row in rows:
+        if not row["ours"] and row["kind"] == "bill":
+            same = [one for one in by_pan.get((row["gstin"][2:12], year_of(row["day"]), plain(row["number"])), []) if one["id"] in free]
+            if len(same) == 1:
+                join(row, same[0], "pan")
     for row in rows:
         if not row["ours"]:
             row["state"] = "not_entered"
+        elif row["ours"]["party_gstin"] != row["gstin"] and row["matched_by"] == "pan":
+            row["state"] = "other_gstin"
         elif not same_tax(row, row["ours"]):
             row["state"] = "differs"
         elif row["matched_by"] == "amount" and row["kind"] == "bill":
@@ -235,7 +269,7 @@ def match(rows: list[dict], documents: list[dict], choices: dict[str, dict]) -> 
 def our_documents(caller: Caller) -> list[dict]:
     with every_store(caller):
         return caller.db.execute(
-            "SELECT d.id, d.kind, d.number, d.party_name, d.party_gstin, d.supplier_ref, d.taxable, "
+            "SELECT d.id, d.kind, d.number, d.party_name, (SELECT p.phone FROM parties p WHERE p.id = d.party_id) AS phone, d.party_gstin, d.supplier_ref, d.taxable, "
             "  d.cgst, d.sgst, d.igst, d.total, CASE WHEN d.kind = 'purchase' THEN d.supplier_date "
             "    ELSE (d.at AT TIME ZONE 'Asia/Kolkata')::date END AS day, "
             # A bill that was sent back in full was a mistake, or its tax is gone.
@@ -244,7 +278,7 @@ def our_documents(caller: Caller) -> list[dict]:
             "FROM documents d WHERE d.kind LIKE 'purchase%%' AND d.party_gstin IS NOT NULL "
             "  AND d.cgst + d.sgst + d.igst > 0 UNION ALL "
             # Rent, courier and phone bills are entered as expenses.
-            "SELECT m.id, 'expense', m.category, t.supplier, t.gstin, t.bill_number, t.taxable, t.cgst, t.sgst, t.igst, "
+            "SELECT m.id, 'expense', m.category, t.supplier, '', t.gstin, t.bill_number, t.taxable, t.cgst, t.sgst, t.igst, "
             "  t.taxable + t.cgst + t.sgst + t.igst, t.bill_day, false "
             "FROM expense_taxes t JOIN money_entries m ON m.id = t.entry_id "
             f"WHERE t.gstin IS NOT NULL AND {NOT_CANCELLED} ORDER BY day, number"
@@ -305,11 +339,23 @@ def gst_match(caller: See, month: date | None = None):
         ]
     return {
         "months": months, "month": month, "rows": shown, "sums": sums, "missing": late,
+        # The last day to claim the GST of a financial year is 30 November after it.
+        "last_chance": last_chance(missing),
         "missing_tax": sum(sum(one[tax] for tax in TAXES) for one in late),
         "files": [row for row in files if row["month"] == month],
         # For matching by hand.
         "unmatched": [one for one in missing if month and not one["undone"] and one["kind"] != "expense"],
     }
+
+
+def last_chance(missing: list[dict]) -> dict | None:
+    """Bills of the financial year before this one whose GST is lost after 30 November."""
+    day = today()
+    if not 4 <= day.month <= 11:
+        return None
+    first = date(day.year - 1, 4, 1)
+    late = [one for one in missing if one["kind"] in OURS["bill"] and not one["undone"] and first <= one["day"] < date(day.year, 4, 1)]
+    return {"bills": len(late), "tax": sum(sum(one[tax] for tax in TAXES) for one in late), "until": date(day.year, 11, 30)} if late else None
 
 
 class Choice(BaseModel):
@@ -331,7 +377,7 @@ def choose(body: Annotated[list[Choice], Field(min_length=1, max_length=2000)], 
         already = row["ours"] and row["ours"]["id"] == one.document_id
         if one.document_id and not already:
             ours = free.get(one.document_id)
-            if not ours or ours["party_gstin"] != row["gstin"] or ours["kind"] not in OURS[row["kind"]]:
+            if not ours or ours["party_gstin"][2:12] != row["gstin"][2:12] or ours["kind"] not in OURS[row["kind"]]:
                 raise HTTPException(422, "Choose a bill of the same supplier that has no match yet")
             del free[one.document_id]
         if row["ours"] and row["ours"]["kind"] == "expense":

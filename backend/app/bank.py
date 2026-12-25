@@ -248,8 +248,9 @@ class PartyLine(BaseModel):
 def record_payment(line_id: UUID, body: PartyLine, caller: Edit):
     """A payment from a customer or to a supplier that is on the statement and not in the books."""
     line = find_line(caller, line_id)
-    if line["account"] != "bank":
-        raise HTTPException(422, "Only for the main bank account. Enter it on the customer's or supplier's page.")
+    account = None if line["account"] == "bank" else line["account"]
+    if account in ("upi", "card"):
+        raise HTTPException(422, "Only for a bank account")
     kind = "customer" if line["amount"] > 0 else "supplier"
     if not caller.can(f"{kind}s.payments.edit"):
         raise HTTPException(403, "Your role does not allow this")
@@ -260,7 +261,7 @@ def record_payment(line_id: UUID, body: PartyLine, caller: Edit):
     find_party(caller, body.party_id, kind)
     when, note = moment(caller, line["day"], "bank"), body.note or line["text"][:300]
     add_entry(caller, body.party_id, -abs(line["amount"]), "payment", id=body.id, note=note, **when)
-    entry = record(caller, one_store(caller), "bank", line["amount"], f"{kind}_payment", note=note, party_entry_id=body.id, **when)
+    entry = record(caller, one_store(caller), "bank", line["amount"], f"{kind}_payment", note=note, party_entry_id=body.id, account=account, **when)
     mark(caller, line_id, "matched", [entry])
 
 

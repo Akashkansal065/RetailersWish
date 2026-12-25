@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { get, patch, post, type Customer, type PriceList } from '../api';
 import { day, downloadCsv, isoDay, METHODS, rupees, whatsapp, when } from '../format';
+import { gstinProblem, pinProblem } from '../gst';
 import { ImportDialog } from '../importing';
 import {
-  Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe,
+  Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe, BankPick,
 } from '../ui';
+import { SetOffDialog } from './Cheques';
 import { OpenBills } from './SellingMore';
 
 import type { Level } from './Members';
@@ -48,6 +50,8 @@ export function PartyForm({ kind, party, onSaved, onClose }: {
   const beats = useLoad<{ id: string; name: string; active: boolean }[]>(trade ? 'beats' : null);
   const levels = useLoad<Level[]>(terms ? 'member-levels' : null);
   const [month, date] = birth.split('-');
+  const others = useLoad<Customer[]>(gstin.trim().length === 15 && can(`${kind}s.list.view`) ? `${kind}s` : null);
+  const twin = others.data?.find((one) => one.id !== id && one.gstin === gstin.trim().toUpperCase());
   return (
     <Form onCancel={onClose} save={async () => {
       if (Boolean(month) !== Boolean(date)) throw new Error('Enter both the day and the month of the birthday');
@@ -59,10 +63,10 @@ export function PartyForm({ kind, party, onSaved, onClose }: {
     }}>
       <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus />
       <Text label="Phone" value={phone} onChange={setPhone} type="tel" pattern="[0-9+ \-]{0,20}" />
-      <Text label="GSTIN" value={gstin} onChange={setGstin} maxLength={15} hint="Only for a GST-registered business" />
+      <Text label="GSTIN" value={gstin} onChange={setGstin} maxLength={15} hint={gstinProblem(gstin) ?? (twin ? `${twin.name} has the same GSTIN already` : 'Only for a GST-registered business')} />
       <Field label="Address"><textarea value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} /></Field>
       <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} />
-        <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" /></div>
+        <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" hint={pinProblem(gstin, pincode)} /></div>
       {me.medical && <Text label="Drug licence number" value={licence} onChange={setLicence} maxLength={120} hint="For chemists, hospitals and distributors. It is printed on their bills." />}
       {me.medical && licence && <Field label="Licence valid until" hint="The page “Today” warns 60 days before"><input type="date" value={licenceUntil} onChange={(event) => setLicenceUntil(event.target.value)} /></Field>}
       {trade && <Pick label="Beat" value={beat} onChange={setBeat} options={[['', 'None'], ...(beats.data ?? []).filter((one) => one.active || one.id === beat).map((one): [string, string] => [one.id, one.name])]} />}
@@ -138,7 +142,7 @@ function ImportParties({ kind, onClose, onSaved }: { kind: Kind; onClose: () => 
       ...(kind === 'customer' && can('customers.limits.edit') ? ['Credit limit', 'Pays within (days)'] : [])]} />;
 }
 
-const ENTRY: Record<string, string> = {
+const ENTRY: Record<string, string> = { set_off: 'Set off',
   let_go: 'Let go', opening: 'Opening balance', payment: 'Payment', reversal: 'Payment cancelled', deposit: 'Crate deposit',
   sale: 'Bill', sale_return: 'Return', purchase: 'Purchase', purchase_return: 'Return to supplier',
   sale_credit: 'Credit note', sale_debit: 'Debit note', purchase_credit: 'Supplier reduced', purchase_debit: 'Supplier added',
@@ -147,9 +151,9 @@ const entryName = (entry: Entry) => ENTRY[entry.document_kind ?? entry.kind];
 
 function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => void }) {
   const { me, can } = useMe();
-  const { data, error, reload } = useLoad<Party & { entries: Entry[]; open: Parameters<typeof OpenBills>[0]['rows'] }>(`${kind}s/${id}`);
+  const { data, error, reload } = useLoad<Party & { entries: Entry[]; open: Parameters<typeof OpenBills>[0]['rows']; other: { id: string; name: string; balance: number } | null }>(`${kind}s/${id}`);
   const [paid, setPaid] = useState<number>();
-  const [action, setAction] = useState<'edit' | 'pay' | 'let_go' | 'points' | 'offers' | 'erase' | Entry | null>(null);
+  const [action, setAction] = useState<'edit' | 'pay' | 'let_go' | 'points' | 'offers' | 'erase' | 'same' | Entry | null>(null);
   const [older, setOlder] = useState<Entry[]>([]);
   if (!data) return <Dialog title={kind === 'customer' ? 'Customer' : 'Supplier'} onClose={onClose}><Loading error={error} /></Dialog>;
   const done = () => { setAction(null); setOlder([]); reload(); };
@@ -176,6 +180,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
         {can(`${kind}s.list.edit`) && !data.erased_at && <button onClick={() => setAction('edit')}>Edit details</button>}
         {kind === 'customer' && <button onClick={() => setAction('points')}>Points: {data.points}</button>}
         {kind === 'customer' && !data.erased_at && <button onClick={() => setAction('offers')}>Offers</button>}
+        {kind === 'customer' && can('customers.payments.edit') && can('suppliers.payments.edit') && <button onClick={() => setAction('same')}>{data.other ? `Also supplier: ${rupees(data.other.balance)}` : 'Also a supplier'}</button>}
         {can('privacy.requests.edit') && !data.erase_on && !data.erased_at && <button onClick={() => setAction('erase')}>Erase</button>}
         {kind === 'customer' && data.balance > 0 && <button onClick={() => whatsapp(data.phone, `Dear ${data.name}, ${rupees(data.balance)} is due at ${me.business}. Please pay when you can. Thank you.`)}>Remind on WhatsApp</button>}
         {kind === 'customer' && !data.erased_at && <button onClick={() => void post<{ token: string }>(`customers/${id}/statement-link`).then(({ token }) =>
@@ -194,7 +199,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
           {row.note && <small>{row.note}</small>}</> },
         { title: 'Amount', get: (row) => row.amount, kind: 'money' },
         { title: 'Balance', get: (row) => row.balance, kind: 'money' },
-        { title: ' ', get: () => '', show: (row) => (row.kind === 'payment' || row.kind === 'let_go') && !row.cancelled && can(`${kind}s.payments.edit`)
+        { title: ' ', get: () => '', show: (row) => (row.kind === 'payment' || row.kind === 'let_go' || (row.kind === 'set_off' && kind === 'customer')) && !row.cancelled && can(`${kind}s.payments.edit`)
           && <button className="plain link" onClick={() => setAction(row)}>Cancel</button> },
       ]} />
       {entries.length >= 500 && entries.length % 500 === 0 && (
@@ -206,6 +211,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
           <PartyForm kind={kind} party={data} onSaved={done} onClose={() => setAction(null)} />
         </Dialog>
       )}
+      {action === 'same' && <SetOffDialog id={id} name={data.name} balance={data.balance} other={data.other} onClose={() => setAction(null)} onDone={done} />}
       {action === 'let_go' && (
         <Dialog title="Let go of dues" onClose={() => setAction(null)}>
           <LetGoForm path={`${kind}s/${id}/let-go`} balance={data.balance} onSaved={done} onClose={() => setAction(null)} />
@@ -247,11 +253,13 @@ function PaymentForm({ path, balance, onSaved, onClose }: { path: string; balanc
   const [method, setMethod] = useState('cash');
   const [on, setOn] = useState(isoDay);
   const [note, setNote] = useState('');
+  const [account, setAccount] = useState('');
   return (
-    <Form onCancel={onClose} save={async () => { await post(path, { id, amount, method, note, day: method !== 'cash' && on !== isoDay() ? on : null }); onSaved(amount!); }}>
+    <Form onCancel={onClose} save={async () => { await post(path, { id, amount, method, note, account: method === 'cash' ? null : account || null, day: method !== 'cash' && on !== isoDay() ? on : null }); onSaved(amount!); }}>
       <Amount label="Amount" value={amount} onChange={setAmount} required autoFocus
         hint={amount && amount > balance ? `${rupees(amount - Math.max(balance, 0))} will be kept as an advance` : undefined} />
       <MethodPick value={method} onChange={setMethod} />
+      <BankPick method={method} value={account} onChange={setAccount} />
       {method !== 'cash' && <Text label="Paid on" type="date" value={on} onChange={setOn} max={isoDay()} required />}
       <Text label="Note" value={note} onChange={setNote} maxLength={300} placeholder="UPI reference, cheque number" />
     </Form>

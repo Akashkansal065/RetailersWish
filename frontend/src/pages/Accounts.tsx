@@ -109,10 +109,11 @@ export function JournalsPage() {
   const [period, setPeriod] = useState(thisMonth);
   const [making, setMaking] = useState<'move' | 'entry'>();
   const [cancel, setCancel] = useState<Journal>();
+  const [copy, setCopy] = useState<Journal>();
   const { data, error, reload } = useLoad<Journal[]>(`journals?${query(period)}`);
   const accounts = useLoad<All>('accounts');
   const edit = can('money.accounts.edit');
-  const done = () => { setMaking(undefined); reload(); accounts.reload(); };
+  const done = () => { setMaking(undefined); setCopy(undefined); reload(); accounts.reload(); };
   return (
     <Page title="Journal entries" actions={edit && accounts.data && <>
       <button onClick={() => setMaking('entry')}>Journal entry</button>
@@ -129,9 +130,11 @@ export function JournalsPage() {
           { title: 'Note', get: (row) => row.note, show: (row) => <>{row.note} {row.cancelled && <Tag tone="warn">Cancelled</Tag>}</> },
           { title: 'By', get: (row) => row.by },
           { title: 'Amount', get: (row) => row.lines.reduce((all, line) => all + Math.max(0, line.amount), 0), kind: 'money' },
-          { title: ' ', get: () => '', show: (row) => edit && !row.cancelled && !row.reverses && <button className="plain link" onClick={() => setCancel(row)}>Cancel</button> },
+          { title: ' ', get: () => '', show: (row) => edit && !row.reverses && <span className="actions"><button className="plain link" onClick={() => setCopy(row)}>Copy</button>
+            {!row.cancelled && <button className="plain link" onClick={() => setCancel(row)}>Cancel</button>}</span> },
         ]} />
       )}
+      {copy && accounts.data && <Dialog title="Journal entry" wide onClose={() => setCopy(undefined)}><EntryForm all={accounts.data} from={copy} onClose={() => setCopy(undefined)} onSaved={done} /></Dialog>}
       {making && accounts.data && <Dialog title={making === 'move' ? 'Move money' : 'Journal entry'} wide={making === 'entry'} onClose={() => setMaking(undefined)}>
         {making === 'move' ? <MoveForm all={accounts.data} onClose={() => setMaking(undefined)} onSaved={done} />
           : <EntryForm all={accounts.data} onClose={() => setMaking(undefined)} onSaved={done} />}</Dialog>}
@@ -186,11 +189,11 @@ function MoveForm({ all, onClose, onSaved }: { all: All; onClose: () => void; on
 interface Row { account: string; debit: number | null; credit: number | null }
 const BLANK: Row = { account: '', debit: null, credit: null };
 
-function EntryForm({ all, onClose, onSaved }: { all: All; onClose: () => void; onSaved: () => void }) {
+function EntryForm({ all, from, onClose, onSaved }: { all: All; from?: Journal; onClose: () => void; onSaved: () => void }) {
   const [id] = useState(() => crypto.randomUUID());
-  const [rows, setRows] = useState<Row[]>([BLANK, BLANK]);
+  const [rows, setRows] = useState<Row[]>(() => from?.lines.map((line) => ({ ...BLANK, account: line.account, debit: line.amount > 0 ? line.amount : null, credit: line.amount < 0 ? -line.amount : null })) ?? [BLANK, BLANK]);
   const [day, setDay] = useState(isoDay);
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(from?.note ?? '');
   const accounts = all.accounts.filter((one) => one.manual && one.active);
   const change = (place: number, part: Partial<Row>) => setRows(rows.map((row, i) => (i === place ? { ...row, ...part } : row)));
   const total = (key: 'debit' | 'credit') => rows.reduce((sum, row) => sum + (row[key] ?? 0), 0);

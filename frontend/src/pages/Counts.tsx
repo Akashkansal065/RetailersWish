@@ -9,7 +9,7 @@ interface Line { item_id: string; batch_id: string | null; batch: string | null;
 interface Whole extends Count { lines: Line[]; batches: { id: string; item_id: string; number: string; expires: string | null }[]; missed?: { item_id: string; batch_id: string | null; batch: string | null; name: string; unit: string; pack: number; expected: number }[] }
 /** Parts of a strip are rounded, so medicines differ only when the tablets do. */
 const differs = ({ counted, expected, pack }: Line) => (pack > 1 ? tablets(counted, pack) !== tablets(expected, pack) : counted !== expected);
-interface Entry { id: string; item_id: string; batch_id: string | null; qty: number }
+interface Entry { id: string; item_id: string; batch_id: string | null; qty: number; moved?: boolean }
 const STATES = { open: 'Counting', finished: 'Finished', cancelled: 'Cancelled' };
 
 export function CountsPage() {
@@ -91,8 +91,8 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
 
   if (!data) return <Page title="Stock counts"><Loading error={first.error} /></Page>;
   const edit = data.state === 'open' && can('stock.counts.edit') && items.data;
-  const put = (item: Item, qty: number, batch = '') => {
-    setWaiting((now) => [...now, { id: crypto.randomUUID(), item_id: item.id, batch_id: batch || null, qty }]);
+  const put = (item: Item, qty: number, batch = '', moved = false) => {
+    setWaiting((now) => [...now, { id: crypto.randomUUID(), item_id: item.id, batch_id: batch || null, qty, ...(moved ? { moved } : {}) }]);
     return qty;
   };
   const pending = new Map<string, number>();
@@ -118,7 +118,7 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
             <div className="done" role="status"><div><b>{last.item.name}</b></div>
               {last.item.tracks_batches && batchesOf(last.item.id).length > 0 && <Pick label="Batch" value={last.batch ?? ''} onChange={(batch) => {
                 // What was just scanned moves to the batch that the pack shows.
-                if (last.scanned) { put(last.item, -last.scanned, last.batch); put(last.item, last.scanned, batch); }
+                if (last.scanned) { put(last.item, -last.scanned, last.batch, true); put(last.item, last.scanned, batch); }
                 setLast({ ...last, batch, qty: counted(last.item.id, batch) + last.scanned });
               }} options={[['', 'Not looked at'], ...batchesOf(last.item.id).map((one): [string, string] => [one.id, `${one.number}${one.expires ? `, expires ${day(one.expires)}` : ''}`])]} />}
               <label>Counted so far <CountBox key={`${last.item.id}/${last.batch ?? ''}/${last.qty}`} name={last.item.name} pack={last.item.pack} qty={last.qty} onDone={(qty) => {

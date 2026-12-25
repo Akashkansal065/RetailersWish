@@ -85,12 +85,12 @@ export function BankPage() {
         { title: 'State', get: (row) => row.state, show: (row) => <Tag tone={row.state === 'matched' ? 'good' : ''}>{row.state === 'matched' ? 'Matched' : 'Left out'}</Tag> },
         { title: ' ', get: () => '', show: (row) => edit && <button className="plain link" onClick={() => act(() => post(`bank/lines/${row.id}/mark`, { kind: 'open' }))}>Undo</button> },
       ]} />}
-      {open && <Explain line={open} data={data} code={account} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} />}
+      {open && <Explain line={open} data={data} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} />}
     </Page>
   );
 }
 
-function Explain({ line, data, code, onClose, onSaved }: { line: BankLine; data: Bank; code: string; onClose: () => void; onSaved: () => void }) {
+function Explain({ line, data, onClose, onSaved }: { line: BankLine; data: Bank; onClose: () => void; onSaved: () => void }) {
   const { can } = useMe();
   const [id] = useState(() => crypto.randomUUID());
   const [how, setHow] = useState<'new' | 'party' | 'match' | 'ignore'>('new');
@@ -122,7 +122,7 @@ function Explain({ line, data, code, onClose, onSaved }: { line: BankLine; data:
         onSaved();
       }}>
         <Pick label="What is it?" value={how} onChange={(value) => setHow(value as typeof how)} options={[
-          ['new', 'Not in the books: enter it now'], ...(code === 'bank' && can(`${kind}s.payments.edit`) ? [['party', kind === 'customer' ? 'A payment from a customer' : 'A payment to a supplier'] as [string, string]] : []), ...(same.length ? [['match', 'Several entries that are in the books'] as [string, string]] : []), ['ignore', 'Leave it out, for example a wrong file']]} />
+          ['new', 'Not in the books: enter it now'], ...(can(`${kind}s.payments.edit`) ? [['party', kind === 'customer' ? 'A payment from a customer' : 'A payment to a supplier'] as [string, string]] : []), ...(same.length ? [['match', 'Several entries that are in the books'] as [string, string]] : []), ['ignore', 'Leave it out, for example a wrong file']]} />
         {how === 'new' && <>
           <AccountPick label={line.amount > 0 ? 'Where it came from' : 'What it was for'} value={account} onChange={setAccount} accounts={data.others} groups={GROUPS} />
           {arriving && <Amount label="Charges the bank kept" value={charge} onChange={setCharge} hint={`${rupees(line.amount + (charge ?? 0))} of ${account === 'upi' ? 'UPI' : 'card'} payments is settled`} />}

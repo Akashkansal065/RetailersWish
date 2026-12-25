@@ -312,6 +312,13 @@ SECTIONS = [
      ("SELECT o.number AS \"Number\", (o.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", o.party_name AS \"Name\", "
      f"  o.phone AS \"Phone\", o.address AS \"Address\" FROM sale_orders o WHERE o.party_id IN ({FOUND}) "
      f"OR {same('o.phone', 'o.party_name')} ORDER BY o.at DESC LIMIT 1000"), "To deliver what was ordered"),
+    ("Cheques", "customers.list.view",
+     ("SELECT c.day AS \"Date\", c.number AS \"Number\", c.bank AS \"Bank\", round(c.amount / 100.0, 2)::text AS \"Amount (₹)\", c.state AS \"State\" "
+     f"FROM cheques c JOIN parties p ON p.id = c.party_id WHERE {same('p.phone', 'p.name')} ORDER BY c.day DESC LIMIT 1000"), "Payments"),
+    ("Charges that come back", "services.rounds.view",
+     ("SELECT i.name AS \"For\", round(c.price / 100.0, 2)::text AS \"Price (₹)\", c.next_on AS \"Next bill\", c.ends AS \"Until\", c.note AS \"Note\" "
+     f"FROM contracts c JOIN parties p ON p.id = c.party_id JOIN items i ON i.id = c.item_id WHERE {same('p.phone', 'p.name')} ORDER BY c.next_on"),
+     "Agreed with the customer"),
     ("Orders from the online page", None,
      ("SELECT (o.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", o.name AS \"Name\", o.phone AS \"Phone\", "
      f"  o.address AS \"Address\", o.note AS \"Note\" FROM online_orders o WHERE {same('o.phone', 'o.name')} "

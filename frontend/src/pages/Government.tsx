@@ -24,7 +24,7 @@ export function EinvoicesPage() {
           { title: 'Number', get: (row) => row.number }, { title: 'Date', get: (row) => row.at, kind: 'day' },
           { title: 'Customer', get: (row) => row.party_name }, { title: 'GSTIN', get: (row) => row.party_gstin },
           { title: 'State', get: (row) => (row.irn ? 'Done' : row.missing.length ? `Missing: ${row.missing.join('; ')}` : 'In the file'),
-            show: (row) => (row.irn ? <Tag tone="good">Done</Tag> : row.missing.length ? <Tag tone="warn">Missing: {row.missing.join('; ')}</Tag> : <Tag>In the file</Tag>) },
+            show: (row) => <>{(row.irn ? <Tag tone="good">Done</Tag> : row.missing.length ? <Tag tone="warn">Missing: {row.missing.join('; ')}</Tag> : <Tag>In the file</Tag>)}{!row.irn && daysOld(row.at) > 20 && <small>{daysOld(row.at)} days old. Large businesses have 30 days.</small>}</> },
           { title: 'Total', get: (row) => row.total, kind: 'money' },
         ]} />
       )}
@@ -78,7 +78,16 @@ export function EwayDialog({ id, onClose }: { id: string; onClose: () => void })
   );
 }
 
-function TripForm({ id, trip, onClose }: { id: string; trip: Trip; onClose: () => void }) {
+const daysOld = (at: string) => Math.floor((Date.now() - Date.parse(at)) / 86_400_000);
+
+/** For goods that go to another store of the shop with a challan. */
+export function TransferEway({ id, number, address, city, pincode, onClose }: { id: string; number: string; address: string; city: string; pincode: string; onClose: () => void }) {
+  return <Dialog title={`E-way bill for ${number}`} onClose={onClose}>
+    <p className="quiet">Goods worth more than ₹50,000 may need one, also between your own stores. States set their own limits inside the state.</p>
+    <TripForm id={id} path={`transfers/${id}/eway-file`} trip={{ number, total: 0, eway: '', irn: '', to_address: address, to_city: city, to_pincode: pincode, missing: [] }} onClose={onClose} /></Dialog>;
+}
+
+function TripForm({ id, trip, path = `eway/${id}/file`, onClose }: { id: string; trip: Trip; path?: string; onClose: () => void }) {
   const [address, setAddress] = useState(trip.to_address);
   const [city, setCity] = useState(trip.to_city);
   const [pincode, setPincode] = useState(trip.to_pincode);
@@ -92,7 +101,7 @@ function TripForm({ id, trip, onClose }: { id: string; trip: Trip; onClose: () =
     <Form label={send ? 'Send to the government' : 'Save file for the portal'} onCancel={onClose} save={async () => {
       const body = { to_address: address, to_city: city, to_pincode: pincode, km: km ?? 0, vehicle, transporter, transporter_id: transporterId };
       if (send) { await post(`eway/${id}/send`, body); return onClose(); }
-      const file = await post(`eway/${id}/file`, body);
+      const file = await post(path, body);
       download(`e-way-${trip.number.replaceAll('/', '-')}.json`, JSON.stringify(file), 'application/json');
     }}>
       <Field label="Goods go to"><textarea value={address} required maxLength={500} onChange={(event) => setAddress(event.target.value)} /></Field>

@@ -6,6 +6,7 @@ import {
   byCode, Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Pick, Problem, query, Table, Tag, Text, thisMonth,
   useAction, useLoad, useMe,
 } from '../ui';
+import { TransferEway } from './Government';
 
 const STATES = { on_the_way: 'On the way', received: 'Received', cancelled: 'Cancelled' };
 type Whole = Transfer & { lines: TransferLine[] };
@@ -98,6 +99,7 @@ function Send({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string)
 function TransferDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const { store, can } = useMe();
   const { data, error, reload } = useLoad<Whole>(`transfers/${id}`);
+  const [eway, setEway] = useState<{ address: string; city: string; pincode: string }>();
   const [doing, setDoing] = useState<'receive' | 'cancel'>();
   const { error: problem, run } = useAction();
   if (!data) return <Dialog title="Loading" onClose={onClose}><Loading error={error} /></Dialog>;
@@ -124,8 +126,13 @@ function TransferDialog({ id, onClose }: { id: string; onClose: () => void }) {
           const [business, stores] = await Promise.all([get<Business>('business'), get<{ id: string; address: string }[]>('stores')]);
           printTransfer(data, business, Object.fromEntries(stores.map((one) => [one.id, one.address])));
         })}>Print delivery challan</button>}
+        {can('stock.transfers.edit') && can('stores.list.view') && <button onClick={() => void run(async () => {
+            const stores = await get<{ id: string; address: string; city: string; pincode: string }[]>('stores');
+            setEway(stores.find((one) => one.id === data.to_store));
+          })}>E-way bill</button>}
         {open && at(data.to_store) && <button className="primary" onClick={() => setDoing('receive')}>Receive</button>}
       </div>
+      {eway && <TransferEway id={data.id} number={data.number} {...eway} onClose={() => setEway(undefined)} />}
       {doing === 'cancel' && <Confirm title="Cancel this transfer?" text={`Everything goes back into the stock of ${data.from_name}.`} label="Cancel transfer"
         onClose={() => setDoing(undefined)} action={async () => { await post(`transfers/${id}/cancel`); setDoing(undefined); reload(); }} />}
       {doing === 'receive' && <Receive transfer={data} onClose={() => setDoing(undefined)} onSaved={() => { setDoing(undefined); reload(); }} />}

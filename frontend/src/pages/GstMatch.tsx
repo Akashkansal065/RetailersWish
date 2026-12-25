@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { post, request } from '../api';
-import { day, rupees, when } from '../format';
+import { day, rupees, whatsapp, when } from '../format';
 import { Dialog, Field, Form, Loading, Page, Pick, Problem, Table, Tag, Text, Tile, useAction, useLoad, useMe, type Column } from '../ui';
 
 type Kind = 'bill' | 'credit' | 'debit';
@@ -8,21 +8,21 @@ type Choice = 'open' | 'accept' | 'wait' | 'reject';
 type Place = 'claim' | 'check' | 'wait' | 'cannot';
 interface Sums { taxable: number; cgst: number; sgst: number; igst: number; total: number }
 /** One of the shop's own purchases, returns or corrections. */
-interface Ours extends Sums { id: string; kind: string; number: string; party_name: string; party_gstin: string; supplier_ref: string | null; day: string }
+interface Ours extends Sums { id: string; kind: string; number: string; party_name: string; party_gstin: string; phone: string | null; supplier_ref: string | null; day: string }
 interface Row extends Sums {
   key: string; kind: Kind; gstin: string; supplier: string; number: string; day: string; cess: number; claimable: boolean; reason: string; reverse: boolean;
-  ours: Ours | null; matched_by: 'person' | 'number' | 'amount' | null; choice: { choice: Choice; note: string; by?: string; at?: string };
-  state: 'matched' | 'likely' | 'differs' | 'not_entered'; place: Place;
+  ours: Ours | null; matched_by: 'person' | 'number' | 'amount' | 'pan' | null; choice: { choice: Choice; note: string; by?: string; at?: string };
+  state: 'matched' | 'likely' | 'differs' | 'other_gstin' | 'not_entered'; place: Place;
 }
 interface Match {
-  months: string[]; month: string | null; rows: Row[]; sums: Record<Place, number>; missing: Ours[]; missing_tax: number;
+  months: string[]; month: string | null; rows: Row[]; sums: Record<Place, number>; missing: Ours[]; missing_tax: number; last_chance: { bills: number; tax: number; until: string } | null;
   files: { made_on: string; at: string; by: string }[]; unmatched: Ours[];
 }
 
 const KINDS: Record<Kind, string> = { bill: 'Bill', credit: 'Credit note', debit: 'Debit note' };
 const FITS: Record<Kind, string[]> = { bill: ['purchase'], credit: ['purchase_return', 'purchase_credit'], debit: ['purchase_debit'] };
 const STATES: Record<Row['state'], [string, 'good' | 'warn']> = {
-  matched: ['Matches', 'good'], likely: ['Same amount, other number', 'warn'], differs: ['Amounts differ', 'warn'], not_entered: ['Not entered here', 'warn'],
+  matched: ['Matches', 'good'], likely: ['Same amount, other number', 'warn'], differs: ['Amounts differ', 'warn'], other_gstin: ['Under their GSTIN of another state', 'warn'], not_entered: ['Not entered here', 'warn'],
 };
 const CHOICES: [Choice, string][] = [['open', 'Not decided'], ['accept', 'Accept'], ['wait', 'Wait, ask the supplier'], ['reject', 'Reject']];
 const PLACES: [Place | 'missing', string][] = [
@@ -33,7 +33,7 @@ const signed = (row: Row, amount: number) => (row.kind === 'credit' ? -amount : 
 const monthName = (month: string) => new Date(`${month}T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 export function GstMatchPage() {
-  const { can } = useMe();
+  const { me, can } = useMe();
   const [month, setMonth] = useState<string>();
   const [place, setPlace] = useState<Place | 'missing'>('check');
   const [open, setOpen] = useState<Row | 'file'>();
@@ -65,6 +65,7 @@ export function GstMatchPage() {
         <Tile label="GST to check">{rupees(data.sums.check)}</Tile>
         <Tile label="GST not on the portal yet">{rupees(data.missing_tax)}</Tile>
       </div>
+      {data.last_chance && <div className="warning">{data.last_chance.bills} bills of last year are not on the portal. Their GST of {rupees(data.last_chance.tax)} is lost unless the suppliers report them, and you claim it, by {day(data.last_chance.until)}.</div>}
       <p className="quiet">From the file of {data.files.map((one) => `${one.made_on}, added by ${one.by} on ${when(one.at)}`).join('; and of ')}. Your choices here are your own list.
         Accept, reject or keep each bill pending on the GST portal too, and let your accountant check the claim.</p>
       <div className="segments" role="group" aria-label="Show">{PLACES.map(([one, label]) => (
@@ -72,6 +73,8 @@ export function GstMatchPage() {
       ))}</div>
       {place === 'missing' ? <>
         <p className="quiet">You entered these bills, but no supplier has reported them up to {monthName(data.month)}. Ask the supplier to report them. Until then this GST cannot be claimed.</p>
+        {bySupplier(data.missing).map(([gstin, bills]) => bills[0].phone && <button key={gstin} onClick={() => whatsapp(bills[0].phone!, [`Dear ${bills[0].party_name}, these bills to ${me.business} are not in our GSTR-2B:`,
+          ...bills.map((one) => `${one.supplier_ref}, ${day(one.day)}, GST ${rupees(taxOf(one))}`), 'Please report them in your GSTR-1. Thank you.'].join('\n'))}>Ask {bills[0].party_name} on WhatsApp ({bills.length})</button>)}
         <Table rows={data.missing} rowKey={(row) => row.id} name={`Not on the portal ${data.month}`} total empty="Every purchase with GST is on the portal." columns={OURS} />
       </> : (
         <Table rows={rows} rowKey={(row) => row.key} onRow={setOpen} name={`GST match ${data.month}`} total empty="Nothing here for this month." columns={[
@@ -92,6 +95,8 @@ export function GstMatchPage() {
     </Page>
   );
 }
+
+const bySupplier = (rows: Ours[]) => Object.entries(rows.reduce<Record<string, Ours[]>>((all, row) => { (all[row.party_gstin] ??= []).push(row); return all; }, {}));
 
 const OURS: Column<Ours>[] = [
   { title: 'Supplier', get: (row) => row.party_name }, { title: 'GSTIN', get: (row) => row.party_gstin },

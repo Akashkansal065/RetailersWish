@@ -16,6 +16,7 @@ from app import (
     bank,
     bill_links,
     breaches,
+    cheques,
     connections,
     contracts,
     counts,
@@ -46,6 +47,7 @@ from app import (
     pay_returns,
     payroll,
     photos,
+    price_asks,
     price_lists,
     privacy,
     purchases,
@@ -67,6 +69,7 @@ from app import (
     stock_requests,
     subscriptions,
     tally,
+    tds,
     transfers,
     trips,
     vouchers,
@@ -96,7 +99,7 @@ ROUTERS = [m.router for m in (
     medical, price_lists, dues, field, trips, privacy, breaches,
     insights, repacks, members, instalments, workshop, rounds, follow_up, licences,
     connections, pay, bill_links, photos, pay_returns, assistant,
-    recipes, receipts, stock_requests, shifts, assets, statements, leave, contracts, rebates,
+    recipes, receipts, stock_requests, shifts, assets, statements, leave, contracts, rebates, cheques, tds, price_asks,
 )]
 for router in ROUTERS:
     app.include_router(router)
@@ -149,6 +152,8 @@ def me(caller: SignedIn):
         **user, "permissions": sorted(caller.permissions), "store_id": caller.home, "stores": stores,
         # What this person may put into a role, which does not shrink with the plan.
         "may_give": sorted(caller.role_permissions),
+        # Bank accounts that the shop has besides the main one.
+        "banks": caller.db.execute("SELECT id, name FROM accounts WHERE grp = 'bank' AND active ORDER BY name").fetchall(),
         "subscription": standing(caller), "notices": notices, "privacy": privacy.to_do(caller),
     }
 

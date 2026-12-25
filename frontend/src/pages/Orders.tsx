@@ -9,6 +9,7 @@ import {
   useAction, useLoad, useMe,
 } from '../ui';
 import { InCases } from './InCases';
+import { PriceAsks } from './PriceAsks';
 import type { Party } from './Parties';
 import { blank, type Draft } from './Purchases';
 
@@ -19,11 +20,14 @@ export function OrdersPage() {
   const [period, setPeriod] = useState(thisMonth);
   const [open, setOpen] = useState<string>();
   const [making, setMaking] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [start, setStart] = useState<Start>();
   const { data, error, reload } = useLoad<Order[]>(`orders?${query(period)}`);
   const edit = can('purchases.orders.edit') && can('items.list.view') && can('suppliers.list.view');
-  if (making) return <NewOrder onClose={() => setMaking(false)} onSaved={(id) => { setMaking(false); reload(); setOpen(id); }} />;
+  if (making) return <NewOrder start={start} onClose={() => { setMaking(false); setStart(undefined); }} onSaved={(id) => { setMaking(false); setStart(undefined); reload(); setOpen(id); }} />;
   return (
-    <Page title="Purchase orders" actions={edit && !several && <button className="primary" onClick={() => setMaking(true)}>New order</button>}>
+    <Page title="Purchase orders" actions={edit && <><button onClick={() => setAsking(true)}>Ask for prices</button>{!several && <button className="primary" onClick={() => setMaking(true)}>New order</button>}</>}>
+      {asking && <PriceAsks onClose={() => setAsking(false)} onOrder={several ? undefined : (supplier, lines) => { setStart({ supplier, lines }); setAsking(false); setMaking(true); }} />}
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
       {several && <p className="quiet">Choose one store at the top of the menu to order for it.</p>}
       {!data ? <Loading error={error} /> : (
@@ -49,17 +53,20 @@ interface Suggestion {
 }
 interface Line { item_id: string; name: string; unit: string; qty: number | null; price: number | null }
 
-function NewOrder({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string) => void }) {
+interface Start { supplier: string; lines: Line[] }
+
+function NewOrder({ start, onClose, onSaved }: { start?: Start; onClose: () => void; onSaved: (id: string) => void }) {
   const { store } = useMe();
   const items = useLoad<Item[]>('items?active_only=true');
   const suppliers = useLoad<Party[]>('suppliers');
   const [days, setDays] = useState<number | null>(30);
   const advice = useLoad<Suggestion[]>(days && days <= 365 ? `orders/suggestions?days=${days}` : null);
   const [id] = useState(() => crypto.randomUUID());
-  const [supplier, setSupplier] = useState<Party>();
+  const [picked, setSupplier] = useState<Party | null>();
+  const supplier = picked === undefined ? suppliers.data?.find((one) => one.id === start?.supplier) : picked ?? undefined;
   const [expected, setExpected] = useState('');
   const [note, setNote] = useState('');
-  const [lines, setLines] = useState<Line[]>([]);
+  const [lines, setLines] = useState<Line[]>(() => start?.lines.map(({ item_id, name, unit, qty, price }) => ({ item_id, name, unit, qty, price })) ?? []);
   const [problem, setProblem] = useState('');
   const finder = useRef<HTMLInputElement>(null);
   const put = (line: Line, add: boolean) => {
@@ -94,7 +101,7 @@ function NewOrder({ onClose, onSaved }: { onClose: () => void; onSaved: (id: str
         <div className="card grid">
           {supplier ? (
             <div className="customer"><div><b>{supplier.name}</b><small>{supplier.phone}</small></div>
-              <button type="button" className="plain" onClick={() => setSupplier(undefined)}>Change</button></div>
+              <button type="button" className="plain" onClick={() => setSupplier(null)}>Change</button></div>
           ) : <Finder list={suppliers.data.filter((one) => one.active)} onPick={setSupplier} label="Supplier" placeholder="Supplier name or phone" autoFocus />}
           <Text label="Needed by" type="date" value={expected} onChange={setExpected} />
           <Text label="Note for the supplier" value={note} onChange={setNote} maxLength={300} />

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { get, patch, post, remove, type Business } from '../api';
 import type { Ways } from '../codes';
 import { STATES } from '../format';
+import { gstinProblem } from '../gst';
 import { usePrinters } from '../printing';
 import { Amount,
   Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useLoad, useMe,
@@ -38,7 +39,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       {form.medical && <Pick label="Ask for the doctor and patient on" value={form.rx_ask} onChange={(value) => set({ rx_ask: value as Business['rx_ask'] })}
         options={[['all', 'Every Schedule H, H1 and X medicine (what the law asks)'], ['H1', 'Only Schedule H1 and X']]} />}
       <Pick label="GST scheme" value={form.gst_scheme} onChange={(value) => set({ gst_scheme: value as Business['gst_scheme'] })} options={SCHEMES} />
-      {form.gst_scheme !== 'unregistered' && <Text label="GSTIN" value={form.gstin} onChange={(gstin) => set({ gstin: gstin.toUpperCase() })} required maxLength={15} />}
+      {form.gst_scheme !== 'unregistered' && <Text label="GSTIN" value={form.gstin} onChange={(gstin) => set({ gstin: gstin.toUpperCase() })} required maxLength={15} hint={gstinProblem(form.gstin ?? '')} />}
       {form.gst_scheme === 'unregistered' && <Pick label="State" value={form.state_code} onChange={(state_code) => set({ state_code })}
         options={[['', 'Choose'], ...Object.entries(STATES)]} />}
       <Text label="UPI ID" value={form.upi_id} onChange={(upi_id) => set({ upi_id: upi_id.trim() })} maxLength={160} placeholder="shopname@okbank" pattern="[A-Za-z0-9._\-]+@[A-Za-z][A-Za-z0-9]+"
@@ -58,6 +59,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <Amount label="Dues that anyone who takes payments may let go" value={form.let_go_limit} onChange={(value) => set({ let_go_limit: value ?? 0 })} hint="Such as the last ₹10. Above it a person needs the permission for credit limits." />
       <Pick label="When a bill has more than is in stock" value={form.stock_check} onChange={(value) => set({ stock_check: value as Business['stock_check'] })}
         options={[['off', 'Say nothing'], ['warn', 'Show a warning'], ['stop', 'Stop, unless the person may correct stock']]} />
+      {form.gst_scheme === 'regular' && <Pick label="HSN codes need" value={String(form.hsn_digits)} onChange={(value) => set({ hsn_digits: Number(value) as 4 | 6 })} options={[['4', 'At least 4 digits: sales up to ₹5 crore a year'], ['6', 'At least 6 digits: sales above ₹5 crore a year']]} />}
       <div className="two"><Amount label="Interest a year on bills paid late (%)" value={form.late_bp} onChange={(value) => set({ late_bp: value ?? 0 })} hint="0 for none. You decide each time, under Instalments." />
         {form.late_bp > 0 && <Amount label="Days free after the due day" value={form.late_free} onChange={(value) => set({ late_free: value ?? 0 })} places={0} />}</div>
       <Amount label="Late marks that cost half a day of salary" value={form.late_marks} onChange={(late_marks) => set({ late_marks })} places={0} hint="Such as 3 in a month. Empty takes nothing off." />
@@ -81,9 +83,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks, quote_terms, order_terms, point_days, late_bp, late_free } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks, quote_terms, order_terms, point_days, late_bp, late_free, hsn_digits } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, point_days: point_days || null, late_bp, late_free, late_marks: late_marks || null, quote_terms, order_terms });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, hsn_digits, point_days: point_days || null, late_bp, late_free, late_marks: late_marks || null, quote_terms, order_terms });
       setSaved(true);
       onSaved();
     }}>

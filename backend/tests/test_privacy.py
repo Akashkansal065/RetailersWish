@@ -140,7 +140,7 @@ def test_everything_about_one_person(shop, other_shop):
     assert [(r["id"], r["balance"]) for r in found["records"]] == [(meena, 0)]
     helper = staff_with(shop, "privacy.requests.edit")
     seen = helper.post("/api/privacy-person", json={"name": "meena"}).json()
-    assert seen["hidden"] == ["Instalments", "Crates and deposits", "Repairs and alterations", "Daily deliveries", "Prescriptions", "Employee record", "Salaries",
+    assert seen["hidden"] == ["Instalments", "Crates and deposits", "Repairs and alterations", "Daily deliveries", "Cheques", "Charges that come back", "Prescriptions", "Employee record", "Salaries",
                               "Extras and deductions", "Requests for leave", "Papers and things of the shop",
                               "Times of coming and going", "Salespeople"]
     assert "Dr Mehta" not in str(seen)
@@ -328,7 +328,7 @@ NOT_PERSONAL = {
     "/api/payment-requests/{request_id}", "/api/statement-link/{token}", "/api/recipes", "/api/productions",
     "/api/receipts", "/api/receipts/{receipt_id}", "/api/stock-requests", "/api/stock-requests/{request_id}",
     "/api/assets", "/api/reports/stores", "/api/reports/stock-days", "/api/reports/losses", "/api/reports/cash-flow",
-    "/api/reports/months", "/api/holidays", "/api/rebates",
+    "/api/reports/months", "/api/holidays", "/api/rebates", "/api/expense-limits", "/api/tds-kinds", "/api/price-asks",
 }
 
 

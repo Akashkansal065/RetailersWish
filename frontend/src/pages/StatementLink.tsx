@@ -6,7 +6,7 @@ import { Loading, Table, useLoad } from '../ui';
 interface Entry { at: string; kind: string; amount: number; number: string; document_kind: string | null }
 interface Statement { shop: { name: string; phone: string; upi_id: string }; name: string; since: string; opening: number; entries: Entry[]; open: { at: string; number: string | null; due: string | null; left: number }[] }
 const NAMES: Record<string, string> = {
-  let_go: 'Let go', opening: 'Opening balance', payment: 'Payment', reversal: 'Payment cancelled', deposit: 'Crate deposit',
+  let_go: 'Let go', set_off: 'Set off', opening: 'Opening balance', payment: 'Payment', reversal: 'Payment cancelled', deposit: 'Crate deposit',
   sale: 'Bill', sale_return: 'Return', sale_credit: 'Credit note', sale_debit: 'Debit note',
 };
 

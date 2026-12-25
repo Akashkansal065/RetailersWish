@@ -23,7 +23,7 @@ OTHER_NAMES = {
     "PKT": "PAC", "PACK": "PAC", "PAIR": "PRS", "PR": "PRS", "DOZEN": "DOZ", "DZ": "DOZ", "NO": "NOS",
     "BOTTLE": "BTL", "ROLL": "ROL", "UNIT": "UNT", "SQFT": "SQF", "CM": "CMS",
 }
-DOCUMENTS = {"sale": 1, "sale_debit": 4, "sale_return": 5, "sale_credit": 5}
+DOCUMENTS = {"sale": 1, "self": 2, "sale_debit": 4, "sale_return": 5, "sale_credit": 5}
 
 
 def unit_code(unit: str) -> str:
@@ -112,18 +112,14 @@ def make(figures: dict, gstin: str, state: str, end: date) -> dict:
 
 def without_gst(figures: dict, state: str) -> list[dict]:
     """Table 8: goods at 0%, by who bought them and where they went."""
-    sums: dict[str, int] = {}
-    signs = {"b2b": 1, "b2b_debits": 1, "b2b_returns": -1, "b2c_large": 1, "b2c_large_debits": 1,
-             "b2c_large_returns": -1, "b2c": 1}
-    for part, sign in signs.items():
-        for row in figures[part]:
-            if not row["gst_bp"]:
-                where = "INTRA" if (row["place"] or state) == state else "INTR"
-                key = where + ("B2B" if part.startswith("b2b") else "B2C")
-                sums[key] = sums.get(key, 0) + sign * row["taxable"]
+    sums: dict[str, dict[str, int]] = {}
+    for row in figures["zero"]:
+        key = ("INTRA" if (row["place"] or state) == state else "INTR") + row["buyer"]
+        one = sums.setdefault(key, {"nil": 0, "exempt": 0, "outside": 0})
+        one[row["no_gst"]] += row["taxable"]
     return [
-        {"sply_ty": key, "nil_amt": rupees(amount), "expt_amt": 0, "ngsup_amt": 0}
-        for key, amount in sums.items() if amount
+        {"sply_ty": key, "nil_amt": rupees(one["nil"]), "expt_amt": rupees(one["exempt"]), "ngsup_amt": rupees(one["outside"])}
+        for key, one in sums.items() if any(one.values())
     ]
 
 
@@ -162,14 +158,17 @@ def issued(rows: list[dict]) -> list[dict]:
     return [{"doc_num": number, "docs": docs} for number, docs in sorted(found.items())]
 
 
-def look_at(figures: dict, start: date, end: date) -> list[str]:
+def look_at(figures: dict, start: date, end: date, digits: int = 4) -> list[str]:
     """What the shop should put right before it files."""
     problems = []
     no_code = sum(row["taxable"] for row in figures["hsn"] if not 4 <= len(row["hsn"]) <= 8)
     if no_code:
         problems.append(f"Goods worth ₹{no_code / 100:,.2f} have no HSN code of 4 to 8 digits. "
                         "Add the codes to the items. The HSN table misses goods without one.")
-    missing = sum(row["missing"] for row in figures["documents"])
+    odd = sorted({row["hsn"] for row in figures["hsn"] if len(row["hsn"]) in (5, 7) or 4 <= len(row["hsn"]) < digits})
+    if odd:
+        problems.append(f"HSN codes have 4, 6 or 8 digits, and yours need at least {digits}. Look at {', '.join(odd[:10])}.")
+    missing = sum(row["missing"] for row in figures["documents"] if row["kind"] != "self")
     if missing:
         problems.append(f"{missing} bill numbers are missing from the series. The file calls them cancelled. "
                         "Check that every counter has sent its bills.")
@@ -186,10 +185,10 @@ def quarter_end(start: date) -> tuple[int, int]:
 
 @router.get("/api/reports/gstr1")
 def gstr1(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")]):
-    business = caller.db.execute("SELECT gstin, state_code, gst_scheme FROM businesses").fetchone()
+    business = caller.db.execute("SELECT gstin, state_code, gst_scheme, hsn_digits FROM businesses").fetchone()
     if business["gst_scheme"] != "regular" or not business["gstin"]:
         raise HTTPException(409, "GSTR-1 is for a shop under the regular GST scheme with its GSTIN filled in")
     with every_store(caller):
         figures = gst_figures(caller, start, end)
     state = business["state_code"] or business["gstin"][:2]
-    return {"file": make(figures, business["gstin"], state, end), "problems": look_at(figures, start, end)}
+    return {"file": make(figures, business["gstin"], state, end), "problems": look_at(figures, start, end, business["hsn_digits"])}

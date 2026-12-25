@@ -59,7 +59,8 @@ await run('books', 8133, async ({ server, device, go, scan, save, picture, table
   await owner.getByText('Below cost ₹110.00').waitFor();
   await picture(owner, 'below-cost');
   await owner.keyboard.press('F9');
-  await owner.getByText('All bills sent').waitFor();
+  // "All bills sent" is there before this bill is saved as well, so ask the server.
+  for (let tries = 0; server.sql("SELECT count(*) FROM documents WHERE kind = 'sale'") === '0'; tries++) { assert.ok(tries < 80); await owner.waitForTimeout(100); }
   await go(owner, 'Bills');
   await table(owner).getByText('Sold below cost').waitFor();
   const cashier = await device('ravi');

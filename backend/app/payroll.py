@@ -29,7 +29,7 @@ from app.core import (
 from app.documents import next_number
 from app.employees import MARKS, Month, find_employee, leave_left, month_days
 from app.fields import Note, Paise
-from app.money import Method, record, reverse_money
+from app.money import Method, another_bank, record, reverse_money
 from app.salespeople import commissions
 
 router = APIRouter()
@@ -582,6 +582,7 @@ class SalaryPayment(BaseModel):
     employee_id: UUID
     method: Method
     amount: Annotated[Paise, Field(gt=0)]
+    account: UUID | None = None  # another bank account than the main one
     note: Note = ""
 
 
@@ -607,8 +608,9 @@ def pay_salary(body: SalaryPayment, caller: EditSalaries):
         return
     if body.amount > staff_balances(caller, "salary").get(body.employee_id, 0):
         raise HTTPException(409, f"This is more than {person['name']} has to get. Give the rest as an advance.")
+    another_bank(caller, body.account, body.method)
     record(caller, caller.store or person["store_id"], body.method, -body.amount, "salary",
-           id=body.id, note="Salary")
+           id=body.id, note="Salary", account=body.account)
     add_entry(caller, body.employee_id, "salary", "paid", -body.amount, id=body.id, note=body.note)
 
 

@@ -40,7 +40,9 @@ STEPS: list[tuple[str, list[str]]] = [
           AND (p.erase_on <= current_date OR (p.kind = 'customer' AND p.gstin IS NULL AND p.erase_on IS NULL
                AND {LAST_SEEN} < now() - make_interval(years => b.keep_customers)))
           AND coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0) = 0
-          AND coalesce((SELECT sum(deposit) FROM crate_moves m WHERE m.party_id = p.id), 0) = 0""",
+          AND coalesce((SELECT sum(deposit) FROM crate_moves m WHERE m.party_id = p.id), 0) = 0
+          AND NOT EXISTS (SELECT FROM cheques c WHERE c.party_id = p.id AND c.state = 'waiting')
+          AND NOT EXISTS (SELECT FROM contracts c WHERE c.party_id = p.id AND (c.ends IS NULL OR c.ends >= current_date))""",
         """UPDATE change_log c SET
              before = c.before - '{name,phone,gstin,address,city,pincode,drug_licence,birthday}'::text[],
              after = c.after - '{name,phone,gstin,address,city,pincode,drug_licence,birthday}'::text[]
@@ -52,6 +54,10 @@ STEPS: list[tuple[str, list[str]]] = [
         "DELETE FROM customer_contacts x USING leaving l WHERE x.party_id = l.id",
         f"UPDATE work_orders w SET party_name = '{GONE}', phone = '', wanted = '', measures = '[]' FROM leaving l WHERE w.party_id = l.id",
         "UPDATE crate_moves m SET note = '' FROM leaving l WHERE m.party_id = l.id",
+        "UPDATE cheques c SET number = '', bank = '', note = '' FROM leaving l WHERE c.party_id = l.id",
+        "UPDATE contracts c SET note = '' FROM leaving l WHERE c.party_id = l.id",
+        """DELETE FROM change_log c USING leaving l, cheques q WHERE c.table_name = 'cheques' AND c.row_id = q.id AND q.party_id = l.id""",
+        """DELETE FROM change_log c USING leaving l, contracts q WHERE c.table_name = 'contracts' AND c.row_id = q.id AND q.party_id = l.id""",
         "UPDATE instalment_plans i SET note = '' FROM leaving l WHERE i.party_id = l.id",
         "UPDATE field_visits v SET note = '' FROM leaving l WHERE v.party_id = l.id",
         f"""UPDATE parties p SET name = '{GONE}', phone = '', gstin = NULL, address = '', city = '', pincode = '',

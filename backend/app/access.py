@@ -14,6 +14,8 @@ PERSONAL = {
     "/api/customers/{party_id}/consent": "A customer's consent",
     "/api/customers/{party_id}/last-bills": "A customer's last bills",
     "/api/late-interest": "Bills that are paid late",
+    "/api/tds": "Tax taken off payments",
+    "/api/cheques": "Cheques",
     "/api/contracts": "Charges that come back",
     "/api/rebates/{rebate_id}": "What customers bought in a period",
     "/api/instalments": "Dues in instalments",

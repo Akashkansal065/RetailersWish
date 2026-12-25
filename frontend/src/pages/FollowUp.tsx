@@ -161,9 +161,9 @@ function MoveForm({ kinds, held, onClose, onSaved }: { kinds: CrateKind[]; held:
 }
 
 /** On the page of the day: licences that end soon. */
-export interface Licence { of: 'store' | 'customer' | 'supplier' | 'employee'; id: string; name: string; what: string; until: string }
+export interface Licence { of: 'store' | 'customer' | 'supplier' | 'employee' | 'equipment'; id: string; name: string; what: string; until: string }
 export function LicenceNotice({ rows }: { rows?: Licence[] }) {
   if (!rows?.length) return null;
   return <div className="warning" role="status"><div><b>Licences to renew</b><ul>{rows.slice(0, 10).map((one) => (
-    <li key={one.of + one.id + one.what}>{one.what} of {one.name} {one.until < isoDay() ? 'ended' : 'ends'} on {day(one.until)}</li>))}</ul>{rows.length > 10 && `and ${rows.length - 10} more`}</div></div>;
+    <li key={one.of + one.id + one.what}>{one.what} of {one.name} {one.what === 'Service' ? 'is due' : one.until < isoDay() ? 'ended' : 'ends'} on {day(one.until)}</li>))}</ul>{rows.length > 10 && `and ${rows.length - 10} more`}</div></div>;
 }

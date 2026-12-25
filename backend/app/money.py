@@ -20,6 +20,7 @@ from app.core import (
     refuse_locked,
     today,
 )
+from app.documents import next_number
 from app.fields import Gstin, Name, Note, Paise
 from app.taxes import inside, on_top
 
@@ -46,6 +47,16 @@ def record(caller: Caller, store: UUID, method: str, amount: int, kind: str, **m
     ).fetchone()["id"]
 
 
+def another_bank(caller: Caller, account: UUID | None, method: str) -> None:
+    """Whether money may go through this bank account, which the shop added under Accounts."""
+    if not account:
+        return
+    if method == "cash":
+        raise HTTPException(422, "Cash is in the drawer, not in a bank account")
+    if not caller.db.execute("SELECT 1 FROM accounts WHERE id = %s AND grp = 'bank' AND active", (account,)).fetchone():
+        raise HTTPException(404, "No such bank account")
+
+
 def moment(caller: Caller, day: date | None, method: str) -> dict:
     """The date in the books for money that moved on an earlier day. Cash is counted in the
     drawer, so it moves on the day it is entered."""
@@ -62,7 +73,7 @@ def moment(caller: Caller, day: date | None, method: str) -> dict:
 def reverse_money(caller: Caller, entry: dict) -> None:
     record(
         caller, entry["store_id"], entry["method"], -entry["amount"], "reversal",
-        category=entry["category"], note=f"Cancels: {entry['note']}"[:300], reverses=entry["id"],
+        category=entry["category"], note=f"Cancels: {entry['note']}"[:300], reverses=entry["id"], account=entry["account"],
     )
 
 
@@ -85,6 +96,15 @@ class ExpenseTax(BaseModel):
     claim: bool = True
 
 
+class Taken(BaseModel):
+    """Income tax that the shop keeps back and pays to the government. See app/tds.py."""
+
+    kind_id: UUID
+    payee: Name
+    pan: Annotated[str, StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^([A-Za-z]{5}[0-9]{4}[A-Za-z])?$")] = ""
+    tds: Annotated[int, Field(ge=0, le=1_000_000_000_000)]
+
+
 class Expense(BaseModel):
     id: UUID
     method: Method
@@ -93,6 +113,8 @@ class Expense(BaseModel):
     note: Note = ""
     tax: ExpenseTax | None = None
     day: date | None = None  # when it was paid, if not today
+    account: UUID | None = None  # another bank account than the main one
+    tds: Taken | None = None  # income tax taken off, so that less is paid out
     employee_id: UUID | None = None  # who paid it from their own pocket
 
 
@@ -104,9 +126,10 @@ def expenses(start: date, end: date, caller: Annotated[Caller, needs("money.expe
     return caller.db.execute(
         "SELECT m.id, m.at, m.method, -m.amount AS amount, m.category, m.note, u.name AS by, "
         f"      s.name AS store, NOT {NOT_CANCELLED} AS cancelled, t.supplier, t.gstin, t.bill_number, "
-        "       t.bill_day, t.gst_bp, t.cgst + t.sgst + t.igst AS gst, t.claimed, t.reverse "
+        "       t.bill_day, t.gst_bp, t.cgst + t.sgst + t.igst AS gst, t.claimed, t.reverse, t.own_number, t.taxable, "
+        "       t.cgst, t.sgst, t.igst, w.tds, w.payee "
         "FROM money_entries m JOIN users u ON u.id = m.user_id JOIN stores s ON s.id = m.store_id "
-        "LEFT JOIN expense_taxes t ON t.entry_id = m.id "
+        "LEFT JOIN expense_taxes t ON t.entry_id = m.id LEFT JOIN tds_payments w ON w.id = m.id "
         "WHERE m.kind = 'expense' AND m.at >= %s AND m.at < %s ORDER BY m.seq DESC",
         between(start, end),
     ).fetchall()
@@ -149,7 +172,7 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> bool:
     lock(caller, body.id)
     with every_store(caller):
         old = caller.db.execute(
-            "SELECT m.method, -m.amount AS amount, m.category, m.note, t.supplier, t.gstin, t.bill_number, t.bill_day, "
+            "SELECT m.method, -m.amount + coalesce((SELECT w.tds FROM tds_payments w WHERE w.id = m.id), 0) AS amount, m.category, m.note, t.supplier, t.gstin, t.bill_number, t.bill_day, "
             "  t.gst_bp, t.reverse FROM money_entries m LEFT JOIN expense_taxes t ON t.entry_id = m.id WHERE m.id = %s",
             (body.id,),
         ).fetchone()
@@ -159,12 +182,23 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> bool:
         if any(value != asked.get(key) for key, value in old.items()):
             raise HTTPException(409, "Something different was already saved with this ID")
         return False
+    another_bank(caller, body.account, body.method)
     tax = tax_row(caller, body)
+    if body.tds and (body.tds.tds >= body.amount or body.category in NOT_COSTS or body.employee_id):
+        raise HTTPException(422, "No tax can be taken off this")
     record(
-        caller, store, body.method, -body.amount, "expense",
-        id=body.id, category=body.category, note=body.note, **moment(caller, body.day, body.method),
+        caller, store, body.method, -body.amount + (body.tds.tds if body.tds else 0), "expense",
+        id=body.id, category=body.category, note=body.note, account=body.account, **moment(caller, body.day, body.method),
     )
+    if body.tds:
+        from app.tds import take_off  # which needs this file itself
+
+        # Income tax is not taken off the GST on the bill.
+        take_off(caller, body.id, body.tds, body.amount - (0 if not tax or tax["reverse"] else tax["cgst"] + tax["sgst"] + tax["igst"]))
     if tax:
+        if tax["reverse"] and not tax["gstin"]:
+            # The supplier cannot make a GST bill, so the shop makes one to itself (section 31(3)(f) of the CGST Act).
+            tax["own_number"] = next_number(caller, "SI", day_start(tax["tax_day"]))
         values = {"entry_id": body.id, "business_id": caller.business_id, **tax}
         caller.db.execute(
             f"INSERT INTO expense_taxes ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
@@ -187,6 +221,39 @@ def cancel_expense(expense_id: UUID, caller: Annotated[Caller, needs("money.expe
 
         unspend(caller, expense_id)
         reverse_money(caller, entry)
+
+
+# ---- How much a month should cost at most ----
+
+
+class Limit(BaseModel):
+    id: UUID
+    category: Name
+    amount: Annotated[Paise, Field(gt=0)]
+
+
+@router.get("/api/expense-limits")
+def expense_limits(caller: Annotated[Caller, needs("money.expenses.view")]):
+    """Each limit with what was spent this month. It warns, and stops nothing."""
+    with every_store(caller):
+        return caller.db.execute(
+            "SELECT l.id, l.category, l.amount, coalesce((SELECT -sum(m.amount) FROM money_entries m WHERE m.kind = 'expense' "
+            f"  AND lower(m.category) = lower(l.category) AND m.at >= %s AND {NOT_CANCELLED}), 0)::bigint AS spent "
+            "FROM expense_limits l ORDER BY l.category", (day_start(today().replace(day=1)),)).fetchall()
+
+
+@router.post("/api/expense-limits", status_code=204)
+def set_expense_limit(body: Limit, caller: Annotated[Caller, needs("money.expenses.edit")]):
+    caller.db.execute(
+        "INSERT INTO expense_limits (business_id, id, category, amount) VALUES (%s, %s, %s, %s) "
+        "ON CONFLICT (business_id, category) DO UPDATE SET amount = excluded.amount",
+        (caller.business_id, body.id, body.category, body.amount))
+
+
+@router.delete("/api/expense-limits/{limit_id}", status_code=204)
+def drop_expense_limit(limit_id: UUID, caller: Annotated[Caller, needs("money.expenses.edit")]):
+    if not caller.db.execute("DELETE FROM expense_limits WHERE id = %s", (limit_id,)).rowcount:
+        raise HTTPException(404, "Not found")
 
 
 # ---- Expenses that repeat every month ----

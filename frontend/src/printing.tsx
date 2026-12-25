@@ -350,6 +350,24 @@ export function printTransfer(doc: Transfer & { lines: TransferLine[] }, busines
     </div>, 210, 297);
 }
 
+// ---- The shop's own invoice for a purchase under reverse charge ----
+
+export function printOwnInvoice(one: { own_number: string; supplier?: string | null; bill_number?: string | null; bill_day?: string | null; category: string; note: string; gst_bp?: number | null; taxable: number | null; cgst: number | null; sgst: number | null; igst: number | null }, business: Business) {
+  const tax = (one.cgst ?? 0) + (one.sgst ?? 0) + (one.igst ?? 0);
+  printOn(
+    <div className="sheet">
+      <h1>{business.name}</h1><p>GSTIN {business.gstin}</p>
+      <h2>Invoice to ourselves (reverse charge)</h2>
+      <div className="details"><p>No. <b>{one.own_number}</b></p><p>{one.bill_day && day(one.bill_day)}</p><p>Supplier without GSTIN: <b>{one.supplier}</b></p><p>Supplier&apos;s bill {one.bill_number}</p></div>
+      <table className="lines"><thead><tr><th>What</th><th>Value</th><th>GST %</th><th>GST</th></tr></thead>
+        <tbody><tr><td>{one.category}{one.note && `, ${one.note}`}</td><td>{money(one.taxable ?? 0)}</td><td>{(one.gst_bp ?? 0) / 100}</td><td>{money(tax)}</td></tr></tbody></table>
+      <table className="sums"><tbody>{Boolean(one.cgst) && <tr><td>CGST</td><td>{money(one.cgst!)}</td></tr>}{Boolean(one.sgst) && <tr><td>SGST</td><td>{money(one.sgst!)}</td></tr>}{Boolean(one.igst) && <tr><td>IGST</td><td>{money(one.igst!)}</td></tr>}
+        <tr className="grand"><td>Total</td><td>{rupees((one.taxable ?? 0) + tax)}</td></tr></tbody></table>
+      <p>Tax is payable on reverse charge: yes</p>
+      <p className="sign">For {business.name}<br /><br /><br />Authorised signatory</p>
+    </div>, 210, 297);
+}
+
 // ---- Payslips ----
 
 export interface Payslip {

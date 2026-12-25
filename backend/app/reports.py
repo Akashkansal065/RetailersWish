@@ -275,6 +275,11 @@ def gst_figures(caller: Caller, start: date, end: date) -> dict:
             f"WHERE {counted} AND d.party_gstin IS NULL AND NOT {large} "
             "GROUP BY d.place, l.gst_bp ORDER BY d.place, l.gst_bp", period,
         ).fetchall(),
+        # Goods without GST, by the reason and by who bought them.
+        "zero": caller.db.execute(
+            f"SELECT d.place, {buyer} AS buyer, i.no_gst, sum({SIGN} * l.taxable)::bigint AS taxable {joined} "
+            f"JOIN items i ON i.id = l.item_id WHERE {counted} AND l.gst_bp = 0 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3", period,
+        ).fetchall(),
         "late": caller.db.execute(
             f"SELECT count(*) AS count, coalesce(sum(d.total), 0)::bigint AS total "
             f"FROM documents d WHERE {SALES} AND %(late)s = ANY (d.flags)", period,
@@ -292,6 +297,12 @@ def gst_figures(caller: Caller, start: date, end: date) -> dict:
             f"FROM documents d WHERE {SALES} "
             "GROUP BY split_part(d.number, '/', 1), split_part(d.number, '/', 2) "
             "ORDER BY 1, 3", period,
+        ).fetchall() + caller.db.execute(
+            # Invoices that the shop made to itself. A cancelled expense keeps its number.
+            "SELECT 'self' AS kind, 'SI' AS series, min(t.own_number) AS first, max(t.own_number) AS last, "
+            f"  count(*) FILTER (WHERE {NOT_CANCELLED}) AS count, count(*) FILTER (WHERE NOT {NOT_CANCELLED}) AS missing "
+            "FROM expense_taxes t JOIN money_entries m ON m.id = t.entry_id WHERE t.own_number <> '' "
+            "AND t.tax_day BETWEEN %(first)s AND %(last)s GROUP BY split_part(t.own_number, '/', 2) ORDER BY 3", period,
         ).fetchall(),
         "purchases": caller.db.execute(
             f"SELECT l.gst_bp, {sums} {joined} WHERE "

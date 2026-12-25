@@ -10,6 +10,8 @@ import { toLabels } from './Labels';
 
 const UNITS = ['PCS', 'KGS', 'GMS', 'LTR', 'MLT', 'MTR', 'PAC', 'BOX', 'DOZ', 'SET', 'PRS', 'BTL'];
 const RATES = ['0', '3', '5', '18', '40'];
+/** Rates that the government has notified, in hundredths of a percent. */
+const RATES_KNOWN = [0, 10, 25, 100, 150, 300, 500, 600, 750, 1200, 1800, 2800, 4000];
 
 export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenHsn = '', gst = 0, mrp: givenMrp = null, onSaved, onClose }: {
   item?: Item; barcode?: string; name?: string; hsn?: string; gst?: number; mrp?: number | null; onSaved: (item: Item) => void; onClose: () => void;
@@ -47,6 +49,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
   const [lead, setLead] = useState<number | null>(item?.lead_days ?? null);
   const [mostOff, setMostOff] = useState<number | null>(item?.discount_limit ?? null);
   const [noCommission, setNoCommission] = useState(item?.no_commission ?? false);
+  const [noGst, setNoGst] = useState<NonNullable<Item['no_gst']>>(item?.no_gst ?? 'nil');
   const [ask, setAsk] = useState(item?.ask_price ?? false);
   const [shelf, setShelf] = useState<number | null>(item?.shelf_days ?? null);
   const [least, setLeast] = useState<number | null>(item?.order_min || null);
@@ -63,7 +66,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
     const body = {
       name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
       wholesale_qty: bulk || null, is_service: service, online, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
-      salt, schedule, pack: pack || 1, rack, scale_code: scale.trim() ? scale.trim().padStart(5, '0') : null, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0, lead_days: lead, order_min: least ?? 0, ask_price: ask, discount_limit: mostOff, no_commission: noCommission, shelf_days: shelf || null,
+      salt, schedule, pack: pack || 1, rack, scale_code: scale.trim() ? scale.trim().padStart(5, '0') : null, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0, lead_days: lead, order_min: least ?? 0, ask_price: ask, no_gst: noGst, discount_limit: mostOff, no_commission: noCommission, shelf_days: shelf || null,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -108,6 +111,9 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
         <Amount label="GST %" value={rate} onChange={setRate} list="rates" required max={100} />
         <Text label="HSN code" value={hsn} onChange={setHsn} pattern="[0-9]{4,8}" title="4 to 8 digits" />
       </Field2>
+      {rate === 0 && gst !== null && <Pick label="Why it has no GST" value={noGst} onChange={(value) => setNoGst(value as typeof noGst)} options={[['nil', 'Its rate is 0%, such as salt'], ['exempt', 'It is exempt, such as fresh milk'], ['outside', 'GST does not cover it, such as petrol']]} />}
+      {rate !== null && !RATES_KNOWN.includes(rate) && <p className="quiet">{rate / 100}% is not a usual GST rate. Check it.</p>}
+      {[1, 2, 3, 5, 7].includes(hsn.length) && <p className="quiet">HSN codes have 4, 6 or 8 digits.</p>}
       <datalist id="rates">{RATES.map((one) => <option key={one} value={one} />)}</datalist>
       <Field2>
         {showCost && <Amount label="Cost price" value={cost} onChange={setCost} hint="Before tax. Each purchase updates it." />}

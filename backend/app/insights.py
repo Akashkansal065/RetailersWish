@@ -6,9 +6,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
-from app.core import Caller, between, day_start, every_store, needs, today
+from app.core import Caller, between, day_start, every_store, needs, refuse_locked, today
 from app.documents import SALE_KINDS
+from app.fields import Note, Paise
+from app.gstr2b import gst_match
 from app.reports import DAY, SALES, SIGN, dates, gst_figures
 
 router = APIRouter()
@@ -133,7 +136,7 @@ def signed(row: dict, sign: int = 1) -> dict:
 
 
 @router.get("/api/reports/gstr3b")
-def gstr3b(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")]):
+def gstr3b(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")], by_portal: bool = False):
     """GSTR-3B by its own table numbers. Only a worksheet: the portal's figures decide."""
     if caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()["gst_scheme"] != "regular":
         raise HTTPException(409, "GSTR-3B is for a shop under the regular GST scheme")
@@ -157,11 +160,66 @@ def gstr3b(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.
         "other": add(*(signed(row) for row in figures["purchases"] if row["gst_bp"]),
                      *(signed(row) for row in claimed if not row["reverse"])),
     }
+    sales = sum(sums["taxable"] for _, sums in out)
+    without = add(*(sums for row, sums in out if not row["gst_bp"]))["taxable"]
+    back = caller.db.execute(
+        "SELECT id, day, cgst, sgst, igst, note FROM credit_reversals WHERE day BETWEEN %s AND %s ORDER BY day, id", (start, end)).fetchall()
+    given_back = {"taxable": 0, **{tax: sum(row[tax] for row in back) for tax in TAXES}}
+    portal = on_portal(caller, start, end)
+    if by_portal and portal:
+        credit["other"] = {"taxable": credit["other"]["taxable"], **{tax: portal["claim"][tax] for tax in TAXES}}
     return {
+        "portal": portal, "given_back": given_back, "reversals": back,
+        # Rule 42 in its simplest form: the share of the sales that had no GST.
+        "share_without_gst": round(without * 10000 / sales) if sales > 0 and without > 0 else 0,
+        "bought_without_gst": add(*(signed(row) for row in figures["purchases"] if not row["gst_bp"]))["taxable"],
         "outward": outward, "without_gst": add(*(sums for row, sums in out if not row["gst_bp"]))["taxable"],
         "reverse": owed, "to_other_states": [{"place": place, **sums} for place, sums in sorted(places.items())],
-        "credit": credit, "to_pay": settle(outward, owed, add(*credit.values())),
+        "credit": credit, "to_pay": settle(outward, owed, add(*credit.values(), signed(given_back, -1))),
     }
+
+
+def on_portal(caller: Caller, start: date, end: date) -> dict | None:
+    """What GSTR-2B allows for a month whose file was added, by the shop's own decisions."""
+    if start.day != 1 or (end + timedelta(days=1)).day != 1 or (start.year, start.month) != (end.year, end.month):
+        return None
+    found = gst_match(caller, start)
+    if start not in found["months"]:
+        return None
+    parts = {place: {tax: sum((-1 if row["kind"] == "credit" else 1) * row[tax] for row in found["rows"] if row["place"] == place)
+                     for tax in TAXES} for place in ("claim", "check")}
+    return {**parts, "missing": found["missing_tax"]}
+
+
+class Reversal(BaseModel):
+    id: UUID
+    day: date
+    cgst: Paise = 0
+    sgst: Paise = 0
+    igst: Paise = 0
+    note: Annotated[Note, Field(min_length=1)]
+
+
+@router.post("/api/credit-reversals", status_code=204)
+def give_back_credit(body: Reversal, caller: Annotated[Caller, needs("money.accounts.edit")]):
+    """Credit on purchases that the shop may not keep. It becomes an expense."""
+    if not body.cgst + body.sgst + body.igst:
+        raise HTTPException(422, "Enter an amount")
+    last = (body.day.replace(day=1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+    refuse_locked(caller, last)
+    values = body.model_dump() | {"day": last, "business_id": caller.business_id, "user_id": caller.user_id}
+    caller.db.execute(
+        f"INSERT INTO credit_reversals ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))}) ON CONFLICT (id) DO NOTHING",
+        list(values.values()))
+
+
+@router.delete("/api/credit-reversals/{reversal_id}", status_code=204)
+def drop_reversal(reversal_id: UUID, caller: Annotated[Caller, needs("money.accounts.edit")]):
+    found = caller.db.execute("SELECT day FROM credit_reversals WHERE id = %s", (reversal_id,)).fetchone()
+    if not found:
+        raise HTTPException(404, "Not found")
+    refuse_locked(caller, found["day"])
+    caller.db.execute("DELETE FROM credit_reversals WHERE id = %s", (reversal_id,))
 
 
 def settle(outward: dict, reverse: dict, credit: dict) -> dict:

@@ -1,5 +1,6 @@
 // Buying in cases: how many cases and what one costs, for an item that is kept in pieces.
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Item } from '../api';
 import { times } from '../taxes';
 import { Amount, Dialog, Form } from '../ui';
@@ -17,13 +18,14 @@ export function InCases({ item, onDone }: { item: Pick<Item, 'name' | 'case_size
   if (!(item.case_size > 1)) return null;
   return <>
     <button type="button" className="plain link" onClick={() => setOpen(true)}>In cases of {item.case_size}</button>
-    {open && <Dialog title={item.name} onClose={() => setOpen(false)}><Form label="Use" onCancel={() => setOpen(false)} save={async () => {
+    {/* A form inside the form of the order would send that one and lose it. */}
+    {open && createPortal(<Dialog title={item.name} onClose={() => setOpen(false)}><Form label="Use" onCancel={() => setOpen(false)} save={async () => {
       if (price === null) onDone(cases! * item.case_size);
       else { const one = perPiece(cases!, price, item.case_size); onDone(one.qty, one.price, one.discount); }
       setOpen(false);
     }}>
       <Amount label={`Cases of ${item.case_size}`} places={3} value={cases} onChange={setCases} required autoFocus />
       <Amount label="Price of one case, before GST" value={price} onChange={setPrice} hint="Leave empty to keep the rate" />
-    </Form></Dialog>}
+    </Form></Dialog>, document.body)}
   </>;
 }

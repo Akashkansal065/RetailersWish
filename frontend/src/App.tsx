@@ -17,6 +17,7 @@ import { AdvancesPage, AttendancePage, EmployeesPage, MyPayPage, PayReturnsPage,
 import { PartiesPage } from './pages/Parties';
 import { OpenedPage, PrivacyPage, RequestsPage, ShopBreachesPage } from './pages/Privacy';
 import { InstalmentsPage, TouchPage } from './pages/Members';
+import { ChequesPage } from './pages/Cheques';
 import { MedicineRegisterPage, RefillsPage } from './pages/Medical';
 import { BeatsPage, CollectionsPage, FieldPage } from './pages/Field';
 import { PriceListsPage } from './pages/PriceLists';
@@ -101,6 +102,7 @@ const TABS: Tab[] = [
   { path: 'new-purchase', label: 'Add supplier bill', group: 'Goods', page: NewPurchasePage, needs: ['purchases.bills.edit'], hidden: true },
   { path: 'customers', label: 'Customers', group: 'People', page: () => <PartiesPage key="customer" kind="customer" />, needs: ['customers.list.view'] },
   { path: 'instalments', label: 'Instalments', group: 'People', page: InstalmentsPage, needs: ['customers.instalments.view'] },
+  { path: 'cheques', label: 'Cheques', group: 'People', page: ChequesPage, needs: ['customers.payments.edit', 'suppliers.payments.edit'] },
   { path: 'keep-in-touch', label: 'Keep in touch', group: 'People', page: TouchPage, needs: ['customers.touch.view'] },
   { path: 'suppliers', label: 'Suppliers', group: 'People', page: () => <PartiesPage key="supplier" kind="supplier" />, needs: ['suppliers.list.view'] },
   { path: 'attendance', label: 'Attendance', group: 'Payroll', page: AttendancePage, needs: ['staff.attendance.view'] },
