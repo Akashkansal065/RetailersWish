@@ -11,19 +11,28 @@ function offlineFiles(): Plugin {
     generateBundle(_options, bundle) {
       // Only what the shop's own page needs. The service's panel never goes on a counter.
       const needed = new Set<string>();
-      const add = (name: string) => {
+      // The words of the other languages are large, so a device only keeps the one it uses.
+      const languages: Record<string, string[]> = {};
+      const add = (name: string, to = needed) => {
         const file = bundle[name];
-        if (needed.has(name) || !file || name.endsWith('.woff')) return; // Every browser that runs this reads .woff2.
-        needed.add(name);
+        if (needed.has(name) || to.has(name) || !file || name.endsWith('.woff')) return; // Every browser that runs this reads .woff2.
+        const code = to === needed && file.type === 'chunk' && /\/src\/(hi|gu|mr|ta)\.ts$/.exec(file.facadeModuleId ?? '')?.[1];
+        if (code) {
+          const own = new Set<string>();
+          add(name, own);
+          languages[code] = [...own].map((one) => `/${one}`);
+          return;
+        }
+        to.add(name);
         if (file.type !== 'chunk') return;
-        [...file.imports, ...file.dynamicImports, ...(file.viteMetadata?.importedCss ?? []), ...(file.viteMetadata?.importedAssets ?? [])].forEach(add);
+        for (const one of [...file.imports, ...file.dynamicImports, ...(file.viteMetadata?.importedCss ?? []), ...(file.viteMetadata?.importedAssets ?? [])]) add(one, to);
       };
       for (const file of Object.values(bundle)) {
         if (file.type === 'chunk' && file.isEntry && file.facadeModuleId?.endsWith('/index.html')) add(file.fileName);
       }
-      if (!needed.size) throw new Error('The page for the shops was not found in the build');
+      if (!needed.size || Object.keys(languages).length !== 4) throw new Error('The page for the shops or a language was not found in the build');
       const files = ['/', '/icon.svg', '/manifest.webmanifest', ...[...needed].map((name) => `/${name}`)];
-      const source = readFileSync('src/sw.js', 'utf8').replace('__FILES__', JSON.stringify(files));
+      const source = readFileSync('src/sw.js', 'utf8').replace('__FILES__', JSON.stringify(files)).replace('__LANGUAGES__', JSON.stringify(languages));
       const version = createHash('sha256').update(source);
       for (const file of Object.values(bundle)) {
         version.update(file.type === 'chunk' ? file.code : file.source);

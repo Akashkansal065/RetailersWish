@@ -344,7 +344,7 @@ def gst_match(caller: See, month: date | None = None, gstin: str | None = None):
         for name in ("business_id", "file_id", "row"):
             del row[name]
     late = []
-    if month:
+    if month and months:
         end = (month + timedelta(days=32)).replace(day=1)
         # Bills from before the first file may have been on a list that was never uploaded.
         late = [

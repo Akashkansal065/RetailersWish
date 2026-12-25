@@ -157,6 +157,14 @@ is done already. Add new ones to `JOBS`.
 - `app/assistant.py` gives Claude only reports that the person could open, without phones or addresses.
   What it reads from a bill only fills in a form.
 
+## Two shops together
+
+- `app/linked.py` connects a supplier and a customer who both use the app. The customer's account link is the key: the buying
+  shop keeps its token, and each step runs limited to one of the two businesses. Row level security stays on throughout.
+- Orders from account links and from connected shops are rows of `online_orders` with a `party_id`.
+- `supplier_items` remembers which item a line on a supplier's bill was, from any source.
+- `app/bill_files.py` knows the usual column names of supplier files. Add others to `COLUMNS`.
+
 ## Payroll
 
 - Employees are people the shop pays. A login (`users`) and a salesperson are separate,

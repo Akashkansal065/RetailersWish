@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 
 from app import vault
 from app.panel import main
-from app.panel.core import code_at, matching_step
 from app.panel.permissions import ALL, STARTER_ROLES
+from app.security import code_at, matching_step
 
 ID = "00000000-0000-0000-0000-000000000000"
 OPEN = {"/api/login", "/api/health"}

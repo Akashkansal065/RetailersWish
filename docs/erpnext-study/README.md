@@ -60,6 +60,23 @@ The 14 features that were agreed before (freight in the cost, kits and recipes, 
 store, goods held for orders, goods before their bill, requests between stores, ordering in time, coupons,
 several barcodes, who bought a batch, monthly accounts, bank rules, equipment) are built as well.
 
+## Built after looking at rival products
+
+This round did not come from ERPNext, but from what Marg and similar products offer.
+
+| Area | What |
+|---|---|
+| Buying | Supplier bills from an Excel or CSV file, and the app remembers what each supplier calls an item |
+| Two shops | A supplier and a shop that both use the app: purchase orders go over, and bills come back without typing |
+| Customers | Ordering from the account link, at the customer's own prices, with free goods |
+| Sign-in | A code from an authenticator app, with spare codes for a lost phone |
+| Counter | Receipts straight to a USB, Bluetooth or serial printer, the cash drawer, the weight from a scale, a second screen for the customer |
+| GST | A worksheet for GSTR-9 |
+| Languages | Gujarati, Marathi and Tamil |
+
+Two connected shops have to count an item in the same unit. When one sells boxes and the other counts pieces, the quantity
+on the bill has to be changed by hand. Returns and credit notes do not come over yet.
+
 ## Mistakes in our code that it brought to light
 
 All of these are fixed, and `backend/tests/test_found_by_comparing.py` keeps them fixed.
@@ -74,6 +91,7 @@ All of these are fixed, and `backend/tests/test_found_by_comparing.py` keeps the
 - People who left unpaid vanished from the list to pay. Former staff could still sign in.
 - The income tax estimate left out months without a payslip.
 - After credit was given back, its expense account was missing from the books, and the profit by store and the Tally file broke.
+- The GSTR-3B worksheet stopped with an error for a month without a file from the portal.
 - "MT" was reported as metres instead of tonnes. Bills without any GST went into the e-invoice file.
 
 ## Not built
@@ -85,6 +103,7 @@ All of these are fixed, and `backend/tests/test_found_by_comparing.py` keeps the
 | An e-invoice for the shop's own invoices under reverse charge | As we read the rules, bills from suppliers without a GSTIN need none |
 | Passing GST on through an input service distributor | Only for businesses with several GSTINs that share services. It needs an accountant first |
 | A fingerprint device that sends its times by itself | Small, and nobody asked yet |
+| Selling or buying on ONDC, such as DigiDukaan | A shop's software first has to be admitted to the network, with keys and tests of its own. Orders from there would go into the online orders, like those of connected shops |
 | Factories, projects, leads, supplier scorecards, recruitment, shares, several currencies | Not for small shops |
 
 ## For the accountant

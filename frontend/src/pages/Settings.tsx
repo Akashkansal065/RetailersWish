@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { get, patch, post, remove, type Business } from '../api';
 import type { Ways } from '../codes';
-import { day, STATES, when } from '../format';
+import { canUse, choose, openDrawer, SPEEDS, useScale } from '../devices';
+import { day, quantity, STATES, when } from '../format';
 import { gstinProblem } from '../gst';
-import { usePrinters } from '../printing';
+import { testPrint, usePrinters, type Printers } from '../printing';
+import { openSecondScreen } from '../second';
 import { Amount,
   Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
 } from '../ui';
@@ -193,8 +195,45 @@ export function PrintingPage() {
         <label className="check"><input type="checkbox" checked={printers.auto} onChange={(e) => set({ auto: e.target.checked })} /> Print every bill as soon as it is saved</label>
         <p className="quiet">These settings are only for this device. In the print window choose no margins and 100% scale.</p>
       </div>
+      <DirectDevices printers={printers} set={set} />
     </Page>
   );
+}
+
+/** Needs Chrome or Edge on a computer or an Android phone. Elsewhere the print window does the work. */
+function DirectDevices({ printers, set }: { printers: Printers; set: (change: Partial<Printers>) => void }) {
+  const { busy, error, run } = useAction();
+  const scale = useScale();
+  const [tried, setTried] = useState(false);
+  const speeds = SPEEDS.map((one): [string, string] => [String(one), String(one)]);
+  if (!canUse.usb() && !canUse.serial()) return <p className="quiet">To print receipts without the print window, or to read a weighing scale, open this page in Chrome or Edge.</p>;
+  return <>
+    <div className="card narrow form"><h2>Receipt printer</h2>
+      <Pick label="Print receipts" value={printers.direct} onChange={(direct) => { setTried(false); set({ direct: direct as Printers['direct'], printer: undefined }); }} options={[
+        ['no', 'Through the print window'], ...(canUse.usb() ? [['usb', 'Straight to a USB printer'] as [string, string]] : []),
+        ...(canUse.serial() ? [['serial', 'Straight to a Bluetooth or serial printer'] as [string, string]] : [])]} />
+      {printers.direct !== 'no' && <>
+        <p className="quiet">Faster, and it cuts the paper. For receipt printers that understand ESC/POS, which nearly all do. On Windows a USB printer often works only as a serial one. If the printer does not answer, the print window opens instead.</p>
+        {printers.direct === 'serial' && <Pick label="Speed (baud)" value={String(printers.printer_speed)} onChange={(speed) => set({ printer_speed: Number(speed) })} options={speeds} />}
+        <div className="actions"><button className={printers.printer ? '' : 'primary'} disabled={busy} onClick={() => void run(async () => set({ printer: await choose(printers.direct as 'usb' | 'serial') }))}>{printers.printer ? 'Choose another printer' : 'Choose the printer'}</button>
+          {printers.printer && <button disabled={busy} onClick={() => void run(async () => { await testPrint(printers.paper); setTried(true); })}>Print a test</button>}
+          {printers.printer && <button disabled={busy} onClick={() => void run(openDrawer)}>Open the cash drawer</button>}</div>
+        {tried && <p className="good" role="status">Sent to the printer.</p>}
+        <label className="check"><input type="checkbox" checked={printers.drawer} onChange={(e) => set({ drawer: e.target.checked })} /> Open the cash drawer when cash is taken</label></>}
+      <Problem text={error} />
+    </div>
+    {canUse.serial() && <div className="card narrow form"><h2>Weighing scale</h2>
+      <p className="quiet">For a scale with a cable that sends the weight all the time. Items sold by the kilo or gram then get their weight by themselves on “Make bills”.</p>
+      {printers.scale && <Pick label="Speed (baud)" value={String(printers.scale_speed)} onChange={(speed) => set({ scale_speed: Number(speed) })} options={speeds} />}
+      <div className="actions"><button disabled={busy} onClick={() => void run(async () => set({ scale: await choose('serial') }))}>{printers.scale ? 'Choose another scale' : 'Choose the scale'}</button>
+        {printers.scale && <button onClick={() => set({ scale: undefined })}>Do not use the scale</button>}</div>
+      {printers.scale && <p role="status">{scale.weight ? <>On the scale: <b>{quantity(scale.weight.grams)} kg</b></> : 'Nothing comes from the scale yet. Check the cable and the speed.'}</p>}
+    </div>}
+    <div className="card narrow form"><h2>Second screen for the customer</h2>
+      <p>Shows the bill, the total and the code for UPI. Move the window to the other screen and press “Full screen”.</p>
+      <div className="actions"><button onClick={openSecondScreen}>Open the second screen</button></div>
+    </div>
+  </>;
 }
 
 // ---- Staff ----

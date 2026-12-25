@@ -2,13 +2,18 @@ import { readFileSync } from 'node:fs';
 import {
   BinaryBitmap, HybridBinarizer, MultiFormatReader, RGBLuminanceSource,
 } from '@zxing/library';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import type { Item } from '../src/api';
 import { bars, isEan13 } from '../src/barcode';
-import { readScale } from '../src/scale';
+import { between, commands, wrap } from '../src/escpos';
+import { readScale, readWeight, weighed } from '../src/scale';
 import { addQty, belowCost, billLines, discountOf, settleUp } from '../src/cart';
 import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecimal, tablets } from '../src/format';
-import { CELLS, WORDS } from '../src/hi';
+import { CELLS } from '../src/cells';
+import { WORDS as GUJARATI } from '../src/gu';
+import { WORDS } from '../src/hi';
+import { WORDS as MARATHI } from '../src/mr';
+import { WORDS as TAMIL } from '../src/ta';
 import { translated } from '../src/language';
 import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type Breach, type ShopNotice } from '../src/notices';
 import { bestOffers, freeFor, nearly, priceFor, withCoupon, type Offer } from '../src/offers';
@@ -194,11 +199,12 @@ test('sentences with values in another language', () => {
   expect(translated('Added item Soap', { 'Added {}': '{} जोड़ा', 'item {}': 'आइटम {}' })).toBe('आइटम Soap जोड़ा');
 });
 
-test('the Hindi words fit the English ones', () => {
+test.each([['Hindi', WORDS], ['Gujarati', GUJARATI], ['Marathi', MARATHI], ['Tamil', TAMIL]])('the %s words fit the English ones', (_, words) => {
   const values = (text: string) => text.match(/\{\d*\}/g) ?? [];
-  for (const [english, hindi] of Object.entries(WORDS)) {
-    expect(hindi.trim(), english).not.toBe('');
-    const places = values(hindi).map((one, at) => (one === '{}' ? at + 1 : Number(one.slice(1, -1)))).sort((a, b) => a - b);
+  expect(Object.keys(words)).toHaveLength(Object.keys(WORDS).length);
+  for (const [english, other] of Object.entries(words)) {
+    expect(other.trim(), english).not.toBe('');
+    const places = values(other).map((one, at) => (one === '{}' ? at + 1 : Number(one.slice(1, -1)))).sort((a, b) => a - b);
     expect(places, english).toEqual(values(english).map((_, at) => at + 1));
   }
   for (const one of CELLS) expect(WORDS, one).toHaveProperty([one]);
@@ -246,4 +252,23 @@ test('a typing mistake in a GSTIN shows, and a PIN code of another state', () =>
   expect(gstinProblem('27AAPF')).toBeUndefined(); // Not finished yet.
   expect(pinProblem('27AAPFU0939F1ZV', '411001')).toBeUndefined();
   expect(pinProblem('27AAPFU0939F1ZV', '560001')).toBeTruthy();
+});
+
+test('a scale that sends the weight', () => {
+  expect(['ST,GS,+  1.234kg', ' 1.5', '000750', 'US,NT,+0.250 kg', '-0.010 kg', '320 g', 'ERR'].map(readWeight)).toEqual([
+    { grams: 1234, steady: true }, { grams: 1500, steady: true }, { grams: 750, steady: true }, { grams: 250, steady: false }, { grams: 0, steady: true }, { grams: 320, steady: true }, null]);
+  const lies = { grams: 750, steady: true };
+  expect(['KG', 'kgs.', 'GM', 'PCS'].map((unit) => weighed({ unit }, lies))).toEqual([750, 750, 750_000, null]);
+});
+
+test('lines of a receipt printer', () => {
+  expect(between('Sugar', '45.00', 16)).toEqual(['Sugar      45.00']);
+  expect(between('A very long name of an item', '1,234.00', 24)).toEqual(['A very long', 'name of an item 1,234.00']);
+  expect(wrap('Supercalifragilistic', 8)).toEqual(['Supercal', 'ifragili', 'stic']);
+  const draw = vi.fn(() => ({ width: 16, height: 2, dark: () => true }));
+  const bytes = [...commands([{ left: 'Total', right: 'Rs.5' }, { left: 'साबुन', right: '5.00' }, { rule: true }], 16, 16, draw)];
+  expect(String.fromCharCode(...bytes)).toContain('Total       Rs.5\n');
+  expect(draw).toHaveBeenCalledOnce();
+  expect(bytes.join()).toContain([0x1d, 0x76, 0x30, 0, 2, 0, 2, 0, 255, 255, 255, 255].join()); // Two bytes wide and two lines high.
+  expect(bytes.slice(-4)).toEqual([0x1d, 0x56, 66, 0]);
 });

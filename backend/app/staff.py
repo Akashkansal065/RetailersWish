@@ -9,6 +9,7 @@ from psycopg import Connection
 from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
+from app import two_steps
 from app.core import Caller, every_store, held_by, needs, update
 from app.fields import (
     Address,
@@ -76,6 +77,7 @@ class BusinessEdit(BaseModel):
     online_note: Note = None
     online_pay: bool = None
     medical: bool = None
+    link_orders: bool = None
     distributor: bool = None
     rx_ask: Literal["all", "H1"] = None
     scale_prefix: Annotated[str, StringConstraints(pattern=r"^(2[1-9])?$")] = None
@@ -99,7 +101,7 @@ def business(caller: Annotated[Caller, needs("business.details.view")], whole: b
     """With the GSTIN and state of the store that is chosen, unless whole asks for the business's own."""
     found = caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-        "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, "
+        "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, link_orders, "
         "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
         "       let_go_limit, usual_credit, overdue_ignore, stock_check, hsn_digits, point_days, late_bp, late_free, late_marks, quote_terms, order_terms, "
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
@@ -505,6 +507,8 @@ def reset_password(user_id: UUID, body: NewPassword, caller: EditPeople):
     lock_staff(caller)
     refuse_senior_user(caller, user_id)
     set_password(caller, user_id, body.password)
+    if user_id != caller.user_id:
+        two_steps.turn_off(caller.db, user_id)  # Their phone may be what is lost.
     end_sessions(caller, user_id)
 
 

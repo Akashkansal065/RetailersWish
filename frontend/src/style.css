@@ -208,3 +208,10 @@ blockquote { margin: 0; padding: .6rem .8rem; border-left: 3px solid var(--main)
 .ask { display: grid; grid-template-columns: 1fr auto; gap: .6rem; margin-bottom: 1rem; max-width: 50rem; } .ask + .choices { max-width: 50rem; } .messages p { margin: .4rem 0; }
 .unmatched li { display: grid; grid-template-columns: 1fr 1.2fr auto auto; } @media (max-width: 760px) { .unmatched li { grid-template-columns: 1fr auto; } }
 .actions + .actions, .field + .actions, .actions + .table-box { margin-top: .6rem; } .counter .actions + .actions { margin-top: 0; }
+.second { min-height: 100vh; display: flex; flex-direction: column; padding: 1.5rem 2rem; font-size: 1.5rem; background: var(--card); }
+.second header, .second footer { display: flex; justify-content: space-between; align-items: center; gap: 2rem; } .second ol { flex: 1; overflow: auto; list-style: none; margin: 1rem 0; padding: 0; min-height: 0; max-height: 60vh; }
+.second li { display: grid; grid-template-columns: 1fr auto 9rem; gap: 1.5rem; padding: .5rem 0; border-bottom: 1px solid var(--line); } .second li b { text-align: right; font-variant-numeric: tabular-nums; }
+.second footer { border-top: 2px solid var(--main); padding-top: 1rem; } .second footer p { margin: 0; } .second strong { font-size: 3.5rem; font-variant-numeric: tabular-nums; } .second footer > div:last-child:not(:first-child) { text-align: center; }
+.second section { flex: 1; display: grid; place-content: center; text-align: center; gap: 1rem; } .second section h2 { font-size: 3rem; margin: 0; }
+.spare-codes { columns: 2; list-style: none; padding: 0; font-size: 1.1rem; line-height: 2; }
+.goods input { width: 5.5rem; }

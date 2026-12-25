@@ -8,7 +8,10 @@
 // In the dictionary {} stands for a value, such as an amount. The other language may put the
 // values in another order, with {1} for the first one, {2} for the second and so on.
 
-export const LANGUAGES: Record<string, string> = { en: 'English', hi: 'हिन्दी' };
+export const LANGUAGES: Record<string, string> = { en: 'English', hi: 'हिन्दी', gu: 'ગુજરાતી', mr: 'मराठी', ta: 'தமிழ்' };
+const WORDS_OF: Record<string, () => Promise<{ WORDS: Record<string, string> }>> = {
+  hi: () => import('./hi'), gu: () => import('./gu'), mr: () => import('./mr'), ta: () => import('./ta'),
+};
 const KEY = 'language';
 const ATTRIBUTES = ['placeholder', 'aria-label', 'title'];
 const LEAVE = '#print, textarea, button[lang], .customer, .item-name';
@@ -58,12 +61,13 @@ export function translated(text: string, words: Words): string | null {
 }
 
 export async function startLanguage(): Promise<void> {
-  if (language() !== 'hi') return;
-  const { WORDS, CELLS } = await import('./hi');
+  const load = WORDS_OF[language()];
+  if (!load) return;
+  const [{ WORDS }, { CELLS }] = await Promise.all([load(), import('./cells')]);
   // A whole phrase in a cell is the app's own. A single word could be the name of an item.
   const cells = new Set(CELLS);
   const inCells: Words = Object.fromEntries(Object.entries(WORDS).filter(([key]) => cells.has(key) || (key.includes(' ') && !key.includes('{}'))));
-  document.documentElement.lang = 'hi';
+  document.documentElement.lang = language();
   // What React wrote, for each text that we changed.
   const written = new WeakMap<Text, string>();
   const text = (node: Text) => {

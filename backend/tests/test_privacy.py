@@ -313,7 +313,7 @@ def test_the_service_tells_the_shops(shop, other_shop, panel):
 NOT_PERSONAL = {
     "/api/health", "/api/me", "/api/me/pay", "/api/me/data", "/api/privacy", "/api/privacy/{code}",
     "/api/privacy-overview", "/api/access-log", "/api/shop/{code}", "/api/sign-up",
-    "/api/me/login", "/api/proof", "/api/google", "/api/google/back",
+    "/api/me/login", "/api/me/two-steps", "/api/proof", "/api/google", "/api/google/back",
     # Goods, money and settings. A supplier or a colleague may be named, but not described.
     "/api/accounts", "/api/batches", "/api/beats", "/api/breaches", "/api/business", "/api/clean-start", "/api/gst-portal", "/api/gstin-lookup", "/api/closing",
     "/api/counts", "/api/counts/{count_id}", "/api/expenses", "/api/repeating-expenses", "/api/repeating-journals", "/api/help", "/api/help/{ticket}", "/api/items",
@@ -323,7 +323,8 @@ NOT_PERSONAL = {
     "/api/reports/sales", "/api/reports/today", "/api/roles", "/api/stock", "/api/stock/moves", "/api/stores",
     "/api/subscription", "/api/transfers", "/api/transfers/{transfer_id}", "/api/trips",
     "/api/books-lock", "/api/gst-match", "/api/reports/trend", "/api/reports/slow-stock",
-    "/api/reports/supplier-prices", "/api/reports/gstr3b", "/api/reports/cmp08", "/api/repacks", "/api/member-levels", "/api/claims", "/api/assistant", "/api/connections", "/api/bill-link/{token}",
+    "/api/reports/supplier-prices", "/api/reports/gstr3b", "/api/reports/cmp08", "/api/reports/gstr9", "/api/statement-link/{token}/goods", "/api/suppliers/{party_id}/bills",
+    "/api/suppliers/{party_id}/bills/{bill_id}", "/api/orders/{order_id}/sent", "/api/repacks", "/api/member-levels", "/api/claims", "/api/assistant", "/api/connections", "/api/bill-link/{token}",
     "/api/items/{item_id}/photo", "/api/shop/{code}/photos/{item_id}", "/api/shop/{code}/orders/{order_id}",
     "/api/payment-requests/{request_id}", "/api/statement-link/{token}", "/api/recipes", "/api/productions",
     "/api/receipts", "/api/receipts/{receipt_id}", "/api/stock-requests", "/api/stock-requests/{request_id}",

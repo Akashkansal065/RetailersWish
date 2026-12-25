@@ -76,7 +76,8 @@ def test_every_business_table_is_logged_or_never_edited(admin):
     # Stock totals are the sum of movements that are never edited.
     # A photo is only a picture, and Razorpay says what became of a payment that was asked for.
     # A session with the GST portal ends within hours, and holds only sealed keys.
-    unlogged = {"item_photos", "payment_requests", "portal_sessions", "sessions", "change_log", "number_series", "stock_totals", "sign_ins", "error_log", "tickets"}
+    unlogged = {"item_photos", "payment_requests", "portal_sessions", "sessions", "change_log", "number_series", "stock_totals", "sign_ins", "error_log", "tickets",
+                "supplier_items", "supplier_links", "two_steps"}
     missing = admin.execute(
         "SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid "
         "WHERE c.relkind IN ('r', 'p') AND a.attname = 'business_id' AND NOT EXISTS ("

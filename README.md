@@ -26,8 +26,12 @@ Medical stores get prescriptions, loose tablets, the Schedule H1 register and re
 reminders. Distributors get beats, field orders on a phone, free goods, price lists,
 collections, loading sheets, visit places, sales targets, and crates that come back with their deposits.
 
+A supplier and a shop that both use the app can be connected: orders go over and bills come back without typing. Bills of
+other suppliers can come from an Excel or CSV file, and known customers can order from their account link. Receipts can go
+straight to a receipt printer, a scale can send the weight, and a second screen shows the bill to the customer.
+
 People sign in with a shop code and username, or with their email address or phone, by
-password, by a code sent by email or SMS, or with Google.
+password, by a code sent by email or SMS, or with Google. They can add a second step with an authenticator app.
 
 Shops sign up by themselves, start with a free trial and pay for a plan through
 Razorpay. They can buy add-ons, such as e-invoices, more people or another store. Each
@@ -40,7 +44,7 @@ questions, errors and encrypted keys, with roles for a support team.
 
 It is ready to try in one pilot shop. It has not yet been used in a real shop,
 so check printed bills, the accounts and the government files with an accountant
-first. The screens are also in Hindi, which someone who speaks it should read first. The look follows `DESIGN.md`.
+first. The screens are also in Hindi, Gujarati, Marathi and Tamil, which someone who speaks them should read first. The look follows `DESIGN.md`.
 
 - `deploy`: how to put it on a live server, with HTTPS and nightly backups.
 - `backend`: the server (Python, FastAPI, PostgreSQL).

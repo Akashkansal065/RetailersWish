@@ -31,9 +31,9 @@ export async function run(name, port, test) {
     await page.goto(url);
     return page;
   }
-  async function device(username) {
+  async function device(username, shop = 'asha-stores') {
     const page = await visit(server.url);
-    await page.getByLabel('Shop code').fill('asha-stores');
+    await page.getByLabel('Shop code').fill(shop);
     await page.getByLabel('Username').fill(username);
     await page.getByLabel('Password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Sign in' }).click();

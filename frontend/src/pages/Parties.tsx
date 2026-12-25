@@ -11,6 +11,7 @@ import { OpenBills } from './SellingMore';
 
 import type { Level } from './Members';
 import { ConsentDialog, EraseDialog } from './Privacy';
+import { TheirShop } from './TheirShop';
 
 export type Kind = 'customer' | 'supplier';
 export interface Party extends Customer { address: string; city: string; pincode: string; active: boolean; balance: number; credit_limit?: number | null; beat_id?: string | null; offers?: boolean | null; licence_until?: string | null; erase_on?: string | null; erased_at?: string | null }
@@ -163,7 +164,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
   const { me, can } = useMe();
   const { data, error, reload } = useLoad<Party & { entries: Entry[]; open: Parameters<typeof OpenBills>[0]['rows']; other: { id: string; name: string; balance: number } | null }>(`${kind}s/${id}`);
   const [paid, setPaid] = useState<number>();
-  const [action, setAction] = useState<'edit' | 'pay' | 'let_go' | 'points' | 'offers' | 'erase' | 'same' | Entry | null>(null);
+  const [action, setAction] = useState<'edit' | 'pay' | 'let_go' | 'points' | 'offers' | 'erase' | 'same' | 'shop' | Entry | null>(null);
   const [older, setOlder] = useState<Entry[]>([]);
   if (!data) return <Dialog title={kind === 'customer' ? 'Customer' : 'Supplier'} onClose={onClose}><Loading error={error} /></Dialog>;
   const done = () => { setAction(null); setOlder([]); reload(); };
@@ -191,6 +192,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
         {kind === 'customer' && <button onClick={() => setAction('points')}>Points: {data.points}</button>}
         {kind === 'customer' && !data.erased_at && <button onClick={() => setAction('offers')}>Offers</button>}
         {kind === 'customer' && can('customers.payments.edit') && can('suppliers.payments.edit') && <button onClick={() => setAction('same')}>{data.other ? `Also supplier: ${rupees(data.other.balance)}` : 'Also a supplier'}</button>}
+        {kind === 'supplier' && !data.erased_at && (can('purchases.bills.edit') || can('suppliers.list.edit')) && <button onClick={() => setAction('shop')}>Their shop in this app</button>}
         {can('privacy.requests.edit') && !data.erase_on && !data.erased_at && <button onClick={() => setAction('erase')}>Erase</button>}
         {kind === 'customer' && data.balance > 0 && <button onClick={() => whatsapp(data.phone, `Dear ${data.name}, ${rupees(data.balance)} is due at ${me.business}. Please pay when you can. Thank you.`)}>Remind on WhatsApp</button>}
         {kind === 'customer' && !data.erased_at && <button onClick={() => void post<{ token: string }>(`customers/${id}/statement-link`).then(({ token }) =>
@@ -216,6 +218,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
         <button onClick={() => void get<{ entries: Entry[] }>(`${kind}s/${id}?before=${encodeURIComponent(entries.at(-1)!.at)}`)
           .then((more) => setOlder([...older, ...more.entries]))}>Show older</button>
       )}
+      {action === 'shop' && <TheirShop id={id} onClose={() => setAction(null)} />}
       {action === 'edit' && (
         <Dialog title="Edit details" onClose={() => setAction(null)}>
           <PartyForm kind={kind} party={data} onSaved={done} onClose={() => setAction(null)} />

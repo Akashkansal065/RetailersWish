@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from test_permissions import staff_with
 
-from app import assistant
+from app import assistant, bill_files
 from app.core import today
 
 JPEG = b"\xff\xd8\xff" + b"0" * 50
@@ -34,7 +34,7 @@ def claude(monkeypatch):
 
 
 def line(name, **more):
-    return assistant.ReadLine(**{
+    return bill_files.ReadLine(**{
         "name": name, "hsn": None, "qty": 10, "free_qty": None, "rate_before_tax": 45.5, "discount_amount": None,
         "gst_percent": 18, "mrp": None, "batch": None, "expires": None, **more})
 
@@ -50,7 +50,7 @@ def test_a_bill_fills_in_the_form(shop, claude):
     soap = shop.item("Lux Soap 100g")
     shop.item("Rice")
     mehta = shop.party("supplier", "Mehta Traders", gstin="27ABCDE1234F1Z5")
-    claude.bill = assistant.ReadBill(
+    claude.bill = bill_files.ReadBill(
         is_a_bill=True, supplier_name="MEHTA TRADERS PVT", supplier_gstin="27abcde1234f1z5", number="A-7", day=str(today()),
         igst=False, total=537.0, unsure=[], lines=[line("LUX SOAP 100G"), line("Something new", expires="2027-03-31", batch="B1")])
     found = shop.ok("POST", "/api/purchases/read", content=JPEG)
@@ -60,7 +60,7 @@ def test_a_bill_fills_in_the_form(shop, claude):
     assert found["lines"][1]["expires"] == "2027-03-31"
     assert shop.ok("GET", f"/api/purchases?start={today()}&end={today()}") == []  # Nothing was saved.
     assert shop.owner.post("/api/purchases/read", content=b"<html>").status_code == 422
-    claude.bill = assistant.ReadBill(is_a_bill=False, supplier_name=None, supplier_gstin=None, number=None, day=None,
+    claude.bill = bill_files.ReadBill(is_a_bill=False, supplier_name=None, supplier_gstin=None, number=None, day=None,
                                      igst=False, total=None, unsure=[], lines=[])
     assert shop.owner.post("/api/purchases/read", content=JPEG).status_code == 422
 

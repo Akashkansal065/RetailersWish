@@ -12,12 +12,12 @@ from app.permissions import ALL, HISTORY_NEEDS
 NO_SIGN_IN = {"/api/login", "/api/health", "/api/shop/{code}", "/api/shop/{code}/orders",
               "/api/sign-up", "/api/razorpay", "/api/codes", "/api/codes/{code_id}", "/api/proof",
               "/api/login/proof", "/api/google", "/api/google/back", "/api/privacy", "/api/privacy/{code}",
-              "/api/privacy/{code}/requests", "/api/bill-link/{token}", "/api/statement-link/{token}", "/api/shop/{code}/photos/{item_id}",
+              "/api/privacy/{code}/requests", "/api/bill-link/{token}", "/api/statement-link/{token}", "/api/statement-link/{token}/goods", "/api/statement-link/{token}/orders", "/api/shop/{code}/photos/{item_id}",
               "/api/shop/{code}/orders/{order_id}", "/api/shop/{code}/orders/{order_id}/pay"}
 ANY_SIGNED_IN = {"/api/logout", "/api/me", "/api/me/password", "/api/me/pay", "/api/help",
                  "/api/help/{ticket}", "/api/help/{ticket}/close", "/api/screen-problem",
                  "/api/me/login", "/api/me/codes", "/api/me/addresses", "/api/me/addresses/remove",
-                 "/api/me/data", "/api/privacy-terms", "/api/me/summary", "/api/me/leave", "/api/me/leave/{request_id}", "/api/me/clock"}
+                 "/api/me/data", "/api/privacy-terms", "/api/me/summary", "/api/me/leave", "/api/me/leave/{request_id}", "/api/me/clock", "/api/me/two-steps", "/api/me/two-steps/off"}
 ID = "00000000-0000-0000-0000-000000000000"
 
 

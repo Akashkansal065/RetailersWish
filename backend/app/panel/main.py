@@ -19,8 +19,8 @@ from app.db import open_pool, transaction
 from app.faults import catcher, visitor
 from app.fields import Password, Username
 from app.panel import billing, breaches, service, shops, support, team
-from app.panel.core import SignedIn, matching_step
-from app.security import hash_password, new_token, password_matches, token_hash
+from app.panel.core import SignedIn
+from app.security import hash_password, matching_step, new_token, password_matches, token_hash
 
 SESSION_HOURS = 12
 MAX_FAILURES = 10

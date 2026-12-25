@@ -134,6 +134,7 @@ function Gstr3b() {
   const [portal, setPortal] = useState(false);
   const [giving, setGiving] = useState(false);
   const [gstin, setGstin] = useState('');
+  const [year, setYear] = useState(false);
   const { data, error, reload } = useLoad<Sheet3b>(`reports/gstr3b?${query(period)}&by_portal=${portal}${forGstin(gstin)}`);
   const { error: problem, run } = useAction();
   const rows: Row[] = data ? [
@@ -144,8 +145,9 @@ function Gstr3b() {
     { table: '4 (B)', what: 'Credit given back', ...data.given_back, taxable: undefined }, { table: '5', what: 'Purchases without GST', taxable: data.bought_without_gst },
     { table: '6.1', what: 'Left to pay in cash', ...data.to_pay.cash }, { table: '', what: 'Credit left for later months', ...data.to_pay.credit_left },
   ] : [];
+  if (year) return <Gstr9 onBack={() => setYear(false)} />;
   return (
-    <Page title="GSTR-3B worksheet">
+    <Page title="GSTR-3B worksheet" actions={<button onClick={() => setYear(true)}>Whole year: GSTR-9</button>}>
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /><GstinPick data={data} onChange={setGstin} />{can('money.accounts.edit') && <button onClick={() => setGiving(true)}>Give credit back</button>}</div>
       <div className="warning">This is a worksheet, not a filed return. Claim only what GSTR-2B on the portal shows, so match supplier bills first. Credit from earlier months is not counted here. Ask your accountant before you file.</div>
       {!data ? <Loading error={error} /> : <Table rows={rows} rowKey={(row) => row.table + row.what} name="GSTR-3B worksheet" columns={COLUMNS} />}
@@ -158,6 +160,44 @@ function Gstr3b() {
         { title: 'Month', get: (row) => row.day, kind: 'day' }, { title: 'Why', get: (row) => row.note }, { title: 'IGST', get: (row) => row.igst, kind: 'money' }, { title: 'CGST', get: (row) => row.cgst, kind: 'money' }, { title: 'SGST', get: (row) => row.sgst, kind: 'money' },
         { title: ' ', get: () => '', show: (row) => can('money.accounts.edit') && <button className="plain" aria-label={`Remove ${row.note}`} onClick={() => void run(async () => { await remove(`credit-reversals/${row.id}`); reload(); })}>✕</button> }]} /></>}
       {giving && data && <Dialog title="Give credit back" onClose={() => setGiving(false)}><GiveBack gstin={data.gstin} end={period.end} share={data.share_without_gst} onClose={() => setGiving(false)} onSaved={() => { setGiving(false); reload(); }} /></Dialog>}
+    </Page>
+  );
+}
+
+interface Sheet9 extends Gstins {
+  to_public: Part; bills: Part; reverse: Part; credits: Part; debits: Part; taxed: Part; without: { exempt: number; nil: number; outside: number }; turnover: number; may_skip: boolean;
+  credit: { goods: Part; reverse: Part; expenses: Part }; credit_all: Part; given_back: Part; credit_left: Part; portal: (Taxes & { months: number }) | null;
+  hsn: (Part & { buyer: string; hsn: string; unit: string; gst_bp: number; qty: number })[];
+}
+
+function Gstr9({ onBack }: { onBack: () => void }) {
+  const now = isoDay(), current = Number(now.slice(0, 4)) - (Number(now.slice(5, 7)) < 4 ? 1 : 0);
+  const [year, setYear] = useState(String(current - 1));
+  const [gstin, setGstin] = useState('');
+  const { data, error } = useLoad<Sheet9>(`reports/gstr9?year=${year}${forGstin(gstin)}`);
+  const rows: Row[] = data ? [
+    { table: '4A', what: 'Sales to customers without GSTIN, less returns', ...data.to_public }, { table: '4B', what: 'Sales to customers with GSTIN', ...data.bills },
+    { table: '4G', what: 'Purchases under reverse charge', ...data.reverse }, { table: '4I', what: 'Credit notes to customers with GSTIN', ...data.credits },
+    { table: '4J', what: 'Debit notes to customers with GSTIN', ...data.debits }, { table: '4N', what: 'Everything with GST', ...data.taxed },
+    { table: '5D', what: 'Exempt sales', taxable: data.without.exempt }, { table: '5E', what: 'Nil-rated sales', taxable: data.without.nil }, { table: '5F', what: 'Sales outside GST', taxable: data.without.outside },
+    { table: '5N', what: 'Turnover of the year', taxable: data.turnover },
+    { table: '6B', what: 'Credit on goods bought', ...data.credit.goods }, { table: '6B', what: 'Credit on services and expenses', ...data.credit.expenses },
+    { table: '6C, 6D', what: 'Credit for reverse charge', ...data.credit.reverse }, { table: '6O', what: 'All credit', ...data.credit_all },
+    { table: '7', what: 'Credit given back', ...data.given_back, taxable: undefined }, { table: '7J', what: 'Credit that is left', ...data.credit_left, taxable: undefined },
+    ...(data.portal ? [{ ...data.portal, table: '8A', what: `Allowed by GSTR-2B, from the files of ${data.portal.months} months` }] : []),
+    { table: '9', what: 'Tax to be paid for the year', ...data.taxed, taxable: undefined },
+  ] : [];
+  return (
+    <Page title="GSTR-9 worksheet" actions={<button onClick={onBack}>Back to GSTR-3B</button>}>
+      <div className="filters"><Pick label="Year" value={year} onChange={setYear} options={Array.from({ length: 5 }, (_, back): [string, string] => [String(current - back), `April ${current - back} to March ${current - back + 1}`])} /><GstinPick data={data} onChange={setGstin} /></div>
+      <div className="warning">This is a worksheet from your own bills, not a filed return. GSTR-9 follows what you filed month by month, so compare the two first. Ask your accountant before you file.</div>
+      {data?.may_skip && <p className="quiet">As we read the rules, a business with up to ₹2 crore of turnover does not have to file GSTR-9. Your accountant can confirm that.</p>}
+      {!data ? <Loading error={error} /> : <><Table rows={rows} rowKey={(row) => row.table + row.what} name="GSTR-9 worksheet" columns={COLUMNS} />
+        <h2>Table 17: sales by HSN code</h2>
+        <Table rows={data.hsn} rowKey={(row) => `${row.buyer} ${row.hsn} ${row.unit} ${row.gst_bp}`} name="GSTR-9 HSN" empty="No sales in this year." columns={[
+          { title: 'HSN', get: (row) => row.hsn || 'No code' }, { title: 'Customers', get: (row) => (row.buyer === 'B2B' ? 'With GSTIN' : 'Without GSTIN') }, { title: 'Quantity', get: (row) => row.qty, kind: 'qty' }, { title: 'Unit', get: (row) => row.unit },
+          { title: 'GST', get: (row) => row.gst_bp, kind: 'rate', show: (row) => percent(row.gst_bp) }, { title: 'Taxable value', get: (row) => row.taxable, kind: 'money' }, { title: 'IGST', get: (row) => row.igst, kind: 'money' },
+          { title: 'CGST', get: (row) => row.cgst, kind: 'money' }, { title: 'SGST', get: (row) => row.sgst, kind: 'money' }]} /></>}
     </Page>
   );
 }

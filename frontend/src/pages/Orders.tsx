@@ -147,11 +147,15 @@ function NewOrder({ start, onClose, onSaved }: { start?: Start; onClose: () => v
   );
 }
 
+const ONLINE = { new: 'They have it', taken: 'Taken', declined: 'Declined', packed: 'Packed', on_the_way: 'On the way', delivered: 'Delivered' };
+
 function OrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const { me, store, can } = useMe();
   const { data, error, reload } = useLoad<WholeOrder>(`orders/${id}`);
   const [doing, setDoing] = useState<'close' | 'replace'>();
-  const { error: problem, run } = useAction();
+  const { busy, error: problem, run } = useAction();
+  const there = useLoad<{ linked: boolean; state: keyof typeof ONLINE | null; total: number | null }>(`orders/${id}/sent`);
+  const [missing, setMissing] = useState<string[]>([]);
   if (!data) return <Dialog title="Loading" onClose={onClose}><Loading error={error} /></Dialog>;
   const waiting = data.state === 'open' || data.state === 'partly';
   const key = `purchase:${me.business_id}`;
@@ -179,6 +183,7 @@ function OrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
         <dt>Supplier</dt><dd>{data.supplier} {data.phone}</dd>
         <dt>Made</dt><dd>{when(data.at)} by {data.made_by} for {data.store}</dd>
         <dt>State</dt><dd>{STATES[data.state]}{data.expected && `, needed by ${day(data.expected)}`}</dd>
+        {there.data?.state && <><dt>In the supplier's shop</dt><dd><Tag tone={there.data.state === 'declined' ? 'warn' : 'good'}>{ONLINE[there.data.state]}</Tag> {rupees(there.data.total)}</dd></>}
         {data.note && <><dt>Note</dt><dd>{data.note}</dd></>}
         {data.purchases.length > 0 && <><dt>Supplier bills</dt><dd>{data.purchases.map((one) => <div key={one.id}>{one.number}, {rupees(one.total)}, {when(one.at)}</div>)}</dd></>}
       </dl>
@@ -189,9 +194,14 @@ function OrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
         { title: 'Unit', get: (line) => line.unit },
         { title: 'Rate before GST', get: (line) => line.price, kind: 'money' },
       ]} />
-      <Problem text={problem} />
+      <Problem text={problem || (there.error ?? '')} />
+      {missing.length > 0 && <div className="warning" role="status">The supplier's list does not have these for sure, so they are only named in the note: {missing.join(', ')}. Please call them.</div>}
       <div className="actions end">
         {waiting && can('purchases.orders.edit') && <button onClick={() => setDoing('close')}>Nothing more will come</button>}
+        {waiting && there.data?.linked && !there.data.state && can('purchases.orders.edit') && <button disabled={busy} onClick={() => void run(async () => {
+          setMissing((await post<{ missing: string[] }>(`orders/${id}/send`)).missing);
+          there.reload();
+        })}>Send to the supplier's shop</button>}
         <button onClick={() => whatsapp(data.phone, orderText(data, me.business))}>Send on WhatsApp</button>
         {can('business.details.view') && <button onClick={() => void run(async () => printOrder(data, await get<Business>('business')))}>Print</button>}
         {waiting && store && can('purchases.bills.edit') && <button onClick={() => void run(async () => {

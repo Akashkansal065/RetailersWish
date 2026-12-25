@@ -90,7 +90,7 @@ export interface Business {
   code?: string; privacy?: boolean; // A privacy contact is set, so bills show the way to the notice.
   name: string; gst_scheme: 'regular' | 'composition' | 'unregistered'; gstin: string | null;
   state_code: string; phone: string; bill_footer: string; discount_limit: number; credit_days: number;
-  upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
+  upi_id: string; link_orders: boolean; online: 'off' | 'chosen' | 'all'; online_note: string;
   medical: boolean; distributor: boolean; scale_prefix: string; scale_holds: 'weight' | 'price'; // The labels of a weighing scale.
   visit_places: boolean; online_pay: boolean;
   let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop'; hsn_digits: 4 | 6; late_marks: number | null; point_days: number | null; late_bp: number; late_free: number; quote_terms: string; order_terms: string;

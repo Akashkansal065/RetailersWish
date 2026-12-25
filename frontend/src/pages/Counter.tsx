@@ -12,7 +12,9 @@ import { sum } from '../taxes';
 import { Amount, byCode, Dialog, Finder, Form, NumberInput, Page, Pick, Problem, QtyInput, Tag, Text, useAction, useMe, useTyping } from '../ui';
 import { Qr, upiLink } from '../qr';
 import { asRefund, MoneyBack, useReturn } from './Bills';
-import { readScale } from '../scale';
+import { cashTaken, useScale } from '../devices';
+import { readScale, weighed } from '../scale';
+import { openSecondScreen, shows } from '../second';
 import { DeliveryForm } from './Deliveries';
 import { PrescriptionForm, SameSalt } from './Medical';
 import { PartyForm } from './Parties';
@@ -134,6 +136,7 @@ function Billing({ counter, data, problem, onRefresh }: {
   const [swapping, setSwapping] = useState<CartLine>();
   const [asking, setAsking] = useState<{ item: Item; qty: number }>();
   const [printers] = usePrinters();
+  const scale = useScale();
   const scan = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
   const typing = useTyping();
@@ -238,7 +241,11 @@ function Billing({ counter, data, problem, onRefresh }: {
             : (customer.overdue ?? 0) > 0 && !can('customers.limits.edit') ? `${customer.name} has ${rupees(customer.overdue)} overdue. Take a payment first.` : '');
 
   /** Goods with several MRPs need a choice, and expired goods are stopped here. */
-  function add(item: Item, qty = 1000) {
+  function add(item: Item, count = 1000) {
+    // With a scale, one of something sold by weight is what lies on it.
+    const lies = count === 1000 && scale.weight?.grams ? weighed(item, scale.weight) : null;
+    if (lies && !scale.weight!.steady) return setError('The scale is still moving. Add the item when it rests.');
+    const qty = lies || count;
     if (item.ask_price && !cart.lines.some((line) => line.item.id === item.id)) return setAsking({ item, qty });
     if (item.tracks_batches) {
       const mine = (data.batches ?? []).filter((one) => one.item_id === item.id);
@@ -331,6 +338,7 @@ function Billing({ counter, data, problem, onRefresh }: {
       setLast({ stored, returned: cart.exchange?.id, kept: cart.exchange?.how === 'credit' ? spare : 0, change: settled.change + (cart.exchange && !['dues', 'credit'].includes(cart.exchange.how) ? spare : 0) });
       setCart({ ...EMPTY, salesperson: cart.salesperson }); // Often the same person helps the next customer.
       setWaiting(await unsent(me.business_id));
+      if (settled.payments.some((one) => one.method === 'cash')) cashTaken();
       if (printers.auto) printDocument(fromCounter(stored), data, printers.paper);
       scan.current?.focus();
       void send().then(() => customer && onRefresh()); // Their points and dues are different now.
@@ -355,6 +363,18 @@ function Billing({ counter, data, problem, onRefresh }: {
     setCart(EMPTY);
     scan.current?.focus();
   }
+
+  const second = useRef<ReturnType<typeof shows>>(null);
+  useEffect(() => {
+    const showing = second.current = shows();
+    return () => showing.close(business.name);
+  }, [business.name]);
+  useEffect(() => second.current?.tell({
+    shop: business.name, total: sums.total, saved: sums.discount, pay: settled.due + sum(settled.payments.map((one) => one.amount)),
+    lines: lines.map((line, place) => ({ name: line.item.name, qty: `${packs(line.qty, line.item.pack)} ${line.item.unit}`, amount: lineTotal(line, priced[place]) })),
+    upi: upi > 0 && business.upi_id ? upiLink(business.upi_id, business.name, upi, counter.name) : '',
+    ...(last && !lines.length ? { done: { total: last.stored.bill.total, change: last.change } } : {}),
+  }));
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
@@ -385,6 +405,8 @@ function Billing({ counter, data, problem, onRefresh }: {
               {refused.length > 0 ? <Tag tone="warn">{refused.length} not accepted</Tag>
                 : waiting.length > 0 ? <Tag tone="warn">{waiting.length} to send</Tag> : <Tag tone="good">All bills sent</Tag>}
             </button>
+            {scale.on && <Tag tone={scale.weight?.steady ? 'good' : ''}>{scale.weight ? `Scale ${quantity(scale.weight.grams)} kg` : 'Scale is quiet'}</Tag>}
+            <button onClick={openSecondScreen}>Customer's screen</button>
             <button onClick={() => setDialog('held')} disabled={!held.length}>Held bills ({held.length})</button>
           </div>
         </header>
@@ -434,6 +456,8 @@ function Billing({ counter, data, problem, onRefresh }: {
                     <button className="plain" tabIndex={-1} aria-label={`One more ${line.item.name}`}
                       onClick={() => change(keyOf(line), { qty: addQty(line.item, line.qty ?? 0, 1000) })}>+</button>
                     <small>{line.item.unit}</small>
+                    {scale.weight && weighed(line.item, scale.weight) !== null && <button className="plain link" tabIndex={-1} disabled={!scale.weight.grams || !scale.weight.steady}
+                      onClick={() => { change(keyOf(line), { qty: weighed(line.item, scale.weight!) }); scan.current?.focus(); }}>Weigh</button>}
                     {business.distributor && line.item.case_size > 1 && <button className="plain link case" tabIndex={-1} title={`${line.item.case_size} in a case`}
                       onClick={() => change(keyOf(line), { qty: addQty(line.item, line.qty ?? 0, line.item.case_size * 1000) })}>+1 case</button>}
                   </td>

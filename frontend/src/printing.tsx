@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { get, post, type Business, type Document, type Me } from './api';
 import { bars } from './barcode';
+import { NO_DEVICES, printReceipt, printsDirect, useThese, type Devices } from './devices';
 import { read, write, type CounterData, type StoredBill } from './device';
 import { day, METHODS, monthOf, packs, percent, quantity, rupees, STATES, when } from './format';
 import { Qr, upiLink } from './qr';
@@ -21,14 +22,19 @@ export function printOn(content: ReactNode, width: number, height?: number) {
   box.style.width = `${width}mm`;
   flushSync(() => root.render(content));
   const roll = Math.ceil((box.getBoundingClientRect().height * 25.4) / 96) + 2;
-  pageRule.textContent = `@page { size: ${width}mm ${height ?? roll}mm; margin: 0 }`;
-  window.print();
+  const inWindow = () => {
+    pageRule.textContent = `@page { size: ${width}mm ${height ?? roll}mm; margin: 0 }`;
+    window.print();
+  };
+  const receipt = height ? null : box.querySelector('.receipt');
+  // When the printer does not answer, the print window is still there.
+  if (receipt && printsDirect()) printReceipt(receipt, width).catch(inWindow); else inWindow();
 }
 
 // ---- This device's printers ----
 
-export interface Printers { paper: '80' | '58' | 'A4'; auto: boolean; label: string }
-const DEFAULTS: Printers = { paper: '80', auto: true, label: 'roll-50x25' };
+export interface Printers extends Devices { paper: '80' | '58' | 'A4'; auto: boolean; label: string }
+const DEFAULTS: Printers = { ...NO_DEVICES, paper: '80', auto: true, label: 'roll-50x25' };
 
 export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
   const [printers, set] = useState(DEFAULTS);
@@ -36,6 +42,7 @@ export function usePrinters(): [Printers, (change: Partial<Printers>) => void] {
   return [printers, (change) => {
     const next = { ...printers, ...change };
     set(next);
+    useThese(next);
     void write('printers', next);
   }];
 }
@@ -169,7 +176,7 @@ const Details = ({ doc }: { doc: Printable }) => {
 const Bars = ({ code }: { code: string }) => {
   const pattern = bars(code)!;
   return (
-    <svg className="bars" width={`${pattern.length * 0.25}mm`} height="10mm" viewBox={`0 0 ${pattern.length} 1`} preserveAspectRatio="none" shapeRendering="crispEdges">
+    <svg className="bars" data-text={code} width={`${pattern.length * 0.25}mm`} height="10mm" viewBox={`0 0 ${pattern.length} 1`} preserveAspectRatio="none" shapeRendering="crispEdges">
       {[...pattern.matchAll(/1+/g)].map((bar) => <rect key={bar.index} x={bar.index} width={bar[0].length} height={1} />)}
     </svg>
   );
@@ -671,4 +678,12 @@ export function LabelPages({ items, paper, options, skip }: {
       ))}
     </div>
   ));
+}
+
+/** Shows that the printer is the right one, with letters that it may have to draw. */
+export function testPrint(paper: Printers['paper']) {
+  const width = paper === '58' ? 58 : 80, box = document.getElementById('print')!;
+  flushSync(() => root.render(<div className={`receipt ${paper === '58' ? 'narrow' : ''}`}><h1>RetailersWish</h1><p>The printer works.</p>
+    <table className="lines"><thead><tr><th>Item</th><th>Qty × rate</th><th>Amount</th></tr></thead><tbody><tr><td>साबुन Soap</td><td>2 × 50.00</td><td>100.00</td></tr></tbody></table></div>));
+  return printReceipt(box.querySelector('.receipt')!, width);
 }
