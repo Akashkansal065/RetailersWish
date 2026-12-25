@@ -153,14 +153,16 @@ function lastQuarter() {
 function Cmp08() {
   const [period, setPeriod] = useState(lastQuarter);
   const [rate, setRate] = useState<number | null>(100);
-  const { data, error } = useLoad<{ sales: number; cgst: number; sgst: number; reverse: Part; to_pay: number }>(`reports/cmp08?${query(period)}&rate_bp=${rate ?? 0}`);
+  const [exempt, setExempt] = useState(false);
+  const { data, error } = useLoad<{ sales: number; taxed: number; cgst: number; sgst: number; reverse: Part; to_pay: number }>(`reports/cmp08?${query(period)}&rate_bp=${rate ?? 0}&without_exempt=${exempt}`);
   return (
     <Page title="CMP-08 worksheet">
-      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /><Amount label="Rate %" value={rate} onChange={setRate} /></div>
-      <p className="quiet">For each quarter. Most traders under the composition scheme pay 1%. Ask your accountant about yours, and before you file.</p>
+      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /><Amount label="Rate %" value={rate} onChange={setRate} />
+        <label className="check"><input type="checkbox" checked={exempt} onChange={(event) => setExempt(event.target.checked)} /> Leave out goods with 0% GST</label></div>
+      <p className="quiet">For each quarter. Most traders under the composition scheme pay 1%. Traders pay nothing on exempt goods. Leave them out only if the GST rates of all your items are filled in. Ask your accountant before you file.</p>
       {!data ? <Loading error={error} /> : <>
         <Table rows={[
-          { table: '1', what: 'Sales, less returns', taxable: data.sales, cgst: data.cgst, sgst: data.sgst, igst: 0 },
+          { table: '1', what: 'Sales, less returns', taxable: exempt ? data.taxed : data.sales, cgst: data.cgst, sgst: data.sgst, igst: 0 },
           { table: '2', what: 'Purchases under reverse charge', ...data.reverse },
         ]} rowKey={(row) => row.table} name="CMP-08 worksheet" total columns={COLUMNS} />
         <div className="tiles"><Tile label="To pay for the period">{rupees(data.to_pay)}</Tile></div></>}

@@ -331,6 +331,9 @@ SECTIONS = [
      ("SELECT p.number AS \"Payslip\", to_char(p.month, 'Mon YYYY') AS \"Month\", round(p.gross / 100.0, 2)::text AS \"Gross (₹)\", "
      "  round(p.net / 100.0, 2)::text AS \"Paid out (₹)\" FROM payslips p JOIN employees e ON e.id = p.employee_id "
      f"WHERE {same('e.phone', 'e.name')} ORDER BY p.month DESC"), "Labour and tax law ask for wage records"),
+    ("Extras and deductions", "staff.salaries.view",
+     ("SELECT x.day AS \"Date\", round(x.amount / 100.0, 2)::text AS \"Amount (₹)\", x.note AS \"For\" FROM staff_extras x "
+     f"JOIN employees e ON e.id = x.employee_id WHERE {same('e.phone', 'e.name')} ORDER BY x.day DESC"), "Part of the salary"),
     ("Salespeople", "staff.salespeople.view",
      f"SELECT s.name AS \"Name\", s.phone AS \"Phone\" FROM salespeople s WHERE {same('s.phone', 's.name')} ORDER BY s.name",
      "For commission"),

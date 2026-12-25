@@ -19,7 +19,7 @@ UNITS = {
 }
 OTHER_NAMES = {
     "PC": "PCS", "PIECE": "PCS", "KG": "KGS", "KILO": "KGS", "G": "GMS", "GM": "GMS", "GRAM": "GMS",
-    "L": "LTR", "LT": "LTR", "LITRE": "LTR", "ML": "MLT", "M": "MTR", "METER": "MTR", "MT": "MTR",
+    "L": "LTR", "LT": "LTR", "LITRE": "LTR", "ML": "MLT", "M": "MTR", "METER": "MTR", "MT": "MTS", "TONNE": "MTS",
     "PKT": "PAC", "PACK": "PAC", "PAIR": "PRS", "PR": "PRS", "DOZEN": "DOZ", "DZ": "DOZ", "NO": "NOS",
     "BOTTLE": "BTL", "ROLL": "ROL", "UNIT": "UNT", "SQFT": "SQF", "CM": "CMS",
 }

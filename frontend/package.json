@@ -13,6 +13,8 @@
     "test:panel": "node tests/panel.mjs",
     "test:sign-in": "node tests/sign_in.mjs",
     "test:privacy": "node tests/privacy.mjs",
+    "test:goods-in": "node tests/goods_in.mjs",
+    "test:compared": "node tests/compared.mjs",
     "test:medical": "node tests/medical.mjs",
     "test:distributor": "node tests/distributor.mjs"
   },

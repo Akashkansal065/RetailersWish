@@ -3,7 +3,7 @@ import { get, post, type Business, type Item } from '../api';
 import { quantity, when } from '../format';
 import { printTransfer, type Transfer, type TransferLine } from '../printing';
 import {
-  Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Pick, Problem, query, Table, Tag, Text, thisMonth,
+  byCode, Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Pick, Problem, query, Table, Tag, Text, thisMonth,
   useAction, useLoad, useMe,
 } from '../ui';
 
@@ -51,16 +51,16 @@ function Send({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string)
   const [note, setNote] = useState('');
   const [problem, setProblem] = useState('');
   const finder = useRef<HTMLInputElement>(null);
-  const add = (item: Item) => {
+  const add = (item: Item, count = 1000) => {
     setProblem('');
     setLines((old) => (old.some((line) => line.item.id === item.id)
-      ? old.map((line) => (line.item.id === item.id ? { ...line, qty: (line.qty ?? 0) + 1000 } : line)) : [...old, { item, qty: 1000 }]));
+      ? old.map((line) => (line.item.id === item.id ? { ...line, qty: (line.qty ?? 0) + count } : line)) : [...old, { item, qty: count }]));
   };
   function boxEnter(code?: string) {
     finder.current?.focus();
     if (!code) return;
-    const found = items.data?.find((item) => item.barcode === code);
-    if (found) add(found); else setProblem(`Nothing found for “${code}”`);
+    const found = byCode(items.data ?? [], code);
+    if (found) add(...found); else setProblem(`Nothing found for “${code}”`);
   }
   return (
     <Dialog title={`Send stock from ${store!.name}`} onClose={onClose} wide>

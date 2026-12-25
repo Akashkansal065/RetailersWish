@@ -6,10 +6,10 @@ import {
   type Counter, type CounterData, type StoredBill,
 } from '../device';
 import { day, isoDay, monthOf, packs, quantity, rupees, STATES, whatsapp, when } from '../format';
-import { forMember, runningOn } from '../offers';
+import { forMember, runningOn, withCoupon } from '../offers';
 import { billMessage, billText, fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
 import { sum } from '../taxes';
-import { Dialog, Finder, Form, NumberInput, Page, Pick, Problem, QtyInput, Tag, Text, useAction, useMe, useTyping } from '../ui';
+import { Amount, byCode, Dialog, Finder, Form, NumberInput, Page, Pick, Problem, QtyInput, Tag, Text, useAction, useMe, useTyping } from '../ui';
 import { Qr, upiLink } from '../qr';
 import { asRefund, MoneyBack, useReturn } from './Bills';
 import { readScale } from '../scale';
@@ -19,8 +19,9 @@ import { PartyForm } from './Parties';
 import { OrderForm } from './SaleOrders';
 
 interface Cart {
-  lines: CartLine[]; customer: Customer | null; discount: string; place: string; note: string; paying: Paying;
+  lines: CartLine[]; customer: Customer | null; coupon: string; discount: string; place: string; note: string; paying: Paying;
   credits: Credit[]; exchange: Exchange | null; points: number | null;
+  from: string | null; // The repair or online order whose agreed prices these are.
   order: { id: string; number: string; advance: number } | null; salesperson: string; delivery: Delivery | null; rx: Prescription | null;
 }
 /** Old goods coming back while this bill sells their replacement. */
@@ -30,9 +31,9 @@ function lineTotal(line: CartLine, { gross, off }: Priced): number {
   return gross - off - (discountOf(line.discount, gross - off) ?? 0);
 }
 const EMPTY: Cart = {
-  lines: [], customer: null, discount: '', place: '', note: '',
+  lines: [], customer: null, coupon: '', discount: '', place: '', note: '',
   paying: { by: 'cash', cash: null, upi: null, card: null },
-  credits: [], exchange: null, points: null, order: null, salesperson: '', delivery: null, rx: null,
+  credits: [], exchange: null, points: null, from: null, order: null, salesperson: '', delivery: null, rx: null,
 };
 interface Held { at: string; cart: Cart }
 
@@ -130,6 +131,7 @@ function Billing({ counter, data, problem, onRefresh }: {
   const [dialog, setDialog] = useState<'bills' | 'held' | 'customer' | 'credit' | 'exchange' | 'order' | 'delivery' | 'rx' | null>(null);
   const [choosing, setChoosing] = useState<{ item: Item; batches: Batch[]; line?: string }>();
   const [swapping, setSwapping] = useState<CartLine>();
+  const [asking, setAsking] = useState<{ item: Item; qty: number }>();
   const [printers] = usePrinters();
   const scan = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
@@ -179,11 +181,13 @@ function Billing({ counter, data, problem, onRefresh }: {
   const interstate = Boolean(cart.place && cart.place !== business.state_code);
   // Points and prices may have changed since the customer was chosen.
   const customer = cart.customer && (data.customers.find((one) => one.id === cart.customer!.id) ?? cart.customer);
-  const offers = forMember(runningOn(data.offers ?? [], isoDay()), customer, isoDay());
+  const coupon = cart.coupon.trim().toUpperCase();
+  const offers = withCoupon(forMember(runningOn(data.offers ?? [], isoDay()), customer, isoDay()), coupon);
   const level = customer?.level_id && (!customer.member_until || customer.member_until >= isoDay()) ? data.levels?.find((one) => one.id === customer.level_id)?.name : '';
   const list = data.price_lists?.find((one) => one.id === customer?.price_list_id) ?? null;
   const priced = priceCart(lines, offers, customer?.wholesale, list);
   const given = offersUsed(priced, offers);
+  const couponWorks = given.some((one) => offers.find((offer) => offer.id === one.id)?.code);
   const bill = billLines(lines, cart.discount, business.gst_scheme === 'regular', priced);
   const sums = totals(bill ?? [], interstate);
   const back = cart.exchange ? Math.min(cart.exchange.total, sums.total) : 0;
@@ -201,6 +205,12 @@ function Billing({ counter, data, problem, onRefresh }: {
   const overLimit = (sums.discount - sum(given.map((one) => one.amount))) * 100 > gross * business.discount_limit && !can('billing.discounts.edit');
   const refused = waiting.filter((one) => one.state === 'refused');
 
+  /** Too few would be left for the customers who ordered it. */
+  const heldBack = (item: Item) => Boolean(item.held) && item.stock != null
+    && item.stock - sum(lines.filter((line) => line.item.id === item.id).map((line) => line.qty ?? 0)) < item.held!;
+  /** More on the bill than the store has. A kit is as short as its scarcest part. */
+  const lacking = (item: Item) => business.stock_check !== 'off' && item.stock != null && (!item.is_service || Boolean(item.parts?.length))
+    && sum(lines.filter((line) => line.item.id === item.id).map((line) => (line.qty ?? 0) + freeOf(line))) > Math.max(item.stock, 0);
   const batchesOf = (item: Item) => (data.batches ?? []).filter((one) => one.item_id === item.id && (!one.expires || one.expires >= isoDay()));
   /** Free goods come out of the same batch. */
   const short = (line: CartLine) => Boolean(line.batch) && (line.qty ?? 0) + freeOf(line) > line.batch!.qty;
@@ -208,12 +218,15 @@ function Billing({ counter, data, problem, onRefresh }: {
   const controlled = business.medical && !customer?.wholesale && lines.some((line) => line.item.schedule
     && (business.rx_ask !== 'H1' || line.item.schedule !== 'H'));
   const unlicensed = business.medical && customer?.wholesale && !customer.drug_licence && lines.some((line) => line.item.schedule);
+  /** A registered customer of another state pays IGST, unless the goods stay here. The cashier can change it. */
+  const placeOf = ({ gstin }: Customer) => (business.gst_scheme === 'regular' && business.state_code && gstin && gstin.slice(0, 2) !== business.state_code ? gstin.slice(0, 2) : '');
   const withFree = business.distributor || lines.some((line) => line.item.scheme_buy || line.free);
 
   const stop = !lines.length ? 'Scan an item to start a bill.'
     : !bill ? 'Check the quantities and discounts.'
       : lines.some((line) => line.item.tracks_serials && (line.serials?.length ?? 0) * 1000 !== line.qty) ? 'Scan the serial number of each piece.'
       : controlled && !cart.rx ? 'Enter the doctor and patient for the prescription medicines.'
+      : business.stock_check === 'stop' && !can('stock.adjustments.edit') && lines.some((line) => lacking(line.item)) ? `There is not enough ${lines.find((line) => lacking(line.item))!.item.name} in stock.`
       : overLimit ? `Your discount limit is ${business.discount_limit}%.`
         : settled.error ?? (settled.due <= 0 ? '' : !customer ? 'Choose a customer to give credit.'
           : customer.credit_left != null && settled.due + advance > customer.credit_left && !can('customers.limits.edit')
@@ -221,7 +234,8 @@ function Billing({ counter, data, problem, onRefresh }: {
             : (customer.overdue ?? 0) > 0 && !can('customers.limits.edit') ? `${customer.name} has ${rupees(customer.overdue)} overdue. Take a payment first.` : '');
 
   /** Goods with several MRPs need a choice, and expired goods are stopped here. */
-  function add(item: Item) {
+  function add(item: Item, qty = 1000) {
+    if (item.ask_price && !cart.lines.some((line) => line.item.id === item.id)) return setAsking({ item, qty });
     if (item.tracks_batches) {
       const mine = (data.batches ?? []).filter((one) => one.item_id === item.id);
       const fresh = mine.filter((one) => !one.expires || one.expires >= isoDay());
@@ -230,10 +244,10 @@ function Billing({ counter, data, problem, onRefresh }: {
       // The bill must name the batch, also when it is printed without internet.
       if (business.medical && fresh.length) {
         const free = fresh.filter((one) => sum(cart.lines.filter((line) => line.batch?.id === one.id).map((line) => line.qty ?? 0)) < one.qty);
-        return put(item, free[0] ?? fresh[0]);
+        return put(item, free[0] ?? fresh[0], undefined, qty);
       }
     }
-    put(item);
+    put(item, undefined, undefined, qty);
   }
   /** A serial number both finds the item and marks which piece is sold. */
   function addSerial(text: string): boolean {
@@ -285,8 +299,8 @@ function Billing({ counter, data, problem, onRefresh }: {
   function boxEnter(code?: string) {
     scan.current?.focus();
     if (!code) return;
-    const found = data.items.find((item) => item.barcode === code);
-    if (found) add(found);
+    const found = byCode(data.items, code);
+    if (found) add(...found);
     else if (!addOther(code)) setError(`Nothing found for “${code}”`);
   }
 
@@ -305,7 +319,7 @@ function Billing({ counter, data, problem, onRefresh }: {
         paidWith = [...(back ? [{ code, amount: back }] : []), ...credits];
       }
       const stored = await storeBill(
-        { lines: bill!, order: cart.order, advance, salesperson: cart.salesperson, delivery: cart.delivery, rx: cart.rx,
+        { lines: bill!, coupon: couponWorks ? coupon : '', from: cart.from, order: cart.order, advance, salesperson: cart.salesperson, delivery: cart.delivery, rx: cart.rx,
           goods: lines.map(({ item, batch, qty }) => ({ brand: item.brand, pack: item.pack, schedule: item.schedule,
             batches: batch ? [{ number: batch.number, expires: batch.expires, mrp: batch.mrp, qty: qty! }] : [] })), offers: given, points: points ? { points, amount: points * worth } : null, customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
         counter, business, me,
@@ -340,7 +354,7 @@ function Billing({ counter, data, problem, onRefresh }: {
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
-    if (dialog || choosing || swapping) return;
+    if (dialog || choosing || swapping || asking) return;
     const action = { F2: () => scan.current?.focus(), F4: hold, F9: () => void finish() }[event.key];
     if (action) {
       event.preventDefault();
@@ -401,6 +415,9 @@ function Billing({ counter, data, problem, onRefresh }: {
                         batches: batchesOf(line.item).filter((one) => one.id === line.batch!.id || !cart.lines.some((other) => other.batch?.id === one.id)) })}>Other batch</button>}
                       {line.item.salt && <button className="plain link" tabIndex={-1} onClick={() => setSwapping(line)}>Same salt</button>}
                     </div>}
+                    {lacking(line.item) && <Tag tone="warn">Only {packs(Math.max(line.item.stock!, 0), line.item.pack)} in stock</Tag>}
+                    {!lacking(line.item) && heldBack(line.item) && !cart.order && <Tag tone="warn">{packs(line.item.held!, line.item.pack)} held for orders</Tag>}
+                    {Boolean(line.item.parts?.length) && <small>{line.item.parts!.map((part) => `${quantity(part.qty)} × ${items.get(part.item_id)?.name ?? ''}`).join(', ')}</small>}
                     {bill && belowCost(bill[place], line.item.avg_cost) && <Tag tone="warn">Below cost {rupees(line.item.avg_cost)}</Tag>}
                     {priced[place].wholesale && <Tag>{list?.name ?? 'Wholesale'}</Tag>}
                     {priced[place].offers.map(([id, amount]) => <Tag key={id} tone="good">{offers.find((one) => one.id === id)!.name} {rupees(-amount)}</Tag>)}</td>
@@ -446,7 +463,7 @@ function Billing({ counter, data, problem, onRefresh }: {
         ) : (
           <div>
             <Finder list={data.customers} label="Find a customer" placeholder="Customer name or phone (optional)"
-              onPick={(customer) => setCart((old) => ({ ...old, customer }))} />
+              onPick={(customer) => setCart((old) => ({ ...old, customer, place: placeOf(customer) }))} />
             {can('customers.list.edit') && <button className="plain link" onClick={() => setDialog('customer')}>New customer</button>}
           </div>
         )}
@@ -464,6 +481,8 @@ function Billing({ counter, data, problem, onRefresh }: {
           <button className="plain" aria-label="Remove the delivery" onClick={() => setCart((old) => ({ ...old, delivery: null }))}>✕</button></div>}
         <Text label="Discount on the whole bill" placeholder="₹ or %" value={cart.discount}
           onChange={(discount) => setCart((old) => ({ ...old, discount }))} />
+        {data.offers?.some((one) => one.code) && <Text label="Coupon code" value={cart.coupon} maxLength={20} onChange={(next) => setCart((old) => ({ ...old, coupon: next }))}
+          hint={coupon && !couponWorks ? 'This code gives nothing on this bill' : undefined} />}
         {business.gst_scheme === 'regular' && business.state_code && (
           <details open={interstate}><summary>Sold to another state</summary>
             <Pick label="Place of supply" value={cart.place} onChange={(place) => setCart((old) => ({ ...old, place }))}
@@ -542,6 +561,12 @@ function Billing({ counter, data, problem, onRefresh }: {
           ))}</div>
         </Dialog>
       )}
+      {asking && <AskPrice item={asking.item} onClose={() => { setAsking(undefined); setTimeout(() => scan.current?.focus()); }} onPrice={(agreed) => {
+        setCart((old) => ({ ...old, lines: [...old.lines, { item: asking.item, qty: asking.qty, discount: '', agreed }] }));
+        setLast(undefined);
+        setAsking(undefined);
+        setTimeout(() => scan.current?.focus());
+      }} />}
       {swapping && <SameSalt item={swapping.item} items={data.items} onClose={() => setSwapping(undefined)}
         onPick={(item) => { drop(keyOf(swapping)); setSwapping(undefined); add(item); }} />}
       {dialog === 'rx' && <PrescriptionForm rx={cart.rx} doctors={data.doctors ?? []} customer={customer} onClose={() => setDialog(null)}
@@ -575,13 +600,26 @@ function Billing({ counter, data, problem, onRefresh }: {
       {dialog === 'customer' && (
         <Dialog title="New customer" onClose={() => setDialog(null)}>
           <PartyForm kind="customer" onClose={() => setDialog(null)} onSaved={(customer) => {
-            setCart((old) => ({ ...old, customer }));
+            setCart((old) => ({ ...old, customer, place: placeOf(customer) }));
             setDialog(null);
             void onRefresh();
           }} />
         </Dialog>
       )}
     </div>
+  );
+}
+
+/** For goods whose price changes every day, such as loose vegetables. */
+function AskPrice({ item, onPrice, onClose }: { item: Item; onPrice: (price: number) => void; onClose: () => void }) {
+  const [price, setPrice] = useState<number | null>(item.price || null);
+  return (
+    <Dialog title={item.name} onClose={onClose}>
+      <Form label="Add" onCancel={onClose} save={async () => {
+        if (item.mrp != null && price! > item.mrp) throw new Error(`The MRP is ${rupees(item.mrp)}`);
+        onPrice(price!);
+      }}><Amount label={`Price of one ${item.unit}, GST included`} value={price} onChange={setPrice} required autoFocus /></Form>
+    </Dialog>
   );
 }
 
@@ -637,7 +675,7 @@ function StartExchange({ onReady, onClose }: { onReady: (exchange: Exchange) => 
 }
 
 function ExchangeLines({ doc, onReady, onClose }: { doc: Document; onReady: (exchange: Exchange) => void; onClose: () => void }) {
-  const { lines, total, error, boxes } = useReturn(doc, true);
+  const { lines, total, points, error, boxes } = useReturn(doc, true);
   return (
     <Form label="Next: scan the new goods" onCancel={onClose} save={async () => {
       if (!lines.length) throw new Error('Enter how many are coming back');
@@ -647,6 +685,7 @@ function ExchangeLines({ doc, onReady, onClose }: { doc: Document; onReady: (exc
       <p>Bill <b>{doc.number}</b> of {when(doc.at)} {doc.party_name}</p>
       {boxes}
       <Problem text={error} />
+      {points > 0 && <p>{rupees(points)} of this was paid with points, and goes back as points.</p>}
       {total !== undefined && <div className="grand"><span>Worth</span><strong>{rupees(total)}</strong></div>}
     </Form>
   );

@@ -6,7 +6,7 @@ import {
   Amount, Dialog, Field, Finder, Form, Loading, matches, Page, Pick, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
-interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; tracks_batches: boolean; pack: number; rack: string; own_level: boolean; low_stores: string[]; value?: number | null }
+interface Level { id: string; name: string; barcode: string | null; unit: string; low_stock: number; stock: number; on_the_way: number; held: number; tracks_batches: boolean; pack: number; rack: string; own_level: boolean; low_stores: string[]; value?: number | null }
 interface Move { id: string; at: string; item: string; unit: string; pack: number; qty: number; kind: string; note: string; number: string | null; by: string; store: string; batch: string }
 
 const isLow = (row: Level) => row.stock < 0 || row.low_stores.length > 0 || (row.low_stock > 0 && row.stock <= row.low_stock);
@@ -36,6 +36,7 @@ export function StockPage() {
           { title: 'Barcode', get: (row) => row.barcode },
           { title: 'Stock', get: (row) => row.stock, kind: 'qty', show: (row) => packs(row.stock, row.pack) },
           { title: 'Unit', get: (row) => row.unit },
+          ...(rows.some((row) => row.held) ? [{ title: 'Held for customers', get: (row: Level) => row.held || null, kind: 'qty' as const }] : []),
           ...(rows.some((row) => row.rack) ? [{ title: 'Rack', get: (row: Level) => row.rack }] : []),
           ...(me.stores.length > 1 ? [{ title: 'On the way', get: (row: Level) => row.on_the_way || null, kind: 'qty' as const }] : []),
           { title: 'Warn at', get: (row) => row.low_stock || null, kind: 'qty', ...(levels ? { show: (row: Level) => (
@@ -108,7 +109,7 @@ function Correct({ levels, onClose }: { levels: Level[]; onClose: () => void }) 
 const KINDS: Record<string, string> = {
   opening: 'Opening stock', adjustment: 'Correction', sale: 'Sold', sale_return: 'Returned by customer',
   purchase: 'Purchased', purchase_return: 'Sent back to supplier',
-  repack: 'Repacked', transfer_out: 'Sent to another store', transfer_in: 'Came by transfer',
+  repack: 'Repacked', made: 'Made from other items', receipt: 'Came without a bill', receipt_end: 'The bill came, or it went back', cost: 'Cost changed', transfer_out: 'Sent to another store', transfer_in: 'Came by transfer',
 };
 
 export function MovesPage() {

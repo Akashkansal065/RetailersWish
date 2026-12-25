@@ -76,7 +76,8 @@ def slow_stock(
         "FROM (SELECT item_id, sum(qty)::bigint AS qty FROM stock_totals GROUP BY item_id HAVING sum(qty) > 0) q "
         "JOIN items i ON i.id = q.item_id AND NOT i.is_service "
         "JOIN LATERAL (SELECT min(at) AS first_in FROM stock_moves WHERE item_id = i.id AND qty > 0) m ON true "
-        "LEFT JOIN LATERAL (SELECT max(at) AS at FROM stock_moves WHERE item_id = i.id AND kind = 'sale') s ON true "
+        "LEFT JOIN LATERAL (SELECT max(at) AS at FROM stock_moves WHERE item_id = i.id "
+        "  AND (kind = 'sale' OR (kind IN ('made', 'repack') AND qty < 0))) s ON true "
         "WHERE coalesce(s.at, m.first_in) < %s ORDER BY value DESC NULLS LAST, i.name",
         (day_start(today() - timedelta(days=days)),),
     ).fetchall()
@@ -184,18 +185,22 @@ def settle(outward: dict, reverse: dict, credit: dict) -> dict:
 @router.get("/api/reports/cmp08")
 def cmp08(
     start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")],
-    rate_bp: Annotated[int, Query(ge=0, le=1000)] = 100,
+    rate_bp: Annotated[int, Query(ge=0, le=1000)] = 100, without_exempt: bool = False,
 ):
-    """The quarterly statement of a composition shop. Most traders pay 1%, half CGST and half SGST."""
+    """The quarterly statement of a composition shop. Traders pay 1%, half CGST and half SGST, and
+    not on exempt goods (rule 7 of the CGST Rules, as changed from 1 January 2018). Many such shops
+    never enter the GST rates of their goods, so leaving out what has none is their choice."""
     if caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()["gst_scheme"] != "composition":
         raise HTTPException(409, "CMP-08 is for a shop under the composition scheme")
     first, last = between(start, end)
     with every_store(caller):
-        sales = caller.db.execute(
-            f"SELECT coalesce(sum({SIGN} * (d.total - d.round_off)), 0)::bigint AS n FROM documents d "
+        found = caller.db.execute(
+            f"SELECT coalesce(sum({SIGN} * l.total), 0)::bigint AS sales, "
+            f"  coalesce(sum({SIGN} * l.total) FILTER (WHERE i.gst_bp > 0), 0)::bigint AS taxed "
+            "FROM documents d JOIN document_lines l ON l.document_id = d.id JOIN items i ON i.id = l.item_id "
             f"WHERE d.kind IN {SALE_KINDS} AND d.at >= %s AND d.at < %s", (first, last),
-        ).fetchone()["n"]
+        ).fetchone()
         reverse = add(*(signed(row) for row in gst_figures(caller, start, end)["expenses"] if row["reverse"]))
-    half = max(sales, 0) * rate_bp // 20000
-    return {"sales": sales, "cgst": half, "sgst": half, "reverse": reverse,
+    half = max(found["taxed" if without_exempt else "sales"], 0) * rate_bp // 20000
+    return {**found, "cgst": half, "sgst": half, "reverse": reverse,
             "to_pay": 2 * half + sum(reverse[tax] for tax in TAXES)}

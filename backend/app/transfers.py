@@ -32,6 +32,7 @@ class Transfer(BaseModel):
     to_store: UUID
     lines: Annotated[list[TransferLine], Field(min_length=1, max_length=500)]
     note: Note = ""
+    request_id: UUID | None = None  # what the other store asked for
 
 
 LISTING = (
@@ -100,19 +101,24 @@ def send(body: Transfer, caller: Edit):
         raise HTTPException(404, "No such store")
     items = {
         row["id"]: row for row in caller.db.execute(
-            f"SELECT i.id, i.name, i.hsn, i.unit, {stock.AVERAGE} AS cost FROM items i WHERE id = ANY(%s)",
+            f"SELECT i.id, i.name, i.hsn, i.unit, {stock.AVERAGE} AS cost FROM items i WHERE NOT i.is_service AND id = ANY(%s)",
             ([line.item_id for line in body.lines],),
         )
     }
     if len(items) < len(body.lines):
-        raise HTTPException(422, "An item is unknown or listed twice")
+        raise HTTPException(422, "An item is unknown, has no stock or is listed twice")
+    if body.request_id and not caller.db.execute(
+        "SELECT 1 FROM stock_requests WHERE id = %s AND from_store = %s AND to_store = %s",
+        (body.request_id, store, body.to_store),
+    ).fetchone():
+        raise HTTPException(404, "These stores have no such request")
     number = next_number(caller, "T", datetime.now(UTC))
     caller.db.execute(
         "INSERT INTO transfers "
-        "(id, business_id, number, from_store, to_store, note, user_id, request_hash) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        "(id, business_id, number, from_store, to_store, note, user_id, request_hash, request_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (body.id, caller.business_id, number, store, body.to_store, body.note, caller.user_id,
-         request_hash),
+         request_hash, body.request_id),
     )
     with caller.db.cursor() as cursor:
         cursor.executemany(

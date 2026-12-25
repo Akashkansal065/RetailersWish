@@ -6,6 +6,7 @@ one only when the sums or the number are wrong, and otherwise saves it and flags
 anything the owner should look at.
 """
 
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
@@ -14,7 +15,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
-from app import documents, medical, serials
+from app import documents, medical, recipes, serials
 from app.core import (
     IST,
     Caller,
@@ -31,18 +32,18 @@ from app.core import (
 from app.db import limit_to_store
 from app.deliveries import Delivery, add_delivery
 from app.documents import Line
-from app.dues import OVERDUE
+from app.dues import COUNTS_AS_OVERDUE, LIMIT
 from app.fields import MAX_AMOUNT, Free, Gstin, Name, Note, Paise, Qty, StateCode
 from app.items import list_items
-from app.loyalty import Points, points_problem, settle_points, take_back_points
-from app.members import join
+from app.loyalty import Points, enter, points_part, points_problem, settle_points, take_back_points
+from app.members import join, leave
 from app.money import Payment, record
 from app.notes import give_back, late_flags
 from app.offers import for_counter, free_for, offers_problem, price_for
 from app.parties import add_entry
 from app.price_lists import price_lists
 from app.serials import Serials
-from app.stock import AVERAGE, batches_in_stock
+from app.stock import AVERAGE, HELD, batches_in_stock
 from app.taxes import inside, round_off, times
 from app.vouchers import Credit, problem_with, spend
 
@@ -105,11 +106,12 @@ def counter_data(caller: Counter, code: str):
     ).fetchone()["number"]
     return {
         "business": caller.db.execute(
-            "SELECT code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
+            "SELECT code, name, gst_scheme, gstin, state_code, phone, bill_footer, stock_check, "
+            "  coalesce((SELECT r.discount_limit FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = %s), discount_limit) AS discount_limit, "
             "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy, "
             "       point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, "
             "  EXISTS (SELECT FROM shop_keys k WHERE k.name = 'razorpay.key_secret') AS pays "
-            "FROM businesses"
+            "FROM businesses", (caller.user_id,)
         ).fetchone(),
         "store": caller.db.execute(
             "SELECT id, name, address, drug_licence, pharmacist, fssai FROM stores WHERE id = %s", (caller.store,)
@@ -117,8 +119,8 @@ def counter_data(caller: Counter, code: str):
         "items": list_items(caller, active_only=True),
         "customers": caller.db.execute(
             "SELECT p.id, p.name, p.phone, p.gstin, p.wholesale, p.address, p.drug_licence, "
-            f"      p.credit_days, p.price_list_id, p.level_id, p.member_until, {OVERDUE} AS overdue, "
-            "       (p.credit_limit - coalesce(e.balance, 0))::bigint AS credit_left, "
+            f"      p.credit_days, p.price_list_id, p.level_id, p.member_until, {COUNTS_AS_OVERDUE} AS overdue, "
+            f"      ({LIMIT} - coalesce(e.balance, 0))::bigint AS credit_left, "
             "       coalesce(q.points, 0)::bigint AS points "
             "FROM parties p "
             "LEFT JOIN (SELECT party_id, sum(amount) AS balance FROM party_entries "
@@ -183,8 +185,10 @@ class Bill(BaseModel):
     points: Points | None = None  # paid with loyalty points
     # How much of the discounts came from offers. The rest was typed by the cashier.
     offers: Annotated[list[OfferUsed], Field(max_length=100)] = []
+    coupon: Annotated[str, Field(max_length=20)] = ""  # the code of an offer
     order_id: UUID | None = None  # the customer order or quotation that this bill is for
     advance: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0  # part of what is unpaid here
+    from_id: UUID | None = None  # the repair or the online order whose agreed prices these are
     salesperson_id: UUID | None = None
     delivery: Delivery | None = None
     rx: medical.Prescription | None = None
@@ -251,13 +255,19 @@ def things_to_check(
     """Reasons for the owner to look at a bill. None of them stops it."""
     flags = []
     role = caller.db.execute(
-        "SELECT r.is_owner, r.permissions FROM users u JOIN roles r ON r.id = u.role_id "
+        "SELECT r.is_owner, r.permissions, r.discount_limit FROM users u JOIN roles r ON r.id = u.role_id "
         "WHERE u.id = %s", (bill.user_id,),
     ).fetchone()
     allowed = held_by(role)
     agreed = {
         (row["item_id"], row["price"]) for row in caller.db.execute(
-            "SELECT item_id, price FROM sale_order_lines WHERE order_id = %s", (bill.order_id,)
+            "SELECT l.item_id, l.price FROM sale_order_lines l JOIN sale_orders o ON o.id = l.order_id WHERE o.id = %(order)s "
+            # A quotation holds only until its last day, unless somebody who may decide lets it.
+            "  AND (o.kind = 'order' OR o.due IS NULL OR o.due >= %(day)s OR %(may)s) UNION ALL "
+            "SELECT (x ->> 'item_id')::uuid, (x ->> 'price')::bigint FROM ("
+            "  SELECT lines FROM work_orders WHERE id = %(from)s UNION ALL SELECT lines FROM online_orders WHERE id = %(from)s"
+            ") o CROSS JOIN LATERAL jsonb_array_elements(o.lines) x", {
+                "order": bill.order_id, "from": bill.from_id, "day": bill.at.astimezone(IST).date(), "may": "billing.discounts.edit" in allowed}
         )
     }
     batches = {
@@ -283,10 +293,12 @@ def things_to_check(
             "expected": expected,
         })
     if any(
-        row["price"] != row["expected"] and (row["item"]["id"], row["price"]) not in agreed
+        row["price"] != row["expected"] and (row["item"]["id"], row["price"]) not in agreed and not row["item"]["ask_price"]
         for row in rows
     ):
         flags.append("Price differs from the item list")
+    if any(row["item"]["ask_price"] and row["item"]["mrp"] is not None and row["price"] > row["item"]["mrp"] for row in rows):
+        flags.append("Sold above the MRP")
     business = caller.db.execute(
         "SELECT gst_scheme, state_code, discount_limit, locked_until FROM businesses"
     ).fetchone()
@@ -300,7 +312,7 @@ def things_to_check(
     gross = sum(times(line.price, line.qty) for line in bill.lines)
     claimed = {offer.id: offer.amount for offer in bill.offers}
     typed = sum(line.discount for line in bill.lines) - sum(claimed.values())
-    if typed * 100 > gross * business["discount_limit"] and "billing.discounts.edit" not in allowed:
+    if typed * 100 > gross * (business["discount_limit"] if role["discount_limit"] is None else role["discount_limit"]) and "billing.discounts.edit" not in allowed:
         flags.append("Discount above the limit")
     if "billing.discounts.edit" not in allowed and any(
         line.free > free_for(items[line.item_id], line.qty) for line in bill.lines
@@ -309,8 +321,9 @@ def things_to_check(
     if any(below_cost(line) for line in lines):
         flags.append(documents.BELOW_COST)
     flags += medical.problems(caller, bill, items, customer)
-    flags.append(offers_problem(caller, claimed, rows, bill.at, customer))
+    flags.append(offers_problem(caller, claimed, rows, bill.at, customer, bill.coupon))
     flags.append(points_problem(caller, bill))
+    flags.append(held_problem(caller, bill, lines))
     if (
         customer and bill.paid < bill.total and customer["credit_limit"] is not None
         and customer["balance"] + bill.total - bill.paid > customer["credit_limit"]
@@ -331,6 +344,31 @@ def things_to_check(
     elif bill.at < now - timedelta(days=7):
         flags.append("Sent more than 7 days late")
     return [flag for flag in flags if flag]
+
+
+def held_problem(caller: Caller, bill: Bill, lines: list[Line]) -> str:
+    """Goods that were kept for another customer's order."""
+    store = caller.db.execute("SELECT store_id FROM counters WHERE code = %s", (bill.counter,)).fetchone()["store_id"]
+    taken: dict[UUID, int] = {}
+    parts = recipes.parts_sold(caller, lines, None)
+    for line in lines:
+        for item_id, qty in parts.get(line.line, [(line.item_id, line.qty + line.free)]):
+            taken[item_id] = taken.get(item_id, 0) + qty
+    short = [row["name"] for row in caller.db.execute(
+        f"SELECT i.id, i.name, h.qty AS held, coalesce((SELECT sum(t.qty) FROM stock_totals t WHERE t.item_id = i.id "
+        f"  AND t.store_id = %(store)s), 0)::bigint AS stock FROM (SELECT item_id, sum(qty) AS qty FROM ({HELD}) x "
+        "  WHERE store_id = %(store)s AND order_id IS DISTINCT FROM %(order)s AND item_id = ANY(%(items)s) GROUP BY item_id) h "
+        "JOIN items i ON i.id = h.item_id WHERE h.qty > 0", {"store": store, "order": bill.order_id, "items": list(taken)},
+    ).fetchall() if row["stock"] - taken[row["id"]] < row["held"]]
+    if short:
+        return "Sold goods that are held for an order"
+    if caller.db.execute("SELECT stock_check AS n FROM businesses").fetchone()["n"] != "stop":
+        return ""
+    # Counters stop this by themselves, except without internet.
+    gone = caller.db.execute(
+        "SELECT i.id, coalesce((SELECT sum(t.qty) FROM stock_totals t WHERE t.item_id = i.id AND t.store_id = %s), 0)::bigint AS stock "
+        "FROM items i WHERE NOT i.is_service AND i.id = ANY(%s)", (store, list(taken))).fetchall()
+    return "Sold more than was in stock" if any(row["stock"] < taken[row["id"]] for row in gone) else ""
 
 
 def due_day(bill: Bill, customer: dict | None) -> date | None:
@@ -357,11 +395,13 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     items = {
         row["id"]: row for row in caller.db.execute(
             f"SELECT i.id, i.price, i.gst_bp, {AVERAGE} AS cost, i.category, i.brand, "
-            "       i.wholesale_price, i.wholesale_qty, i.schedule, i.scheme_buy, i.scheme_free "
+            "       i.wholesale_price, i.wholesale_qty, i.schedule, i.scheme_buy, i.scheme_free, i.ask_price, i.mrp "
             "FROM items i WHERE i.id = ANY(%s)",
             ([line.item_id for line in bill.lines],),
         )
     }
+    for item_id, cost in recipes.kit_costs(caller, list(items)).items():
+        items[item_id]["cost"] = cost
     known = {
         (row["id"], row["item_id"]) for row in caller.db.execute(
             "SELECT id, item_id FROM batches WHERE id = ANY(%s)",
@@ -376,8 +416,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     customer = None
     if bill.party_id:
         customer = caller.db.execute(
-            "SELECT p.wholesale, p.level_id, p.member_until, p.credit_limit, p.credit_days, p.price_list_id, p.drug_licence, "
-            f"  {OVERDUE} AS overdue, coalesce((SELECT sum(amount) FROM party_entries e "
+            "SELECT p.wholesale, p.level_id, p.member_until, p.credit_days, p.price_list_id, p.drug_licence, "
+            f"  {LIMIT} AS credit_limit, {COUNTS_AS_OVERDUE} AS overdue, coalesce((SELECT sum(amount) FROM party_entries e "
             "  WHERE e.party_id = p.id), 0)::bigint AS balance "
             "FROM parties p WHERE p.id = %s AND p.kind = 'customer'", (bill.party_id,)
         ).fetchone()
@@ -499,12 +539,18 @@ def bills(
         "WHERE d.kind = 'sale' AND d.at >= %(start)s AND d.at < %(end)s "
         "  AND (%(all)s OR d.user_id = %(me)s) AND (NOT %(check)s OR array_remove(d.flags, %(hidden)s) <> '{}') "
         "  AND (%(search)s = '' OR strpos(lower(d.number), lower(%(search)s)) > 0 "
+        # Somebody who lost the bill knows their phone number, or has the thing itself.
+        "       OR (length(%(search)s) >= 4 AND (EXISTS (SELECT FROM parties p WHERE p.id = d.party_id AND %(digits)s <> '' "
+        "           AND strpos(regexp_replace(p.phone, '[^0-9]', '', 'g'), %(digits)s) > 0) "
+        "         OR EXISTS (SELECT FROM serial_moves s WHERE s.document_id = d.id AND lower(s.number) = lower(%(search)s)) "
+        "         OR EXISTS (SELECT FROM document_lines l WHERE l.document_id = d.id AND strpos(lower(l.name), lower(%(search)s)) > 0))) "
         "       OR strpos(lower(d.party_name), lower(%(search)s)) > 0) "
         "ORDER BY d.at DESC LIMIT 300",
         {
             "start": period[0], "end": period[1], "all": caller.can("billing.bills.view"),
             "me": caller.user_id, "check": to_check,
             "hidden": None if caller.can("items.cost.view") else documents.BELOW_COST, "search": search.strip(),
+            "digits": re.sub(r"[^0-9]", "", search)[-10:] if len(re.sub(r"[^0-9]", "", search)) >= 6 else "",
         },
     ).fetchall()
 
@@ -574,10 +620,10 @@ class ReturnPreview(BaseModel):
 @router.post("/api/returns/preview")
 def preview_return(body: ReturnPreview, caller: Annotated[Caller, needs("billing.returns.edit")]):
     """What the goods are worth, so that the screen can show the refund before saving."""
-    lines, rounding = documents.lines_to_return(
-        caller, find_bill(caller, body.bill_id), {one.line: one.qty for one in body.lines}
-    )
-    return {"total": sum(line.tax.total for line in lines) + rounding}
+    original = find_bill(caller, body.bill_id)
+    lines, rounding = documents.lines_to_return(caller, original, {one.line: one.qty for one in body.lines})
+    total = sum(line.tax.total for line in lines) + rounding
+    return {"total": total, "points": points_part(caller, original, total)[0]}
 
 
 def find_bill(caller: Caller, bill_id: UUID) -> dict:
@@ -600,6 +646,7 @@ def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.ed
     lines, rounding = documents.lines_to_return(
         caller, original, {one.line: one.qty for one in body.lines}
     )
+    points, count = points_part(caller, original, sum(line.tax.total for line in lines) + rounding)
     now = datetime.now(UTC)
     saved = documents.save(caller, {
         "id": body.id, "store_id": original["store_id"], "kind": "sale_return",
@@ -613,6 +660,9 @@ def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.ed
     serials.give_back(
         caller, body.id, original["id"], lines, {one.line: one.serials for one in body.lines}, True
     )
-    give_back(caller, saved, original, body.refunds, body.credit)
+    if points:
+        enter(caller, original["party_id"], count, "used", amount=-points, document_id=body.id)
+    give_back(caller, saved, original, body.refunds, body.credit, points)
+    leave(caller, original["party_id"], lines, now)
     take_back_points(caller, original, body.id)
     return saved

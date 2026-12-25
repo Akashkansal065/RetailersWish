@@ -19,6 +19,7 @@ from app.fields import (
     LoginPhone,
     Name,
     Note,
+    Paise,
     Password,
     Phone,
     Pincode,
@@ -54,7 +55,7 @@ UpiId = Annotated[str, StringConstraints(
 )]
 
 
-# In the Edit models a field may be left out, but only gstin may be sent as null.
+# In the Edit models a field may be left out. Only gstin and usual_credit may be sent as null.
 class BusinessEdit(BaseModel):
     name: Name = None
     gst_scheme: Literal["regular", "composition", "unregistered"] = None
@@ -76,6 +77,10 @@ class BusinessEdit(BaseModel):
     scale_prefix: Annotated[str, StringConstraints(pattern=r"^(2[1-9])?$")] = None
     scale_holds: Literal["weight", "price"] = None
     visit_places: bool = None
+    let_go_limit: Paise = None
+    usual_credit: Paise | None = None
+    overdue_ignore: Paise = None
+    stock_check: Literal["off", "warn", "stop"] = None
 
 
 @router.get("/api/business")
@@ -84,6 +89,7 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
         "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, "
         "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
+        "       let_go_limit, usual_credit, overdue_ignore, stock_check, "
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
         "FROM businesses"
     ).fetchone()
@@ -179,11 +185,13 @@ Permissions = Annotated[list[str], AfterValidator(known), AfterValidator(complet
 class NewRole(BaseModel):
     name: Name
     permissions: Permissions
+    discount_limit: Annotated[int, Field(ge=0, le=100)] | None = None  # None for the shop's own
 
 
 class RoleEdit(BaseModel):
     name: Name = None
     permissions: Permissions = None
+    discount_limit: Annotated[int, Field(ge=0, le=100)] | None = None
 
 
 def refuse_over_limit(caller: Caller, what: Literal["users", "stores"]) -> None:
@@ -239,7 +247,7 @@ def permission_list(caller: Annotated[Caller, needs("staff.roles.view")]):
 @router.get("/api/roles")
 def roles(caller: Annotated[Caller, needs("staff.roles.view")]):
     rows = caller.db.execute(
-        "SELECT r.id, r.name, r.is_owner, r.permissions, "
+        "SELECT r.id, r.name, r.is_owner, r.permissions, r.discount_limit, "
         "       (SELECT count(*) FROM users u WHERE u.role_id = r.id AND u.active) AS people "
         "FROM roles r ORDER BY r.is_owner DESC, r.name"
     ).fetchall()
@@ -252,8 +260,8 @@ def add_role(body: NewRole, caller: Annotated[Caller, needs("staff.roles.edit")]
     refuse_more_access(caller, {"is_owner": False, "permissions": body.permissions})
     try:
         return caller.db.execute(
-            "INSERT INTO roles (business_id, name, permissions) VALUES (%s, %s, %s) RETURNING id",
-            (caller.business_id, body.name, body.permissions),
+            "INSERT INTO roles (business_id, name, permissions, discount_limit) VALUES (%s, %s, %s, %s) RETURNING id",
+            (caller.business_id, body.name, body.permissions, body.discount_limit),
         ).fetchone()
     except UniqueViolation:
         raise HTTPException(409, "Another role has this name") from None

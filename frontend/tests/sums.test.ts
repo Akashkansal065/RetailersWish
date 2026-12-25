@@ -11,7 +11,8 @@ import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecim
 import { CELLS, WORDS } from '../src/hi';
 import { translated } from '../src/language';
 import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type Breach, type ShopNotice } from '../src/notices';
-import { bestOffers, freeFor, priceFor } from '../src/offers';
+import { bestOffers, freeFor, priceFor, withCoupon, type Offer } from '../src/offers';
+import { byCode } from '../src/ui';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
 test('the tax sums match the server', () => {
@@ -199,4 +200,18 @@ test('the Hindi words fit the English ones', () => {
     expect(places, english).toEqual(values(english).map((_, at) => at + 1));
   }
   for (const one of CELLS) expect(WORDS, one).toHaveProperty([one]);
+});
+
+test('a scan of a case stands for all its pieces', () => {
+  const items = [{ barcode: '1', barcodes: [{ code: 'CASE', qty: 12000 }] }, { barcode: '2' }];
+  expect(byCode(items, 'CASE')).toEqual([items[0], 12000]);
+  expect(byCode(items, '2')).toEqual([items[1], 1000]);
+  expect(byCode(items, '3')).toBeUndefined();
+});
+
+test('an offer with a code needs that code, and ends when it is used up', () => {
+  const offer = (id: string, more: Partial<Offer>) => ({ id, ...more }) as Offer;
+  const all = [offer('a', {}), offer('b', { code: 'DIWALI' }), offer('c', { code: 'DIWALI', max_uses: 5, used: 5 })];
+  expect(withCoupon(all, '').map((one) => one.id)).toEqual(['a']);
+  expect(withCoupon(all, 'DIWALI').map((one) => one.id)).toEqual(['a', 'b']);
 });

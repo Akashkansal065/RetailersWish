@@ -112,10 +112,10 @@ await run('sign-in', PORT, async ({ server, device, visit, go, save, picture, ta
   await go(neha, 'My account');
   await neha.getByText('+919811022222').waitFor();
   assert.equal(await neha.getByText('Not confirmed').count(), 0);
-  await neha.getByRole('link', { name: 'Connect' }).click();
+  await neha.getByRole('link', { name: 'Connect', exact: true }).click();
   await neha.getByRole('link', { name: 'Cancel' }).click();
   await neha.getByText('Signing in with Google was cancelled.').waitFor();
-  await neha.getByRole('link', { name: 'Connect' }).click();
+  await neha.getByRole('link', { name: 'Connect', exact: true }).click();
   await neha.getByRole('link', { name: google.email }).click();
   await dialog(neha).getByLabel('Your password').fill('not her password');
   await button(neha, 'Connect').click();

@@ -46,6 +46,13 @@ import { StylesPage } from './pages/Styles';
 import { SerialsPage } from './pages/Serials';
 import { MovesPage, StockPage } from './pages/Stock';
 import { RepacksPage } from './pages/Repacks';
+import { RecipesPage } from './pages/Recipes';
+import { ReceiptsPage } from './pages/Receipts';
+import { StockRequestsPage } from './pages/StockRequests';
+import { ShiftsPage } from './pages/Shifts';
+import { EquipmentPage } from './pages/Equipment';
+import { CashFlowPage, StockDaysPage } from './pages/MoreReports';
+import { StoreProfitPage } from './pages/StoreProfit';
 import { TransfersPage } from './pages/Transfers';
 import { Dialog, Form, MeContext } from './ui';
 
@@ -81,11 +88,14 @@ const TABS: Tab[] = [
   { path: 'stock', label: 'Stock on hand', group: 'Goods', page: StockPage, needs: ['stock.levels.view'] },
   { path: 'moves', label: 'Stock movements', group: 'Goods', page: MovesPage, needs: ['stock.adjustments.view'] },
   { path: 'repacks', label: 'Repacking', group: 'Goods', page: RepacksPage, needs: ['stock.adjustments.view'] },
+  { path: 'recipes', label: 'Kits and recipes', group: 'Goods', page: RecipesPage, needs: ['items.list.edit', 'stock.adjustments.view'] },
   { path: 'counts', label: 'Stock counts', group: 'Goods', page: CountsPage, needs: ['stock.counts.view'] },
   { path: 'batches', label: 'Batches and expiry', group: 'Goods', page: BatchesPage, needs: ['stock.batches.view'] },
   { path: 'serials', label: 'Serials and warranty', group: 'Goods', page: SerialsPage, needs: ['stock.serials.view'] },
   { path: 'transfers', label: 'Transfers', group: 'Goods', page: TransfersPage, needs: ['stock.transfers.view'], severalStores: true },
+  { path: 'requests', label: 'Requests between stores', group: 'Goods', page: StockRequestsPage, needs: ['stock.transfers.view'], severalStores: true },
   { path: 'orders', label: 'Purchase orders', group: 'Goods', page: OrdersPage, needs: ['purchases.orders.view'] },
+  { path: 'receipts', label: 'Goods without a bill', group: 'Goods', page: ReceiptsPage, needs: ['purchases.bills.view'] },
   { path: 'purchases', label: 'Purchases', group: 'Goods', page: PurchasesPage, needs: ['purchases.bills.view'] },
   { path: 'claims', label: 'Claims to suppliers', group: 'Goods', page: ClaimsPage, needs: ['purchases.bills.view'] },
   { path: 'new-purchase', label: 'Add supplier bill', group: 'Goods', page: NewPurchasePage, needs: ['purchases.bills.edit'], hidden: true },
@@ -100,16 +110,21 @@ const TABS: Tab[] = [
   { path: 'employees', label: 'Employees', group: 'Payroll', page: EmployeesPage, needs: ['staff.employees.view'] },
   { path: 'my-pay', label: 'My pay', group: 'Payroll', page: MyPayPage, onPayroll: true },
   { path: 'expenses', label: 'Expenses', group: 'Money', page: ExpensesPage, needs: ['money.expenses.view'] },
+  { path: 'shifts', label: 'Shifts', group: 'Money', page: ShiftsPage, needs: ['billing.counter.edit', 'money.closing.view'] },
   { path: 'closing', label: 'Cash closing', group: 'Money', page: ClosingPage, needs: ['money.closing.view'] },
   { path: 'daybook', label: 'Day book', group: 'Money', page: DaybookPage, needs: ['money.daybook.view'] },
   { path: 'accounts', label: 'Accounts', group: 'Money', page: AccountsPage, needs: ['money.accounts.view'] },
   { path: 'journals', label: 'Journal entries', group: 'Money', page: JournalsPage, needs: ['money.accounts.view'] },
+  { path: 'equipment', label: 'Equipment', group: 'Money', page: EquipmentPage, needs: ['money.accounts.view'] },
   { path: 'bank', label: 'Bank matching', group: 'Money', page: BankPage, needs: ['money.bank.view'] },
   { path: 'sales', label: 'Sales', group: 'Reports', page: SalesPage, needs: ['reports.sales.view'] },
   { path: 'dues', label: 'Dues by age', group: 'Reports', page: DuesPage, needs: ['reports.dues.view'] },
   { path: 'register', label: 'Medicine register', group: 'Reports', page: MedicineRegisterPage, needs: ['medical.register.view'], only: 'medical' },
   { path: 'profit', label: 'Gross profit', group: 'Reports', page: ProfitPage, needs: ['reports.profit.view'] },
   { path: 'books', label: 'Profit and balance', group: 'Reports', page: BooksPage, needs: ['reports.books.view'] },
+  { path: 'store-profit', label: 'Profit by store', group: 'Reports', page: StoreProfitPage, needs: ['reports.books.view'], severalStores: true },
+  { path: 'cash-flow', label: 'Money in and out', group: 'Reports', page: CashFlowPage, needs: ['reports.books.view'] },
+  { path: 'stock-days', label: 'Stock on a day', group: 'Reports', page: StockDaysPage, needs: ['stock.adjustments.view'] },
   { path: 'slow-stock', label: 'Slow stock', group: 'Reports', page: SlowStockPage, needs: ['stock.adjustments.view'] },
   { path: 'supplier-prices', label: 'Supplier prices', group: 'Reports', page: SupplierPricesPage, needs: ['items.cost.view'] },
   { path: 'tally', label: 'Tally export', group: 'Reports', page: TallyPage, needs: ['reports.tally.view'] },

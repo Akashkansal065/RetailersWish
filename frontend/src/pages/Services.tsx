@@ -112,7 +112,7 @@ function WorkDialog({ id, onClose }: { id: string; onClose: () => void }) {
     const lines = data!.lines.flatMap(({ item_id, qty, price }) => { const item = items.find((one) => one.id === item_id); return item ? [{ item, qty, agreed: price, discount: '' }] : []; });
     if (lines.length < data!.lines.length) throw new Error('A part on this list is no longer on sale. Edit the list first.');
     await post(`workshop/${id}/steps`, { state: 'given_back', note: 'Bill opened on the counter' });
-    await openOnCounter(me, { lines, customer: customers.find((one) => one.id === data!.party_id) ?? null, note: `${KIND[data!.kind]} ${data!.number}: ${data!.thing}` });
+    await openOnCounter(me, { lines, customer: customers.find((one) => one.id === data!.party_id) ?? null, from: id, note: `${KIND[data!.kind]} ${data!.number}: ${data!.thing}` });
   }
   return (
     <Dialog title={`${KIND[data.kind]} ${data.number}`} wide onClose={onClose}>

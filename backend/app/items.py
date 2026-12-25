@@ -1,5 +1,7 @@
 """Items, stock on hand, corrections and the Excel import."""
 
+from contextlib import suppress
+from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -11,7 +13,7 @@ from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, Valid
 from app.core import Caller, every_store, lock, needs, one_store, update
 from app.fields import Name, Note, Paise, Qty
 from app.sheets import MAX_ROWS, cell, read_file, read_rows
-from app.stock import AVERAGE, Move, enter
+from app.stock import AVERAGE, HELD, KIT_PARTS, Move, NewBatch, batch_for, enter
 
 router = APIRouter()
 
@@ -72,6 +74,10 @@ class NewItem(BaseModel):
     case_size: Count = 0
     scheme_buy: Count = 0  # buy this many and get scheme_free more at no price
     scheme_free: Count = 0
+    lead_days: Annotated[int, Field(ge=0, le=365)] | None = None  # from an order to its delivery
+    order_min: Level = 0  # the least that a supplier sends
+    ask_price: bool = False  # the cashier types the price, such as for loose vegetables
+    shelf_days: Annotated[int, Field(ge=1, le=3650)] | None = None  # how long it lasts when the shop makes or packs it
     opening: Level = 0
 
 
@@ -105,6 +111,10 @@ class ItemEdit(BaseModel):
     case_size: Count = None
     scheme_buy: Count = None
     scheme_free: Count = None
+    lead_days: Annotated[int, Field(ge=0, le=365)] | None = None
+    order_min: Level = None
+    ask_price: bool = None
+    shelf_days: Annotated[int, Field(ge=1, le=3650)] | None = None
     active: bool = None
 
 
@@ -118,17 +128,30 @@ def list_items(caller: Caller, active_only: bool) -> list[dict]:
     if caller.can("items.cost.view"):
         extra += f", i.cost, {AVERAGE} AS avg_cost"
     if caller.can("stock.levels.view"):
-        extra += ", coalesce(s.qty, 0)::bigint AS stock"
-    return caller.db.execute(
+        extra += ", coalesce(s.qty, 0)::bigint AS stock, coalesce(h.qty, 0)::bigint AS held"
+    rows = caller.db.execute(
         "SELECT i.id, i.name, i.barcode, i.unit, i.hsn, i.gst_bp, i.price, i.mrp, i.low_stock, "
         f"      i.category, i.brand, i.style, i.size, i.colour, i.wholesale_price, i.wholesale_qty, "
         "       i.tracks_batches, i.tracks_serials, i.warranty_months, i.is_service, i.online, "
         "       i.salt, i.schedule, i.pack, i.rack, i.scale_code, i.case_size, i.scheme_buy, i.scheme_free, "
+        "       i.lead_days, i.order_min, i.ask_price, i.shelf_days, coalesce(c.codes, '[]') AS barcodes, coalesce(k.parts, '[]') AS parts, "
         f"      i.active, extract(epoch FROM f.changed_at)::bigint AS photo{extra} "
         "FROM items i LEFT JOIN item_photos f ON f.item_id = i.id LEFT JOIN ("
         "  SELECT item_id, sum(qty) AS qty FROM stock_totals GROUP BY item_id"
-        ") s ON s.item_id = i.id WHERE i.active OR NOT %s ORDER BY i.name", (active_only,),
+        ") s ON s.item_id = i.id "
+        f"LEFT JOIN (SELECT item_id, sum(qty) AS qty FROM ({HELD}) x GROUP BY item_id) h ON h.item_id = i.id "
+        "LEFT JOIN (SELECT item_id, json_agg(json_build_object('code', code, 'qty', qty) ORDER BY code) AS codes "
+        "  FROM item_barcodes GROUP BY item_id) c ON c.item_id = i.id "
+        f"LEFT JOIN (SELECT kit, json_agg(json_build_object('item_id', item_id, 'qty', qty)) AS parts "
+        f"  FROM ({KIT_PARTS}) p GROUP BY kit) k ON k.kit = i.id "
+        "WHERE i.active OR NOT %s ORDER BY i.name", (active_only,),
     ).fetchall()
+    if caller.can("stock.levels.view"):  # A kit has as many as its scarcest part allows.
+        have = {str(row["id"]): row["stock"] for row in rows}
+        for row in rows:
+            if row["parts"]:
+                row["stock"] = min(max(have.get(one["item_id"], 0), 0) // one["qty"] * 1000 for one in row["parts"])
+    return rows
 
 
 @router.get("/api/items")
@@ -143,6 +166,11 @@ def refuse_cost(caller: Caller, body: BaseModel) -> None:
 
 def edit_one(caller: Caller, item_id: UUID, body: ItemEdit) -> None:
     """A cost typed by hand is what the stock did cost, so it replaces the average too."""
+    refuse_known_code(caller, body.barcode)
+    if body.is_service and caller.db.execute("SELECT 1 FROM items WHERE id = %s AND NOT is_service", (item_id,)).fetchone():
+        with every_store(caller):
+            if caller.db.execute("SELECT 1 FROM stock_totals WHERE item_id = %s AND qty <> 0", (item_id,)).fetchone():
+                raise HTTPException(409, "This item has stock. Correct it to 0 before it becomes a service.")
     if "cost" in body.model_fields_set:
         caller.db.execute(
             "UPDATE items SET avg_cost = %(cost)s WHERE id = %(id)s AND cost IS DISTINCT FROM %(cost)s",
@@ -151,7 +179,13 @@ def edit_one(caller: Caller, item_id: UUID, body: ItemEdit) -> None:
     update(caller, "items", item_id, body)
 
 
+def refuse_known_code(caller: Caller, code: str | None) -> None:
+    if code and caller.db.execute("SELECT 1 FROM item_barcodes WHERE code = %s", (code,)).fetchone():
+        raise HTTPException(409, f"The barcode {code} already belongs to an item")
+
+
 def insert_item(caller: Caller, item: NewItem) -> None:
+    refuse_known_code(caller, item.barcode)
     values = item.model_dump(exclude={"opening"}) | {
         "business_id": caller.business_id, "avg_cost": item.cost,
     }
@@ -253,6 +287,37 @@ def ean13(number: int) -> str:
     return digits + str(-total % 10)
 
 
+class Code(BaseModel):
+    code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+    qty: Qty = 1000  # how many one scan stands for, such as 12 for a case
+
+
+class Codes(BaseModel):
+    codes: Annotated[list[Code], Field(max_length=20)]
+
+
+@router.put("/api/items/{item_id}/barcodes", status_code=204)
+def set_codes(item_id: UUID, body: Codes, caller: EditItems):
+    """The barcodes of an item besides its first one."""
+    lock(caller, "item import")
+    if not caller.db.execute("SELECT 1 FROM items WHERE id = %s", (item_id,)).fetchone():
+        raise HTTPException(404, "No such item")
+    wanted = {one.code: one.qty for one in body.codes}
+    if taken := caller.db.execute("SELECT name, barcode FROM items WHERE barcode = ANY(%s)", (list(wanted),)).fetchone():
+        raise HTTPException(409, f"{taken['barcode']} is already the barcode of {taken['name']}")
+    now = {row["code"]: row["qty"] for row in caller.db.execute(
+        "SELECT code, qty FROM item_barcodes WHERE item_id = %s", (item_id,))}
+    caller.db.execute("DELETE FROM item_barcodes WHERE item_id = %s AND code = ANY(%s)", (
+        item_id, [code for code, qty in now.items() if wanted.get(code) != qty]))
+    try:
+        for code, qty in wanted.items():
+            if now.get(code) != qty:
+                caller.db.execute("INSERT INTO item_barcodes (business_id, item_id, code, qty) VALUES (%s, %s, %s, %s)",
+                                  (caller.business_id, item_id, code, qty))
+    except UniqueViolation:
+        raise HTTPException(409, "One of these barcodes belongs to another item") from None
+
+
 class ItemIds(BaseModel):
     item_ids: Annotated[list[UUID], Field(min_length=1, max_length=1000)]
 
@@ -295,20 +360,36 @@ COLUMNS = {
     "style": "style", "size": "size", "colour": "colour", "color": "colour",
     "salt": "salt", "composition": "salt", "schedule": "schedule", "tablets in a strip": "pack",
     "rack": "rack", "scale code": "scale_code", "units in a case": "case_size", "scheme buy": "scheme_buy",
-    "scheme free": "scheme_free", "company": "brand",
+    "scheme free": "scheme_free", "days to deliver": "lead_days", "smallest order": "order_min", "batch": "batch", "batch number": "batch", "expiry": "expires", "expiry date": "expires", "expires": "expires", "company": "brand",
 }
 SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000,
          "opening": 1000, "wholesale_price": 100, "wholesale_qty": 1000,
-         "pack": 1, "case_size": 1, "scheme_buy": 1, "scheme_free": 1}
+         "pack": 1, "case_size": 1, "scheme_buy": 1, "scheme_free": 1, "lead_days": 1, "order_min": 1000}
 
 
 @router.post("/api/items/import")
 async def import_items(request: Request, caller: EditItems, save: bool = False):
     """Check an Excel or CSV file, and save it only when every row is good.
 
-    Rows match existing items by barcode, or by name when there is no barcode.
+    Rows match existing items by barcode, or by name when there is no barcode. A new item with
+    several batches has a row for each, with its batch, expiry date and stock.
     """
     return await run_in_threadpool(import_rows, caller, await read_file(request), save)
+
+
+def expiry(value) -> date:
+    """A date as Excel keeps it, or as people and packs write it. A month means its last day."""
+    if isinstance(value, datetime | date):
+        return value.date() if isinstance(value, datetime) else value
+    text = str(value).strip().replace(".", "-").replace("/", "-")
+    for form in ("%Y-%m-%d", "%d-%m-%Y", "%d-%m-%y"):
+        with suppress(ValueError):
+            return datetime.strptime(text, form).date()
+    for form in ("%m-%Y", "%m-%y", "%b-%Y", "%b-%y"):
+        with suppress(ValueError):
+            first = datetime.strptime(text, form).date()
+            return (first + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+    raise ValueError(f"'{value}' is not an expiry date, such as 03/27")
 
 
 def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
@@ -327,6 +408,7 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
     by_name = {row["name"]: row["id"] for row in existing}
     by_barcode = {row["barcode"]: row["id"] for row in existing if row["barcode"]}
     seen, errors, new, changed = {}, [], [], []
+    stocks: dict[UUID, list[tuple[NewBatch, int, int, int | None]]] = {}  # of new items, for each batch
     for number, row in enumerate(rows[1:], start=2):
         values = {
             field: value for field, value in zip(fields, row, strict=False)
@@ -335,6 +417,8 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
         if not values:
             continue
         try:
+            batch, expires = values.pop("batch", None), values.pop("expires", None)
+            batch = batch and NewBatch(number=str(cell("batch", batch, SCALE)), expires=expires and expiry(expires))
             item = NewItem(**{field: cell(field, value, SCALE) for field, value in values.items()})
         except ValidationError as error:
             first = error.errors()[0]
@@ -345,6 +429,11 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
             continue
         keys = {("name", item.name.lower())} | ({("barcode", item.barcode)} if item.barcode else set())
         repeat = next((seen[key] for key in keys if key in seen), None)
+        first = next((one for one in new if one.name.lower() == item.name.lower()), None)
+        if repeat and first and batch and first.id in stocks and batch.number.lower() not in {
+                one.number.lower() for one, *_ in stocks[first.id]}:
+            stocks[first.id].append((batch, item.opening, item.price, item.mrp))
+            continue
         if repeat:
             errors.append({"row": number, "problem": f"Same name or barcode as row {repeat}"})
             continue
@@ -358,14 +447,21 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
             changed.append((match, item))
         else:
             new.append(item)
+            if batch:
+                stocks[item.id] = [(batch, item.opening, item.price, item.mrp)]
 
     result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "saved": False}
     if save and not errors:
         try:
             medical = caller.db.execute("SELECT medical FROM businesses").fetchone()["medical"]
             for item in new:
-                item.tracks_batches = medical  # Every medicine has a batch and an expiry date.
+                item.tracks_batches = medical or item.id in stocks  # Every medicine has a batch and an expiry date.
+                if batches := stocks.get(item.id):
+                    item.opening = 0
                 insert_item(caller, item)
+                if batches:
+                    enter(caller, one_store(caller), "opening", [
+                        Move(item.id, qty, batch_for(caller, item.id, batch, price, mrp)) for batch, qty, price, mrp in batches if qty])
             for item_id, item in changed:
                 # Opening stock is only for new items. Existing stock needs a correction.
                 sent = item.model_dump(include=item.model_fields_set - {"opening", "id"})
@@ -408,7 +504,8 @@ def stock(caller: Annotated[Caller, needs("stock.levels.view")]):
         f"      {AVERAGE} AS cost, i.category, i.brand, "
         "       i.style, i.size, i.colour, i.tracks_batches, i.pack, i.rack, "
         "       coalesce(sum(m.qty), 0)::bigint AS stock, coalesce((" + ON_THE_WAY + "), 0)"
-        "         ::bigint AS on_the_way "
+        "         ::bigint AS on_the_way, "
+        f"      coalesce((SELECT sum(h.qty) FROM ({HELD}) h WHERE h.item_id = i.id), 0)::bigint AS held "
         "FROM items i LEFT JOIN stock_totals m ON m.item_id = i.id "
         "LEFT JOIN store_levels v ON v.item_id = i.id AND v.store_id = current_store() "
         "WHERE NOT i.is_service GROUP BY i.id, v.low_stock HAVING i.active OR coalesce(sum(m.qty), 0) <> 0 ORDER BY i.name"

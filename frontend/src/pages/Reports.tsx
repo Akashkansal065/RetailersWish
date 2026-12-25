@@ -81,6 +81,8 @@ export function SalesPage() {
 
 interface ProfitRow { label: string; sales: number; cost: number; unknown_cost: number }
 
+const WHO: [string, string][] = [['customer', 'Customer'], ['salesperson', 'Salesperson'], ['beat', 'Beat'], ['store', 'Store']];
+
 export function ProfitPage() {
   const [period, setPeriod] = useState(thisMonth);
   const [by, setBy] = useState('day');
@@ -90,13 +92,13 @@ export function ProfitPage() {
     <Page title="Gross profit">
       <div className="filters">
         <PeriodPick value={period} onChange={setPeriod} />
-        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ...GOODS]} />
+        <Pick label="Group by" value={by} onChange={setBy} options={[['day', 'Day'], ...GOODS, ...WHO]} />
       </div>
       <p className="quiet">Sales before tax, less what the goods cost. Expenses such as rent are not taken off.</p>
       {unknown !== 0 && <div className="warning">{rupees(unknown)} of sales had no cost price, so they are left out. Add the cost on the Items screen for future bills.</div>}
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row, place) => `${row.label}${place}`} name={`Profit by ${by}`} total empty="No sales in this period." columns={[
-          { title: by === 'day' ? 'Day' : Object.fromEntries(GOODS)[by], get: (row) => row.label || 'Not set', show: (row) => (by === 'day' ? day(row.label) : row.label || 'Not set') },
+          { title: by === 'day' ? 'Day' : Object.fromEntries([...GOODS, ...WHO])[by], get: (row) => row.label || 'Not set', show: (row) => (by === 'day' ? day(row.label) : row.label || 'Not set') },
           { title: 'Sales before tax', get: (row) => row.sales, kind: 'money' },
           { title: 'Cost', get: (row) => row.cost, kind: 'money' },
           { title: 'Gross profit', get: (row) => row.sales - row.cost, kind: 'money' },
@@ -108,7 +110,7 @@ export function ProfitPage() {
   );
 }
 
-interface Due { id: string; name: string; phone: string; credit_days: number | null; beat: string; balance: number; overdue: number; over_30: number; over_60: number; over_90: number; last_paid: string | null }
+interface Due { id: string; name: string; phone: string; credit_days: number | null; beat: string; balance: number; overdue: number; within_7: number; over_30: number; over_60: number; over_90: number; last_paid: string | null }
 
 export function DuesPage() {
   const { me } = useMe();
@@ -119,14 +121,14 @@ export function DuesPage() {
   return (
     <Page title="Dues by age">
       <div className="filters"><Pick label="Show" value={kind} onChange={setKind} options={[['customer', 'What customers owe'], ['supplier', 'What the shop owes suppliers']]} /></div>
-      <p className="quiet">Payments settle the oldest dues first.{customers && ' Overdue counts from the days agreed with each customer.'}</p>
+      <p className="quiet">Payments settle the oldest dues first.{customers ? ' Overdue counts from the days agreed with each customer.' : ' Overdue counts from the days that you set for each supplier.'}</p>
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row) => row.id} name="Dues by age" total empty="Nobody owes anything." columns={[
           { title: customers ? 'Customer' : 'Supplier', get: (row) => row.name, show: (row) => <>{row.name}<small>{row.phone}</small></> },
           ...(data.some((row) => row.beat) ? [{ title: 'Beat', get: (row: Due) => row.beat }] : []),
           age('Up to 30 days', (row) => row.balance - row.over_30), age('31 to 60', (row) => row.over_30 - row.over_60),
           age('61 to 90', (row) => row.over_60 - row.over_90), age('Over 90', (row) => row.over_90),
-          age('Balance', (row) => row.balance), ...(customers ? [age('Overdue', (row) => row.overdue)] : []),
+          age('Balance', (row) => row.balance), age('Overdue', (row) => row.overdue), ...(customers ? [] : [age('To pay within 7 days', (row) => Math.max(row.within_7 - row.overdue, 0))]),
           { title: 'Last paid', get: (row) => row.last_paid, kind: 'day' },
           ...(customers ? [{ title: ' ', get: () => '', show: (row: Due) => row.phone && <button className="plain link" onClick={() => whatsapp(row.phone,
             `Dear ${row.name}, ${rupees(row.overdue || row.balance)} is ${row.overdue ? 'overdue' : 'due'} at ${me.business}. Please pay when you can. Thank you.`)}>Remind</button> }] : []),

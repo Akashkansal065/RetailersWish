@@ -63,7 +63,14 @@ def receive(caller: Caller, document_id: UUID, lines: list, numbers: list[list[s
         check_count(line.name, serials, line.qty)
         if twice := in_stock(caller, line.item_id, serials):
             raise HTTPException(409, f"Serial number {min(twice)} is already in stock")
-        enter(caller, line.item_id, serials, True, document_id=document_id, line=line.line)
+        # Sold before the supplier's bill came: it is noted here, and stays sold.
+        gone = {row["number"] for row in caller.db.execute(
+            "SELECT lower(number) AS number FROM serial_moves WHERE item_id = %s AND lower(number) = ANY(%s) "
+            "GROUP BY 1 HAVING count(*) FILTER (WHERE came_in) < count(*) FILTER (WHERE NOT came_in)",
+            (line.item_id, [one.lower() for one in serials]))}
+        for came_in in (True, False):
+            enter(caller, line.item_id, [one for one in serials if (one.lower() not in gone) == came_in], came_in,
+                  document_id=document_id, line=line.line)
 
 
 def problems(caller: Caller, bill) -> list[str]:

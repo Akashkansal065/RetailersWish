@@ -141,7 +141,7 @@ def test_everything_about_one_person(shop, other_shop):
     helper = staff_with(shop, "privacy.requests.edit")
     seen = helper.post("/api/privacy-person", json={"name": "meena"}).json()
     assert seen["hidden"] == ["Instalments", "Crates and deposits", "Repairs and alterations", "Daily deliveries", "Prescriptions", "Employee record", "Salaries",
-                              "Salespeople"]
+                              "Extras and deductions", "Salespeople"]
     assert "Dr Mehta" not in str(seen)
     assert shop.owner.post("/api/privacy-person", json={"phone": "123"}).status_code == 422
     assert shop.ok("POST", "/api/privacy-person", json={"phone": "90000 00000"})["sections"] == []
@@ -324,7 +324,10 @@ NOT_PERSONAL = {
     "/api/books-lock", "/api/gst-match", "/api/reports/trend", "/api/reports/slow-stock",
     "/api/reports/supplier-prices", "/api/reports/gstr3b", "/api/reports/cmp08", "/api/repacks", "/api/member-levels", "/api/claims", "/api/assistant", "/api/connections", "/api/bill-link/{token}",
     "/api/items/{item_id}/photo", "/api/shop/{code}/photos/{item_id}", "/api/shop/{code}/orders/{order_id}",
-    "/api/payment-requests/{request_id}",
+    "/api/payment-requests/{request_id}", "/api/statement-link/{token}", "/api/recipes", "/api/productions",
+    "/api/receipts", "/api/receipts/{receipt_id}", "/api/stock-requests", "/api/stock-requests/{request_id}",
+    "/api/assets", "/api/reports/stores", "/api/reports/stock-days", "/api/reports/losses", "/api/reports/cash-flow",
+    "/api/reports/months", "/api/holidays",
 }
 
 

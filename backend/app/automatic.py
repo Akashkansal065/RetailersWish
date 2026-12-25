@@ -3,11 +3,11 @@ day's figures by email. app/jobs.py runs these every ten minutes."""
 
 import os
 from collections.abc import Callable, Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from app import messages, whatsapp
+from app import messages, statements, whatsapp
 from app.bill_links import token_for
-from app.core import IST, Caller, held_by, today
+from app.core import IST, Caller, day_start, held_by, today
 from app.dues import OVERDUE
 from app.licences import licences
 from app.reports import today_summary
@@ -85,6 +85,27 @@ def remind_dues(caller: Caller) -> int:
         ).fetchall():
             yield one["id"], one["phone"], (one["name"], rupees(one["overdue"]), shop["name"])
     return by_whatsapp(caller, "due", rows)
+
+
+def send_statements(caller: Caller) -> int:
+    """In the first days of a month, to customers who owe something or paid last month."""
+    home = os.environ.get("PUBLIC_URL", "").rstrip("/")
+    if not home or today().day > 7:
+        return 0
+
+    def rows(shop: dict):
+        first = today().replace(day=1)
+        for one in caller.db.execute(
+            "SELECT * FROM (SELECT p.id, p.name, p.phone, coalesce(sum(e.amount), 0)::bigint AS balance, "
+            "    bool_or(e.at >= %(last)s) AS lately FROM parties p JOIN party_entries e ON e.party_id = p.id "
+            "  WHERE p.kind = 'customer' AND p.active AND p.phone <> '' AND "
+            + NOT_YET.format(kind="statement", of="p.id", since="interval '20 days'") + " GROUP BY p.id) x "
+            "WHERE balance > 0 OR (lately AND balance <> 0) ORDER BY balance DESC LIMIT %(most)s",
+            {"last": day_start((first - timedelta(days=1)).replace(day=1)), "most": AT_ONCE},
+        ).fetchall():
+            link = f"{home}/#/statement/{statements.token_for(caller.db, caller.business_id, one['id'])}"
+            yield one["id"], one["phone"], (one["name"], shop["name"], rupees(one["balance"]), link)
+    return by_whatsapp(caller, "statement", rows)
 
 
 def remind_refills(caller: Caller) -> int:

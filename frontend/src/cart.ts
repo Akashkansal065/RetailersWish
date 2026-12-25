@@ -9,9 +9,10 @@ export interface CartLine {
   batch?: Batch; // Chosen by the cashier. Without it, the first to expire is sold.
   serials?: string[];
   free?: number; // Typed by the cashier. Without it, the item's scheme decides.
+  key?: string; // Tells apart two lines of an order with the same item.
   agreed?: number; // The price on the customer's order. Offers of the day do not change it.
 }
-export const keyOf = (line: CartLine) => line.item.id + (line.batch?.id ?? '');
+export const keyOf = (line: CartLine) => line.key ?? line.item.id + (line.batch?.id ?? '');
 export const freeOf = (line: CartLine) => line.free ?? freeFor(line.item, line.qty ?? 0);
 /** Two quantities of an item together, or apart, without losing part of a tablet. */
 export const addQty = (item: Pick<Item, 'pack'>, one: number, other: number) => (item.pack > 1

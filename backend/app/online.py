@@ -14,6 +14,7 @@ from app import pay
 from app.core import Caller, between, lock, needs
 from app.db import transaction
 from app.fields import Note, Qty, ShopCode
+from app.stock import KIT_PARTS
 from app.taxes import round_off, times
 
 router = APIRouter()
@@ -43,9 +44,12 @@ def shop_page(code: ShopCode, request: Request):
         shop["pay"] = bool(shop["pay"] and pay.keys(db, shop.pop("id")))
         shop["items"] = db.execute(
             "SELECT i.id, i.name, i.unit, i.price, i.mrp, i.category, i.brand, i.style, i.size, i.colour, "
-            "  (i.is_service OR coalesce(m.qty, 0) > 0) AS available, extract(epoch FROM f.changed_at)::bigint AS photo "
+            "  CASE WHEN k.enough IS NOT NULL THEN k.enough ELSE i.is_service OR coalesce(m.qty, 0) > 0 END AS available, extract(epoch FROM f.changed_at)::bigint AS photo "
             "FROM items i CROSS JOIN businesses b LEFT JOIN item_photos f ON f.item_id = i.id LEFT JOIN (SELECT item_id, sum(qty) AS qty "
-            f"  FROM stock_totals GROUP BY item_id) m ON m.item_id = i.id WHERE {SOLD} "
+            f"  FROM stock_totals GROUP BY item_id) m ON m.item_id = i.id "
+            # A kit is there when all its parts are.
+            f"LEFT JOIN (SELECT p.kit, bool_and(coalesce((SELECT sum(t.qty) FROM stock_totals t WHERE t.item_id = p.item_id), 0) >= p.qty) "
+            f"  AS enough FROM ({KIT_PARTS}) p GROUP BY p.kit) k ON k.kit = i.id WHERE {SOLD} "
             "ORDER BY i.category = '', i.category, i.name"
         ).fetchall()
     return shop

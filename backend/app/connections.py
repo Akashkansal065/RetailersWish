@@ -23,6 +23,7 @@ class Messages(BaseModel):
     wa_due: Template = None
     wa_due_days: Annotated[int, Field(ge=2, le=60)] = None
     wa_refill: Template = None
+    wa_statement: Template = None
 
 
 @router.get("/api/connections")
@@ -37,7 +38,7 @@ def connections(caller: See):
             for group, entry in vault.SHOP_KEYS.items()
         ],
         "messages": caller.db.execute(
-            "SELECT wa_language, wa_bill, wa_due, wa_due_days, wa_refill FROM businesses").fetchone(),
+            "SELECT wa_language, wa_bill, wa_due, wa_due_days, wa_refill, wa_statement FROM businesses").fetchone(),
         "texts": whatsapp.TEXTS,
         "einvoice_ready": gstn.ready(caller.db),
         "sent": caller.db.execute(

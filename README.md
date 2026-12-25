@@ -12,6 +12,12 @@ Expenses can carry GST and reverse charge, and can repeat every month. There are
 interest, repairs and alterations, daily deliveries such as milk, labels from a weighing scale, scanning with
 a phone's camera, and repacking of bulk goods. The owner sees sales charts, slow stock and what each supplier charges.
 
+Kits such as gift hampers take their parts from stock, and recipes make sweets from ingredients. Freight becomes part
+of what goods cost, and goods can come in before their bill. Goods can be held for an order, stores can ask each other
+for goods, and each cashier's shift is counted. There are coupons, several barcodes for an item, rules for the bank
+statement, equipment that loses value, profit by store, and accounts that customers open on a phone.
+Dues can be let go, batches called back, and the shop's own holidays and bonuses are part of the salaries.
+
 With accounts of its own a shop can let customers pay through Razorpay, send bills and reminders on
 WhatsApp by itself, and send e-invoices without a file. An assistant (Claude) can read photos of supplier
 bills and answer questions about the shop. It is off until the owner turns it on.
@@ -39,6 +45,7 @@ first. The screens are also in Hindi, which someone who speaks it should read fi
 - `deploy`: how to put it on a live server, with HTTPS and nightly backups.
 - `backend`: the server (Python, FastAPI, PostgreSQL).
 - `frontend`: the screens (TypeScript, React).
+- `docs/erpnext-study`: what ERPNext does, compared with this, and what was built from it.
 - `shared`: tax, offer and price examples that the server and the screens must both get right.
 
 ## Try it on your own computer

@@ -12,7 +12,7 @@ of fifteen is 0.0667. So a batch of strips always settles on a whole number of t
 """
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID, uuid4
@@ -33,6 +33,28 @@ AVERAGE = "round(coalesce(i.avg_cost, i.cost))::bigint"
 UNDERWAY = (
     "SELECT l.item_id, l.qty FROM transfer_lines l JOIN transfers t ON t.id = l.transfer_id "
     "WHERE NOT EXISTS (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id)"
+)
+
+KIT_PARTS = (
+    "SELECT r.item_id AS kit, (x ->> 'item_id')::uuid AS item_id, (x ->> 'qty')::bigint AS qty "
+    "FROM recipes r CROSS JOIN LATERAL jsonb_array_elements(r.lines) x WHERE r.kind = 'kit' AND r.active"
+)
+# Goods that customers ordered and that are kept for them, for each item. A kit keeps its parts.
+HELD = (
+    "SELECT h.order_id, h.store_id, coalesce(k.item_id, h.item_id) AS item_id, "
+    "  (h.qty * coalesce(k.qty, 1000) / 1000)::bigint AS qty FROM ("
+    "SELECT o.id AS order_id, o.store_id, l.item_id, greatest(sum(l.qty + l.free) - coalesce((SELECT sum(x.qty + x.free) "
+    "  FROM documents d JOIN document_lines x ON x.document_id = d.id "
+    "  WHERE x.item_id = l.item_id AND d.sale_order_id = o.id AND d.kind = 'sale'), 0), 0)::bigint AS qty "
+    "FROM sale_orders o JOIN sale_order_lines l ON l.order_id = o.id WHERE o.hold AND o.kind = 'order' "
+    "AND NOT EXISTS (SELECT FROM sale_order_ends e WHERE e.order_id = o.id) "
+    "GROUP BY o.id, l.item_id"
+    f") h LEFT JOIN ({KIT_PARTS}) k ON k.kit = h.item_id"
+)
+
+ON_HAND = (
+    "SELECT coalesce(sum(qty), 0)::bigint AS n FROM (SELECT item_id, qty FROM stock_totals "
+    f"UNION ALL {UNDERWAY}) x WHERE item_id = %s"
 )
 
 BatchNumber = Annotated[
@@ -130,6 +152,45 @@ def average(caller: Caller, moves: list[Move], items: dict[UUID, dict]) -> None:
         )
 
 
+def settle_receipt(caller: Caller, item_id: UUID, came: int, value: int | None, billed: int, price: int) -> None:
+    """value and price are cost times quantity. The bill for goods that are in stock already says what they really cost. Only what is
+    left of them changes the average, and only what is more or fewer than came moves it."""
+    item = caller.db.execute("SELECT avg_cost FROM items WHERE id = %s FOR UPDATE", (item_id,)).fetchone()
+    with every_store(caller):  # The receipt has just been taken out, and the bill is not in yet.
+        have = caller.db.execute(ON_HAND, (item_id,)).fetchone()["n"] + came
+    old = item["avg_cost"]
+    expected = Decimal(value) / came if value is not None else old
+    real, more, after = Decimal(price) / billed, billed - came, have + billed - came
+    if old is None or expected is None or have <= 0:
+        new = real if after > 0 or old is None else old
+    elif after > 0:
+        left = min(came, billed, have)
+        new = (have * old + left * (real - expected) + more * (real if more > 0 else expected)) / after
+    else:
+        new = old
+    if new >= 0 and new != old:
+        caller.db.execute("UPDATE items SET avg_cost = %s WHERE id = %s", (new, item_id))
+
+
+def raise_cost(
+    caller: Caller, store: UUID, item_id: UUID, qty: int, amount: int, bought_at: int | None, **more
+) -> int:
+    """Add an amount to what this many of an item cost, as far as they are still in stock. Returns how much went into stock."""
+    item = caller.db.execute("SELECT cost, avg_cost FROM items WHERE id = %s FOR UPDATE", (item_id,)).fetchone()
+    with every_store(caller):
+        have = caller.db.execute(ON_HAND, (item_id,)).fetchone()["n"]
+    if item["cost"] is not None and item["cost"] == bought_at:  # The next order will need the freight as well.
+        item["cost"] += divide(amount * 1000, qty)
+    if item["avg_cost"] is not None and have > 0:
+        item["avg_cost"] += Decimal(amount * 1000) / qty * min(have, qty) / have
+    caller.db.execute("UPDATE items SET cost = %s, avg_cost = %s WHERE id = %s", (item["cost"], item["avg_cost"], item_id))
+    values = {"business_id": caller.business_id, "store_id": store, "item_id": item_id, "qty": 0, "kind": "cost",
+              "cost": item["cost"], "avg_cost": item["avg_cost"], "user_id": caller.user_id, **more}
+    caller.db.execute(
+        f"INSERT INTO stock_moves ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})", list(values.values()))
+    return divide(amount * max(min(have, qty), 0), qty) if item["avg_cost"] is not None else 0
+
+
 CRUMBS = 3  # thousandths. The smallest tablet, one of a hundred in a strip, is ten.
 
 
@@ -169,10 +230,10 @@ def split(caller: Caller, store: UUID, move: Move, back_from: UUID | None, taken
                 "SELECT batch_id, (-%s * sum(qty))::bigint AS qty, bool_or(line IS NULL) AS any_line "
                 "FROM stock_moves "
                 "WHERE item_id = %s AND (document_id = %s OR transfer_id = %s OR document_id IN "
-                "  (SELECT id FROM documents WHERE original_id = %s)) "
+                "  (SELECT id FROM documents WHERE original_id = %s) OR receipt_id = %s) "
                 "  AND (%s::integer IS NULL OR line IS NULL OR line = %s) "
                 "GROUP BY batch_id ORDER BY batch_id",
-                (sign, move.item_id, back_from, back_from, back_from, move.line, move.line),
+                (sign, move.item_id, back_from, back_from, back_from, back_from, move.line, move.line),
             ).fetchall()
     elif sign > 0:
         return [(None, move.qty)]
@@ -180,8 +241,8 @@ def split(caller: Caller, store: UUID, move: Move, back_from: UUID | None, taken
         have = caller.db.execute(
             "SELECT m.batch_id, sum(m.qty)::bigint AS qty FROM stock_totals m "
             "LEFT JOIN batches b ON b.id = m.batch_id WHERE m.item_id = %s AND m.store_id = %s "
-            "GROUP BY m.batch_id, b.expires "
-            "ORDER BY b.expires < %s, b.expires IS NULL, b.expires, m.batch_id",
+            "GROUP BY m.batch_id, b.expires, b.stopped "
+            "ORDER BY b.stopped IS TRUE, b.expires < %s, b.expires IS NULL, b.expires, m.batch_id",
             (move.item_id, store, today()),
         ).fetchall()
     left, pieces = abs(move.qty), []
@@ -195,6 +256,25 @@ def split(caller: Caller, store: UUID, move: Move, back_from: UUID | None, taken
     if left:
         pieces.append((None, sign * left))
     return pieces
+
+
+# What of an item can be used in a store: neither expired nor stopped.
+USABLE = (
+    "SELECT t.item_id, coalesce(sum(t.qty), 0)::bigint AS qty, min(b.expires) AS expires FROM stock_totals t "
+    "LEFT JOIN batches b ON b.id = t.batch_id WHERE t.store_id = %s AND t.item_id = ANY(%s) AND t.qty <> 0 "
+    "AND NOT coalesce(b.stopped OR b.expires < (now() AT TIME ZONE 'Asia/Kolkata')::date, false) GROUP BY t.item_id"
+)
+
+
+def own_batch(item: dict, batch: "NewBatch | None", never_after: date | None = None) -> "NewBatch | None":
+    """The batch of something made or packed here. With a shelf life it gets a number and an
+    expiry date by itself, and never lasts longer than the goods it was packed from."""
+    if not item["tracks_batches"]:
+        return None
+    if item["shelf_days"] and not (batch and batch.expires):
+        until = today() + timedelta(days=item["shelf_days"])
+        batch = NewBatch(number=batch.number if batch else f"M{today():%y%m%d}", expires=min(until, never_after or until))
+    return batch
 
 
 class NewBatch(BaseModel):
@@ -227,7 +307,7 @@ def batches_in_stock(caller: Caller) -> list[dict]:
     return caller.db.execute(
         "SELECT b.id, b.item_id, b.number, b.expires, b.price, b.mrp, sum(m.qty)::bigint AS qty "
         "FROM batches b JOIN stock_totals m ON m.batch_id = b.id JOIN items i ON i.id = b.item_id "
-        "WHERE i.active AND i.tracks_batches GROUP BY b.id HAVING sum(m.qty) > 0 "
+        "WHERE i.active AND i.tracks_batches AND NOT b.stopped GROUP BY b.id HAVING sum(m.qty) > 0 "
         "ORDER BY b.item_id, b.expires NULLS LAST, b.created_at"
     ).fetchall()
 
@@ -236,7 +316,7 @@ def batches_in_stock(caller: Caller) -> list[dict]:
 def batches(caller: Annotated[Caller, needs("stock.batches.view")]):
     """Batches in stock, or below zero, with what they are worth."""
     rows = caller.db.execute(
-        "SELECT b.id, b.item_id, i.name AS item, i.unit, i.barcode, b.number, b.expires, b.price, "
+        "SELECT b.id, b.item_id, i.name AS item, i.unit, i.barcode, b.number, b.expires, b.stopped, b.price, "
         f"      b.mrp, {AVERAGE} AS cost, i.pack, coalesce(sum(m.qty), 0)::bigint AS qty, "
         "       d.id AS purchase_id, d.number AS purchase, coalesce(d.party_name, '') AS supplier "
         "FROM batches b JOIN items i ON i.id = b.item_id LEFT JOIN stock_totals m ON m.batch_id = b.id "
@@ -256,8 +336,25 @@ def batches(caller: Annotated[Caller, needs("stock.batches.view")]):
     return rows
 
 
+@router.get("/api/batches/{batch_id}/sales")
+def batch_sales(batch_id: UUID, caller: Annotated[Caller, needs("stock.batches.view")]):
+    """Who bought from a batch, for calling goods back. Returned goods are taken off."""
+    rows = caller.db.execute(
+        "SELECT b.id, b.number, b.at, b.party_name AS customer, coalesce(p.phone, r.phone, '') AS phone, s.name AS store, "
+        "  (-sum(m.qty))::bigint AS qty FROM stock_moves m JOIN documents d ON d.id = m.document_id "
+        "JOIN documents b ON b.id = coalesce(d.original_id, d.id) JOIN stores s ON s.id = b.store_id "
+        "LEFT JOIN parties p ON p.id = b.party_id LEFT JOIN prescriptions r ON r.document_id = b.id "
+        "WHERE m.batch_id = %s AND m.kind IN ('sale', 'sale_return') "
+        "GROUP BY b.id, p.phone, r.phone, s.name HAVING sum(m.qty) < 0 ORDER BY b.at DESC LIMIT 5000", (batch_id,)).fetchall()
+    if not caller.can("customers.list.view"):
+        for row in rows:
+            row["customer"] = row["phone"] = ""
+    return rows
+
+
 class BatchEdit(BaseModel):
     number: BatchNumber = None
+    stopped: bool = None  # not sold any more, such as one that the maker calls back
     expires: date | None = None
     price: Paise | None = None
     mrp: Paise | None = None

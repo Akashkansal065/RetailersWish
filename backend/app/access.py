@@ -19,6 +19,8 @@ PERSONAL = {
     "/api/rounds": "Daily deliveries",
     "/api/rounds/orders": "Customers with daily deliveries",
     "/api/rounds/to-bill": "Daily deliveries to bill",
+    "/api/batches/{batch_id}/sales": "Who bought from a batch",
+    "/api/shifts": "Shifts of cashiers",
     "/api/targets": "Sales targets",
     "/api/crates": "Crates that customers have",
     "/api/licences": "Licences that end",

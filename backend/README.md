@@ -83,6 +83,12 @@ trigger.
 - `items.cost` is the latest purchase cost. `items.avg_cost` is the moving average over all
   stores, and is what stock, profit and the "Sold below cost" mark use. `app/stock.py` keeps
   it right: only goods that come in with a cost change it.
+- Lines without stock on a supplier bill, such as freight, can be spread over its goods. What comes on a later
+  bill raises the average through `raise_cost`, only for goods that are still there.
+- A kit is an item without stock. `recipes.parts_sold` says what a bill line takes instead. A return brings back
+  what the bill took, even when the kit has changed.
+- `app/receipts.py` takes goods in before their bill. The bill takes them out again at the same cost and brings
+  them in at the real one. In the books they are a debt (`unbilled`) until then.
 - `stock_totals` is the sum of `stock_moves`. A trigger writes it, so read stock from there
   and never add up the movements.
 - Up to `businesses.locked_until`, journals and payslips are refused. A supplier bill with

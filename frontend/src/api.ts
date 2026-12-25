@@ -81,6 +81,9 @@ export interface Item {
   salt: string; schedule: '' | 'H' | 'H1' | 'X'; rack: string; scale_code: string | null; photo?: number | null;
   pack: number; // Tablets in a strip, or 1 for goods that are not sold loose.
   case_size: number; scheme_buy: number; scheme_free: number;
+  barcodes?: { code: string; qty: number }[]; held?: number; lead_days?: number | null; order_min?: number;
+  ask_price?: boolean; shelf_days?: number | null;
+  parts?: { item_id: string; qty: number }[]; // Of a kit, which has no stock of its own.
 }
 export interface Business {
   code?: string; privacy?: boolean; // A privacy contact is set, so bills show the way to the notice.
@@ -89,6 +92,7 @@ export interface Business {
   upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
   medical: boolean; distributor: boolean; scale_prefix: string; scale_holds: 'weight' | 'price'; // The labels of a weighing scale.
   visit_places: boolean; online_pay: boolean;
+  let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop';
   pays?: boolean; // Razorpay can tell a counter that the money came.
   rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
@@ -110,7 +114,7 @@ export interface Line {
 }
 /** What a bill prints about the goods besides their price. */
 export interface Goods { brand?: string; pack?: number; schedule?: string; batches?: { number: string; expires: string | null; mrp: number | null; qty: number }[] }
-export interface Batch { id: string; item_id: string; number: string; expires: string | null; price: number | null; mrp: number | null; qty: number }
+export interface Batch { stopped?: boolean; id: string; item_id: string; number: string; expires: string | null; price: number | null; mrp: number | null; qty: number }
 export interface Delivery { address: string; phone: string; due: string | null }
 export interface OfferUsed { id?: string; name: string; amount: number }
 export interface Credit { code: string; amount: number }
@@ -128,6 +132,7 @@ export interface Document {
   party_address?: string; party_licence?: string;
   party_phone: string; codes: { kind: 'einvoice' | 'eway'; number: string; ack: string; day: string | null; qr: string }[];
   advance?: number; salesperson?: string | null; order_number?: string | null; delivery_address?: string | null;
+  charges?: { id: string; name: string; amount: number; by_what: string; at: string; by: string }[]; receipts?: string[]; // Of a purchase.
   changes: { id: string; kind: Kind; number: string; at: string; total: number }[];
   lines: (Line & Goods & { line: number; taxable: number; cgst: number; sgst: number; igst: number; total: number; returned: number; batch?: string })[];
 }

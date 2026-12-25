@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { get, Offline, post, type Item } from '../api';
 import { read, write } from '../device';
 import { packs, rupees, tablets, when } from '../format';
-import { Confirm, Dialog, Finder, Form, Loading, Page, Problem, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe } from '../ui';
+import { byCode, Confirm, Dialog, Finder, Form, Loading, Page, Problem, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe } from '../ui';
 
 interface Count { id: string; name: string; at: string; store: string; store_id: string; by: string; ended_at: string | null; state: 'open' | 'finished' | 'cancelled'; items: number }
 interface Line { item_id: string; name: string; unit: string; pack: number; barcode: string | null; counted: number; expected: number; last: string; value?: number | null }
@@ -111,7 +111,7 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
       {edit && (
         <div className="counting">
           <Finder list={items.data!} inputRef={finder} autoFocus label="Scan items to count" placeholder="Scan every piece, or type a name"
-            onPick={(item) => { put(item, 1000); setLast({ item, qty: counted(item.id) + 1000 }); }} />
+            onPick={(item, qty) => { put(item, qty); setLast({ item, qty: counted(item.id) + qty }); }} />
           {last && (
             <div className="done" role="status"><div><b>{last.item.name}</b></div>
               <label>Counted so far <CountBox key={`${last.item.id}/${last.qty}`} name={last.item.name} pack={last.item.pack} qty={last.qty} onDone={(qty) => {
@@ -120,8 +120,8 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
                 setLast({ ...last, qty });
               }} onEnter={(code) => {
                 finder.current?.focus();
-                const next = code && items.data!.find((one) => one.barcode === code);
-                if (next) { put(next, 1000); setLast({ item: next, qty: counted(next.id) + 1000 }); }
+                const next = code && byCode(items.data!, code);
+                if (next) { put(...next); setLast({ item: next[0], qty: counted(next[0].id) + next[1] }); }
               }} /> {last.item.unit}</label></div>
           )}
         </div>

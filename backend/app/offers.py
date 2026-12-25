@@ -10,10 +10,11 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from psycopg.errors import UniqueViolation
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.core import IST, Caller, lock, needs, today, update
-from app.fields import MAX_AMOUNT, Name, Qty
+from app.fields import MAX_AMOUNT, Name, Qty, _tidy
 from app.taxes import divide, times
 
 router = APIRouter()
@@ -34,10 +35,14 @@ class NewOffer(BaseModel):
     buy: Annotated[int, Field(ge=0, le=1000)] = 0
     get: Annotated[int, Field(ge=0, le=1000)] = 0
     spend: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0
+    least: Annotated[int, Field(ge=0, le=1_000_000_000)] = 0  # of all the items it covers together
     starts: date
     ends: date | None = None
     items: Annotated[list[OfferItem], Field(max_length=2000)] = []
     level_id: UUID | None = None  # only for members of this level
+    # Only bills on which the cashier enters this code get the offer.
+    code: Annotated[str, _tidy(str.upper), StringConstraints(pattern=r"^([A-Z0-9-]{3,20})?$")] = ""
+    max_uses: Annotated[int, Field(ge=1, le=10_000_000)] | None = None
 
     @model_validator(mode="after")
     def fits_together(self):
@@ -59,6 +64,10 @@ class NewOffer(BaseModel):
             raise ValueError(f"choose the {self.scope}")
         if self.ends and self.ends < self.starts:
             raise ValueError("the last day is before the first day")
+        if self.max_uses and not self.code:
+            raise ValueError("only an offer with a code can have a limit")
+        if self.least and self.kind not in ("percent", "price"):
+            raise ValueError("a least quantity fits only money off items")
         return self
 
 
@@ -69,8 +78,9 @@ class OfferEdit(BaseModel):
 
 
 OFFERS = (
-    "SELECT o.id, o.name, o.kind, o.scope, o.scope_name, o.value, o.buy, o.get, o.spend, "
-    "       o.starts, o.ends, o.active, o.level_id, coalesce((SELECT json_agg(json_build_object("
+    "SELECT o.id, o.name, o.kind, o.scope, o.scope_name, o.value, o.buy, o.get, o.spend, o.least, "
+    "       o.starts, o.ends, o.active, o.level_id, o.code, o.max_uses, "
+    "       CASE WHEN o.max_uses IS NOT NULL THEN (SELECT count(*) FROM document_offers u WHERE u.offer_id = o.id) END AS used, coalesce((SELECT json_agg(json_build_object("
     "         'item_id', i.item_id, 'qty', i.qty) ORDER BY i.item_id) "
     "         FROM offer_items i WHERE i.offer_id = o.id), '[]') AS items "
 )
@@ -103,10 +113,13 @@ def add_offer(body: NewOffer, caller: Annotated[Caller, needs("billing.offers.ed
     ).fetchone():
         raise HTTPException(404, "No such member level")
     values = body.model_dump(exclude={"items"}) | {"business_id": caller.business_id}
-    caller.db.execute(
-        f"INSERT INTO offers ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
-        list(values.values()),
-    )
+    try:
+        caller.db.execute(
+            f"INSERT INTO offers ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
+            list(values.values()),
+        )
+    except UniqueViolation:
+        raise HTTPException(409, "Another offer already has this code") from None
     with caller.db.cursor() as cursor:
         cursor.executemany(
             "INSERT INTO offer_items VALUES (%s, %s, %s, %s)",
@@ -121,7 +134,10 @@ def edit_offer(
     offer = caller.db.execute("SELECT starts FROM offers WHERE id = %s", (offer_id,)).fetchone()
     if offer and body.ends and body.ends < offer["starts"]:
         raise HTTPException(422, "The last day is before the first day")
-    update(caller, "offers", offer_id, body)
+    try:
+        update(caller, "offers", offer_id, body)
+    except UniqueViolation:
+        raise HTTPException(409, "Another offer already has this code") from None
 
 
 # ---- Working out what a bill gets ----
@@ -215,13 +231,17 @@ def best_offers(lines: list[dict], offers: list[dict]) -> list[list[tuple[str, i
     saves the customer more on all the lines it uses. Then the best offer on the whole bill.
     """
     gross = [times(line["price"], line["qty"]) for line in lines]
+    enough = {
+        str(offer["id"]) for offer in offers if sum(
+            line["qty"] for line in lines if not line["wholesale"] and covers(offer, line["item"])) >= offer.get("least", 0)
+    }
     single: list[tuple[str, int] | None] = []
     for line, amount in zip(lines, gross, strict=True):
         best = None
         for offer in offers:
             if line["wholesale"] or offer["kind"] not in ("percent", "price"):
                 continue
-            if not covers(offer, line["item"]):
+            if str(offer["id"]) not in enough or not covers(offer, line["item"]):
                 continue
             if offer["kind"] == "percent":
                 off = share(amount, offer["value"], 10000)
@@ -276,13 +296,16 @@ def for_member(offers: list[dict], customer: dict | None, day: date) -> list[dic
 
 
 def offers_problem(
-    caller: Caller, claimed: dict[UUID, int], lines: list[dict], at: datetime, customer: dict | None = None,
+    caller: Caller, claimed: dict[UUID, int], lines: list[dict], at: datetime, customer: dict | None = None, coupon: str = "",
 ) -> str:
     """Whether the counter gave more than the offers of that day allow."""
     if not claimed:
         return ""
     day = at.astimezone(IST).date()
-    allowed = best_offers(lines, for_member(running(caller, day), customer, day))
+    now = [one for one in running(caller, day) if one["code"] in ("", coupon)]
+    if any(one["id"] in claimed and one["max_uses"] and one["used"] >= one["max_uses"] for one in now):
+        return "The coupon was used too often"
+    allowed = best_offers(lines, for_member(now, customer, day))
     most = sum(amount for line in allowed for _, amount in line)
     return "" if sum(claimed.values()) <= most else "Offers differ from the current ones"
 

@@ -99,7 +99,7 @@ CATALOGUE = {
         "label": "Money",
         "tabs": {
             "expenses": _tab("Expenses", "view", "edit"),
-            "closing": _tab("Cash closing", "view", "edit"),
+            "closing": _tab("Cash closing, and what each cashier took", "view", "edit"),
             "daybook": _tab("Day book", "view"),
             "accounts": _tab("Accounts and journal entries", "view", "edit"),
             "bank": _tab("Matching with the bank statement", "view", "edit"),
@@ -219,6 +219,12 @@ HISTORY_NEEDS = {
     "price_list_items": {"customers.prices.view"},
     "beats": {"field.beats.view"},
     "breaches": {"privacy.breaches.view"},
+    "recipes": {"items.list.view"},
+    "item_barcodes": {"items.list.view"},
+    "bank_rules": {"money.bank.view"},
+    "assets": {"money.accounts.view"},
+    "holidays": {"staff.attendance.view"},
+    "staff_extras": {"staff.salaries.view"},
 }
 
 _CASHIER = {

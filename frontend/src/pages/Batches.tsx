@@ -14,6 +14,7 @@ export function BatchesPage() {
   const [open, setOpen] = useState<BatchRow>();
   const [purchase, setPurchase] = useState<string>();
   const [gone, setGone] = useState<BatchRow>();
+  const [buyers, setBuyers] = useState<BatchRow>();
   let rows = data ?? [];
   if (search) {
     const found = new Set(matches(rows.map(({ id, item, number, barcode, supplier }) => ({ id, name: `${item} ${number} ${supplier ?? ''}`, barcode })), search).map((row) => row.id));
@@ -32,7 +33,7 @@ export function BatchesPage() {
         <Table rows={rows} rowKey={(row) => row.id} name="Batches" total={can('items.cost.view')}
           empty={data.length ? 'No batches match.' : 'No batches yet. Turn on expiry dates for an item, then enter the batch on the supplier bill.'} columns={[
             { title: 'Item', get: (row) => row.item, show: (row) => (can('stock.batches.edit') ? <button className="plain link" onClick={() => setOpen(row)}>{row.item}</button> : row.item) },
-            { title: 'Batch', get: (row) => row.number },
+            { title: 'Batch', get: (row) => row.number, show: (row) => <>{row.number} {row.stopped && <Tag tone="warn">Not for sale</Tag>}</> },
             { title: 'Expires', get: (row) => row.expires, show: (row) => (row.expires ? <>{day(row.expires)} {expired(row) ? <Tag tone="warn">Expired</Tag> : row.expires < isoDay(30) && <Tag tone="warn">Soon</Tag>}</> : '') },
             { title: 'Stock', get: (row) => row.qty, kind: 'qty', show: (row) => packs(row.qty, row.pack) },
             { title: 'MRP', get: (row) => row.mrp, show: (row) => rupees(row.mrp) },
@@ -40,10 +41,12 @@ export function BatchesPage() {
             ...(rows.some((row) => row.supplier) ? [{ title: 'Bought from', get: (row: BatchRow) => row.supplier, show: (row: BatchRow) => (row.purchase_id ? <>{row.supplier}
               <button className="plain link block" onClick={() => setPurchase(row.purchase_id!)}>{row.purchase}</button></> : '') }] : []),
             ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: BatchRow) => row.value, kind: 'money' as const }] : []),
+            { title: 'Sold to', get: () => '', show: (row) => <button className="plain link" onClick={() => setBuyers(row)}>Who bought it</button> },
             ...(can('stock.adjustments.edit') && !several ? [{ title: ' ', get: () => '', show: (row: BatchRow) => expired(row) && row.qty > 0
               && <button className="plain link" onClick={() => setGone(row)}>Take off stock</button> }] : []),
           ]} />
       )}
+      {buyers && <Buyers batch={buyers} onClose={() => setBuyers(undefined)} />}
       {purchase && <DocumentDialog path={`purchases/${purchase}`} onClose={() => { setPurchase(undefined); reload(); }} />}
       {open && <Dialog title={`${open.item}, batch ${open.number}`} onClose={() => setOpen(undefined)}>
         <BatchForm batch={open} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} /></Dialog>}
@@ -54,17 +57,35 @@ export function BatchesPage() {
   );
 }
 
+interface Buyer { id: string; number: string; at: string; customer: string; phone: string; qty: number; store: string }
+
+/** For calling back goods, such as a medicine that the maker recalls. */
+function Buyers({ batch, onClose }: { batch: BatchRow; onClose: () => void }) {
+  const { data, error } = useLoad<Buyer[]>(`batches/${batch.id}/sales`);
+  return (
+    <Dialog title={`Who bought ${batch.item}, batch ${batch.number}`} onClose={onClose} wide>
+      {!data ? <Loading error={error} /> : <Table rows={data} rowKey={(row) => row.id} name={`Batch ${batch.number}`} empty="Nobody yet." columns={[
+        { title: 'Bill', get: (row) => row.number }, { title: 'Date', get: (row) => row.at, kind: 'time' },
+        { title: 'Customer', get: (row) => row.customer || 'Not named' }, { title: 'Phone', get: (row) => row.phone },
+        { title: 'Quantity', get: (row) => row.qty, kind: 'qty', show: (row) => packs(row.qty, batch.pack, batch.unit) },
+      ]} />}
+    </Dialog>
+  );
+}
+
 function BatchForm({ batch, onClose, onSaved }: { batch: BatchRow; onClose: () => void; onSaved: () => void }) {
   const [number, setNumber] = useState(batch.number);
   const [expires, setExpires] = useState(batch.expires ?? '');
   const [price, setPrice] = useState(batch.price);
   const [mrp, setMrp] = useState(batch.mrp);
+  const [stopped, setStopped] = useState(batch.stopped ?? false);
   return (
-    <Form onCancel={onClose} save={async () => { await patch(`batches/${batch.id}`, { number, expires: expires || null, price, mrp }); onSaved(); }}>
+    <Form onCancel={onClose} save={async () => { await patch(`batches/${batch.id}`, { number, expires: expires || null, price, mrp, stopped }); onSaved(); }}>
       <Text label="Batch number" value={number} onChange={setNumber} required maxLength={60} />
       <Field label="Expires"><input type="date" value={expires} onChange={(e) => setExpires(e.target.value)} /></Field>
       <Amount label="MRP" value={mrp} onChange={setMrp} />
       <Amount label="Selling price (GST included)" value={price} onChange={setPrice} hint="Empty means the item's price" />
+      <label className="check"><input type="checkbox" checked={stopped} onChange={(e) => setStopped(e.target.checked)} /> Do not sell this batch, such as when the maker calls it back</label>
     </Form>
   );
 }

@@ -76,6 +76,7 @@ await run('day', 8123, async ({ server, device, go, scan, save, total, picture, 
   await owner.getByRole('link', { name: 'Add supplier bill' }).click();
   await owner.getByRole('button', { name: 'New supplier' }).click();
   await owner.getByLabel('Name', { exact: true }).fill('Gupta Traders');
+  await owner.getByLabel('GSTIN').fill('27AAAPL1234C1ZV');
   await save(owner);
   await owner.getByText('Gupta Traders').waitFor();
   await owner.getByLabel("Supplier's bill number").fill('GT/881');
@@ -119,7 +120,7 @@ await run('day', 8123, async ({ server, device, go, scan, save, total, picture, 
   // ---- The cashier bills ----
   const till = await device('ravi');
   const tabs = await till.getByRole('navigation').getByRole('link').allTextContents();
-  assert.deepEqual(tabs, ['Make bills', 'Bills', 'Quotations and orders', 'Home deliveries', 'Items', 'Sizes and colours', 'Barcode labels', 'Stock on hand', 'Serials and warranty', 'Customers', 'Business details', 'Stores', 'Printing', 'My account', 'Help']);
+  assert.deepEqual(tabs, ['Make bills', 'Bills', 'Quotations and orders', 'Home deliveries', 'Items', 'Sizes and colours', 'Barcode labels', 'Stock on hand', 'Serials and warranty', 'Customers', 'Shifts', 'Business details', 'Stores', 'Printing', 'My account', 'Help']);
   done('a cashier sees only the tabs of the cashier role');
 
   await go(till, 'Make bills');

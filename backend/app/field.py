@@ -14,7 +14,7 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import AfterValidator, BaseModel, Field
 
 from app.core import Caller, between, lock, needs, one_store, update
-from app.dues import OVERDUE
+from app.dues import LIMIT, OVERDUE
 from app.fields import MAX_AMOUNT, Name, Note, Qty
 from app.money import record
 from app.offers import free_for, price_for
@@ -118,7 +118,7 @@ def my_beats(caller: Go):
     lists = {str(one["id"]): one for one in price_lists(caller, active_only=True)}
     customers = caller.db.execute(
         "SELECT p.id, p.name, p.phone, p.address, p.city, p.beat_id, p.wholesale, p.price_list_id, "
-        "  p.credit_limit, coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0)"
+        f"  {LIMIT} AS credit_limit, coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0)"
         f"   ::bigint AS balance, {OVERDUE} AS overdue, "
         "  coalesce((SELECT sum(c.amount) FROM field_collections c WHERE c.party_id = p.id AND NOT EXISTS "
         "    (SELECT FROM field_collection_ends e WHERE e.collection_id = c.id)), 0)::bigint AS collected, "

@@ -12,6 +12,8 @@ npm run test:payroll      # attendance, advances and salaries, the same way
 npm run test:panel        # sign-up, paying, the admin areas and the service's panel
 npm run test:sign-in      # codes by SMS, Google, a forgotten password, one phone in two shops
 npm run test:privacy      # notices, consent, requests, breaches
+npm run test:goods-in     # freight, kits, shifts, coupons, held goods, requests between stores
+npm run test:compared     # let-go dues, slabs, stopped batches, holidays, money in and out
 npm run test:medical      # a medical store
 npm run test:distributor  # a distributor, with a phone on the beat
 ```

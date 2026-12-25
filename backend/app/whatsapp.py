@@ -20,6 +20,7 @@ API = os.environ.get("WHATSAPP_API", "https://graph.facebook.com/v23.0")
 TEXTS = {
     "bill": "Dear {{1}}, thank you for shopping at {{2}}. Your bill of {{3}} is here: {{4}} Have a good day.",
     "due": "Dear {{1}}, {{2}} is overdue at {{3}}. Please pay when you can. Thank you.",
+    "statement": "Dear {{1}}, your account at {{2}} stands at {{3}}. See every bill and payment here: {{4}} Thank you.",
     "refill": "Dear {{1}}, your medicine may run out on {{2}}. {{3}} has it ready for you. Call us to order.",
 }
 

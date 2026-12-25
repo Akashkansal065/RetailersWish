@@ -53,6 +53,7 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   const [amount, setAmount] = useState<number | null>(null);
   const [category, setCategory] = useState('');
   const [method, setMethod] = useState('cash');
+  const [on, setOn] = useState(isoDay);
   const [note, setNote] = useState('');
   const { data: business } = useLoad<Business>('business');
   const [taxed, setTaxed] = useState(false);
@@ -62,13 +63,14 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   const moving = category === 'Cash taken by owner' || category === 'Cash put in the bank';
   return (
     <Form onCancel={onClose} save={async () => {
-      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null });
+      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null, day: method !== 'cash' && on !== isoDay() ? on : null });
       onSaved();
     }}>
       <Amount label="Amount" value={amount} onChange={setAmount} required autoFocus />
       <Text label="For" value={category} onChange={setCategory} list="categories" required maxLength={120} hint={category === 'Salaries' ? 'Not for people who get a payslip here. Pay them under “Salaries”, or the cost counts twice.' : 'Choose one, or type your own'} />
       <datalist id="categories">{CATEGORIES.map((one) => <option key={one} value={one} />)}</datalist>
       <MethodPick value={method} onChange={setMethod} />
+      {method !== 'cash' && <Text label="Paid on" type="date" value={on} onChange={setOn} max={isoDay()} required />}
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
       {business && business.gst_scheme !== 'unregistered' && !moving && (
         <label className="check"><input type="checkbox" checked={taxed} onChange={(event) => setTaxed(event.target.checked)} />There is a GST bill for this</label>)}

@@ -11,7 +11,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core import Caller, every_store, lock, needs
+from app.documents import TAKEN_OFF
 from app.fields import MAX_AMOUNT, Note
+from app.taxes import divide
 
 router = APIRouter()
 
@@ -66,6 +68,26 @@ def settle_points(caller: Caller, bill) -> None:
     spend = caller.db.execute("SELECT point_spend AS n FROM businesses").fetchone()["n"]
     if spend and (earned := (bill.total - paid) // spend):
         enter(caller, bill.party_id, earned, "earned", **more)
+
+
+def points_part(caller: Caller, original: dict, total: int) -> tuple[int, int]:
+    """How much of a refund goes back as points, and how many: the share of the bill that points
+    paid. The last return takes what is left, so it always adds up."""
+    with every_store(caller):
+        used = caller.db.execute(
+            "SELECT coalesce(sum(p.amount) FILTER (WHERE p.document_id = %(id)s), 0)::bigint AS amount, "
+            "  coalesce(-sum(p.points) FILTER (WHERE p.document_id = %(id)s), 0)::bigint AS points, "
+            "  coalesce(sum(p.amount), 0)::bigint AS amount_left, coalesce(-sum(p.points), 0)::bigint AS points_left "
+            "FROM point_entries p JOIN documents d ON d.id = p.document_id "
+            "WHERE p.kind = 'used' AND %(id)s IN (d.id, d.original_id)", {"id": original["id"]}).fetchone()
+        left = original["total"] - caller.db.execute(
+            f"SELECT {TAKEN_OFF} AS n FROM documents d WHERE d.id = %s", (original["id"],)).fetchone()["n"]
+    if not used["amount_left"]:
+        return 0, 0
+    if total >= left:
+        return min(used["amount_left"], total), used["points_left"]
+    return (min(divide(used["amount"] * total, original["total"]), used["amount_left"]),
+            min(divide(used["points"] * total, original["total"]), used["points_left"]))
 
 
 def take_back_points(caller: Caller, original: dict, document_id: UUID) -> None:

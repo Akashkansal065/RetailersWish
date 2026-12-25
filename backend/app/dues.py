@@ -31,6 +31,11 @@ OVERDUE = (
 )
 
 
+# A few rupees do not stop anyone's credit. Customers without a limit of their own have the shop's.
+COUNTS_AS_OVERDUE = f"(SELECT CASE WHEN x.n > b.overdue_ignore THEN x.n ELSE 0 END FROM (SELECT {OVERDUE} AS n) x CROSS JOIN businesses b)"
+LIMIT = "coalesce(p.credit_limit, (SELECT usual_credit FROM businesses))"
+
+
 @router.get("/api/reports/dues")
 def dues(caller: Annotated[Caller, needs("reports.dues.view")],
          kind: Literal["customer", "supplier"] = "customer"):
@@ -39,7 +44,8 @@ def dues(caller: Annotated[Caller, needs("reports.dues.view")],
         return caller.db.execute(
             "SELECT * FROM (SELECT p.id, p.name, p.phone, p.credit_days, coalesce(b.name, '') AS beat, "
             "  coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0)::bigint AS balance, "
-            f"  {OVERDUE} AS overdue, {older_than('30')} AS over_30, {older_than('60')} AS over_60, "
+            f"  {OVERDUE} AS overdue, "
+            f"  CASE WHEN p.credit_days IS NULL THEN 0 ELSE {older_than('greatest(p.credit_days - 7, 0)')} END AS within_7, {older_than('30')} AS over_30, {older_than('60')} AS over_60, "
             f"  {older_than('90')} AS over_90, "
             "  (SELECT max(at) FROM party_entries e WHERE e.party_id = p.id AND e.kind = 'payment') AS last_paid "
             "  FROM parties p LEFT JOIN beats b ON b.id = p.beat_id WHERE p.kind = %s) d "

@@ -287,7 +287,17 @@ export function PeriodPick({ value, onChange }: { value: Period; onChange: (valu
 
 // ---- Search with a scanner ----
 
-interface Findable { id: string; name: string; barcode?: string | null; phone?: string; price?: number; salt?: string; rack?: string }
+interface Findable { id: string; name: string; barcode?: string | null; barcodes?: { code: string; qty: number }[]; phone?: string; price?: number; salt?: string; rack?: string }
+
+/** The item with exactly this barcode, and how many one scan stands for, such as 12 for a case. */
+export function byCode<T extends Pick<Findable, 'barcode' | 'barcodes'>>(list: T[], code: string): [T, number] | undefined {
+  const first = list.find((one) => one.barcode === code);
+  if (first) return [first, 1000];
+  for (const one of list) {
+    const other = one.barcodes?.find((each) => each.code === code);
+    if (other) return [one, other.qty];
+  }
+}
 
 export function matches<T extends Findable>(list: T[], text: string): T[] {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
@@ -303,7 +313,7 @@ export function matches<T extends Findable>(list: T[], text: string): T[] {
  * Enter, so Enter first looks for an exact barcode, then takes the marked result.
  */
 export function Finder<T extends Findable>({ list, onPick, onUnknown, placeholder, label, inputRef, autoFocus }: {
-  list: T[]; onPick: (one: T) => void; onUnknown?: (text: string) => boolean | void; placeholder: string;
+  list: T[]; onPick: (one: T, qty: number) => void; onUnknown?: (text: string) => boolean | void; placeholder: string;
   label: string; inputRef?: React.RefObject<HTMLInputElement | null>; autoFocus?: boolean;
 }) {
   const [text, setText] = useState('');
@@ -311,13 +321,14 @@ export function Finder<T extends Findable>({ list, onPick, onUnknown, placeholde
   const [missing, setMissing] = useState('');
   const listId = useId();
   const found = matches(list, text).slice(0, 8);
-  const pick = (one: T) => { setText(''); setMarked(0); setMissing(''); onPick(one); };
+  const pick = (one: T, qty = 1000) => { setText(''); setMarked(0); setMissing(''); onPick(one, qty); };
   const enter = (typed: string) => {
     if (!typed) return;
-    const exact = list.find((one) => one.barcode === typed);
+    const exact = byCode(list, typed);
+    if (exact) return pick(...exact);
     // A scanned code that is not known must never pick some other item.
     const looksScanned = /^\d{8,}$/.test(typed);
-    const one = exact ?? (looksScanned && !found[marked]?.phone ? undefined : found[marked]);
+    const one = (looksScanned && !found[marked]?.phone ? undefined : found[marked]);
     if (one) return pick(one);
     setText('');
     if (!onUnknown?.(typed)) setMissing(typed); // True means that it was something else we know.

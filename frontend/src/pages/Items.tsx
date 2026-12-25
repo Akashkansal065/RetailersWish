@@ -1,9 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
-import { patch, post, type Item } from '../api';
+import { patch, post, put, type Item } from '../api';
 import { packs, percent, plain } from '../format';
 import { ImportDialog } from '../importing';
 import {
-  Amount, Dialog, Form, Loading, matches, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
+  Amount, byCode, Dialog, Form, Loading, matches, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
 } from '../ui';
 import { PhotoBox } from '../photo';
 import { toLabels } from './Labels';
@@ -44,6 +44,11 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
   const [size, setSize] = useState<number | null>(item?.case_size ?? 1);
   const [buy, setBuy] = useState<number | null>(item?.scheme_buy || null);
   const [free, setFree] = useState<number | null>(item?.scheme_free || null);
+  const [lead, setLead] = useState<number | null>(item?.lead_days ?? null);
+  const [ask, setAsk] = useState(item?.ask_price ?? false);
+  const [shelf, setShelf] = useState<number | null>(item?.shelf_days ?? null);
+  const [least, setLeast] = useState<number | null>(item?.order_min || null);
+  const [codes, setCodes] = useState((item?.barcodes ?? []).map((one): { code: string; qty: number | null } => one));
   const [create, setCreate] = useState(false);
   const nameBox = useRef<HTMLInputElement>(null);
   const showCost = can('items.cost.view');
@@ -56,16 +61,18 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
     const body = {
       name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
       wholesale_qty: bulk || null, is_service: service, online, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
-      salt, schedule, pack: pack || 1, rack, scale_code: scale.trim() ? scale.trim().padStart(5, '0') : null, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0,
+      salt, schedule, pack: pack || 1, rack, scale_code: scale.trim() ? scale.trim().padStart(5, '0') : null, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0, lead_days: lead, order_min: least ?? 0, ask_price: ask, shelf_days: shelf || null,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
     else await post('items', { ...body, id, opening: opening ?? 0 });
+    const barcodes = codes.filter((one) => one.code.trim()).map((one) => ({ code: one.code.trim(), qty: one.qty || 1000 }));
+    if (barcodes.length || item?.barcodes?.length) await put(`items/${id}/barcodes`, { codes: barcodes });
     let saved = body.barcode;
     if (create && !saved) {
       [{ barcode: saved }] = await post<{ barcode: string }[]>('items/barcodes', { item_ids: [id] });
     }
-    onSaved({ ...body, id, name: name.trim(), barcode: saved, unit: unit.toUpperCase(), price: price!, active });
+    onSaved({ ...body, barcodes, id, name: name.trim(), barcode: saved, unit: unit.toUpperCase(), price: price!, active });
   }
 
   return (
@@ -105,12 +112,14 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
         <Amount label="Warn when stock falls to" places={3} value={low} onChange={setLow} />
       </Field2>
       <label className="check"><input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> A service without stock, such as a delivery charge or a repair</label>
+      <label className="check"><input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} /> The cashier types the price, such as for loose vegetables</label>
       <label className="check"><input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} /> Show on the online page</label>
       {item && <PhotoBox id={id} version={item.photo ?? null} name={item.name} />}
       {!item && online && <p className="quiet">Save the item first. Then open it again to add a photo.</p>}
       <details open={batches || serials || Boolean(warranty)}><summary>Expiry dates, serial numbers and warranty</summary>
         <label className="check"><input type="checkbox" checked={batches} onChange={(e) => setBatches(e.target.checked)} /> Comes in batches with an expiry date, or at more than one printed price</label>
         <label className="check"><input type="checkbox" checked={serials} onChange={(e) => setSerials(e.target.checked)} /> Each piece has a serial number or IMEI</label>
+        {batches && <Amount label="Shelf life when it is made or packed here (days)" places={0} value={shelf} onChange={setShelf} max={3650} hint="Gives it a batch and an expiry date by itself" />}
         <Amount label="Warranty (months)" places={0} value={warranty} onChange={setWarranty} />
       </details>
       {(me.distributor || Boolean(buy)) && !serials && <details open={Boolean(buy) || (size ?? 1) > 1}><summary>Free goods and cases</summary>
@@ -131,6 +140,20 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
           <Text label="Scale code" value={scale} onChange={setScale} pattern="[0-9]{1,5}" inputMode="numeric" hint="The item's number in the weighing scale" /></Field2>
         {extra('Style (the name shared by all its sizes)', 'style')}
         <Field2>{extra('Size', 'size')}{extra('Colour', 'colour')}</Field2>
+      </details>
+      {!service && <details open={lead !== null || Boolean(least)}><summary>Ordering it</summary>
+        <Field2>
+          <Amount label="Days until it is delivered" places={0} value={lead} onChange={setLead} max={365} hint="Suggests an order early enough. Empty counts a week." />
+          <Amount label="Smallest order" places={3} value={least} onChange={setLeast} hint="The least that the supplier sends" />
+        </Field2>
+      </details>}
+      <details open={codes.length > 0}><summary>More barcodes, such as on a case</summary>
+        {codes.map((one, place) => <Field2 key={place}>
+          <Text label="Other barcode" value={one.code} onChange={(code) => setCodes(codes.map((other, i) => (i === place ? { ...other, code } : other)))} maxLength={60}
+            onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }} />
+          <Amount label="One scan is this many" places={3} value={one.qty} onChange={(qty) => setCodes(codes.map((other, i) => (i === place ? { ...other, qty } : other)))} />
+        </Field2>)}
+        <button type="button" className="plain link" onClick={() => setCodes([...codes, { code: '', qty: 1000 }])}>Add a barcode</button>
       </details>
       {item ? <label className="check"><input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> On sale</label>
         : <Amount label="Stock now" places={3} value={opening} onChange={setOpening} hint="What is on the shelf today" />}
@@ -162,7 +185,7 @@ export function ItemsPage() {
 
   function found(text: string) {
     if (!data) return; // Not loaded yet, so the item may well exist.
-    const exact = data.find((item) => item.barcode === text);
+    const exact = byCode(data, text)?.[0];
     if (exact) {
       setSearch('');
       setOpen(exact);

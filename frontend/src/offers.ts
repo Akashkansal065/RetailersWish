@@ -6,7 +6,8 @@ import { share, sum, times } from './taxes';
 export type OfferKind = 'percent' | 'price' | 'buy_get' | 'combo' | 'bill_percent' | 'bill_amount';
 export interface Offer {
   id: string; name: string; kind: OfferKind; scope: 'items' | 'category' | 'brand' | 'all'; scope_name: string;
-  value: number; buy: number; get: number; spend: number; starts: string; ends: string | null; active: boolean; level_id?: string | null; // Only for members of this level.
+  value: number; buy: number; get: number; spend: number; least?: number; starts: string; ends: string | null; active: boolean; level_id?: string | null; // Only for members of this level.
+  code?: string; max_uses?: number | null; used?: number | null; // An offer that needs a coupon code.
   items: { item_id: string; qty: number }[];
 }
 export interface OfferLine { item: Pick<Item, 'id' | 'category' | 'brand'>; price: number; qty: number; wholesale: boolean }
@@ -35,6 +36,10 @@ export const runningOn = (offers: Offer[], day: string) =>
   offers.filter((offer) => offer.starts <= day && (!offer.ends || offer.ends >= day));
 
 /** Leaves out the offers of member levels that this customer does not have on this day. */
+/** Offers with a code count only when that code is on the bill, and not more often than allowed. */
+export const withCoupon = (offers: Offer[], coupon: string) =>
+  offers.filter((offer) => !offer.code || (offer.code === coupon && !(offer.max_uses && (offer.used ?? 0) >= offer.max_uses)));
+
 export function forMember(offers: Offer[], customer: Pick<Customer, 'level_id' | 'member_until'> | null | undefined, day: string): Offer[] {
   const level = customer && (!customer.member_until || customer.member_until >= day) ? customer.level_id : null;
   return offers.filter((offer) => !offer.level_id || offer.level_id === level);
@@ -90,11 +95,13 @@ function spread(amount: number, over: [number, number][]): Map<number, number> {
  */
 export function bestOffers(lines: OfferLine[], offers: Offer[]): Off[][] {
   const gross = lines.map((line) => times(line.price, line.qty));
+  // Some offers start at a quantity, counted over everything they cover.
+  const enough = new Set(offers.filter((offer) => sum(lines.filter((line) => !line.wholesale && covers(offer, line.item)).map((line) => line.qty)) >= (offer.least ?? 0)));
   const single = lines.map((line, i): Off | null => {
     let best: Off | null = null;
     if (line.wholesale) return best;
     for (const offer of offers) {
-      if ((offer.kind !== 'percent' && offer.kind !== 'price') || !covers(offer, line.item)) continue;
+      if ((offer.kind !== 'percent' && offer.kind !== 'price') || !enough.has(offer) || !covers(offer, line.item)) continue;
       const off = offer.kind === 'percent' ? share(gross[i], offer.value, 10000) : gross[i] - times(offer.value, line.qty);
       if (off > (best?.[1] ?? 0)) best = [offer.id, off];
     }

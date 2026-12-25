@@ -120,11 +120,16 @@ def goods(place: int, line: dict) -> dict:
     }
 
 
+EWAY_FROM = 50_000_00  # rule 138 of the CGST Rules
+
+
 @router.get("/api/einvoices")
 def einvoices(start: date, end: date, caller: See):
     """Bills and notes to registered buyers, what each still misses, and one file for the rest."""
     documents = with_lines(caller, caller.db.execute(
         DOCUMENTS + "WHERE d.kind LIKE 'sale%%' AND d.gst_scheme = 'regular' AND d.party_gstin IS NOT NULL "
+        # A bill of supply, with nothing on it that has GST, needs none.
+        "AND EXISTS (SELECT FROM document_lines l WHERE l.document_id = d.id AND l.gst_bp > 0) "
         "AND d.at >= %s AND d.at < %s ORDER BY d.at, d.number LIMIT 2000", between(start, end),
     ).fetchall())
     rows, file = [], []
@@ -134,7 +139,13 @@ def einvoices(start: date, end: date, caller: See):
                     | {"missing": gaps})
         if not gaps and not one["irn"]:
             file.append(invoice(one))
-    return {"documents": rows, "file": file, "can_send": gstn.ready(caller.db)}
+    # Goods worth this much need an e-way bill to travel between states. Inside a state the limit can differ.
+    eway = caller.db.execute(
+        "SELECT d.id, d.number, d.at, d.party_name, d.total FROM documents d WHERE d.kind = 'sale' AND d.gst_scheme <> 'unregistered' "
+        "AND d.total >= %s AND d.at >= %s AND d.at < %s AND EXISTS (SELECT FROM document_lines l JOIN items i ON i.id = l.item_id "
+        "  WHERE l.document_id = d.id AND NOT i.is_service) AND NOT EXISTS (SELECT FROM document_codes c WHERE c.document_id = d.id "
+        "  AND c.kind = 'eway' AND c.number <> '') ORDER BY d.at DESC LIMIT 200", (EWAY_FROM, *between(start, end))).fetchall()
+    return {"documents": rows, "file": file, "can_send": gstn.ready(caller.db), "eway": eway}
 
 
 class Trip(BaseModel):

@@ -7,7 +7,7 @@ are for the whole business, whichever store is chosen.
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import APIRouter, HTTPException
 from psycopg.errors import UniqueViolation
@@ -73,6 +73,7 @@ BUILT_IN = {
     "esi_due": ("ESI to deposit", "payable", True),
     "ptax_due": ("Professional tax to deposit", "payable", True),
     "tds_due": ("Income tax (TDS) to deposit", "payable", True),
+    "unbilled": ("Goods that came without a bill", "payable", False),
     "vouchers": ("Store credit and gift vouchers", "payable", False),
     "crate_deposits": ("Deposits for crates and bottles", "payable", False),
     "clearing": ("Bills that do not add up", "payable", False),
@@ -94,6 +95,7 @@ BUILT_IN = {
     "cash_short": ("Cash short at closing", "expense", True),
     "points": ("Loyalty points used", "expense", False),
     "round_off": ("Rounding", "expense", False),
+    "let_go": ("Dues let go", "expense", False),
 }
 EXPENSE = "expense:"
 
@@ -339,6 +341,15 @@ def cancel_journal(journal_id: UUID, body: Cancel, caller: Edit):
         return
     if old["reverses"]:
         raise HTTPException(409, "This entry already cancels another one")
+    assets = [row["id"] for row in caller.db.execute("SELECT id FROM assets")]
+    if journal_id in {uuid5(one, what) for one in assets for what in ("bought", "gone")} or caller.db.execute(
+        "SELECT 1 FROM asset_steps WHERE journal_id = %s", (journal_id,)).fetchone():
+        raise HTTPException(409, "This entry belongs to the list of equipment. Remove or change it there.")
+    reverse_journal(caller, old, body.id)
+
+
+def reverse_journal(caller: Caller, old: dict, new_id: UUID) -> None:
+    journal_id = old["id"]
     if caller.db.execute(
         "SELECT 1 FROM (SELECT DISTINCT ON (bank_line_id) kind, entries FROM bank_marks "
         "  ORDER BY bank_line_id, seq DESC) m WHERE kind = 'matched' AND %s = ANY (entries)",
@@ -357,7 +368,7 @@ def cancel_journal(journal_id: UUID, body: Cancel, caller: Edit):
     before = caller.store
     caller.store = store["store_id"] if store else before
     add_journal(
-        caller, Journal(id=body.id, day=today(), note=f"Cancels {old['number']}",
+        caller, Journal(id=new_id, day=today(), note=f"Cancels {old['number']}",
                         lines=[JournalLine(**line) for line in lines]), journal_id,
     )
     caller.store = before
@@ -441,3 +452,55 @@ def profit(known: dict, amounts: dict[str, int], stock_before: int, stock_after:
         if GROUPS[known[code]["group"]][1] in ("income", "expense")
     )
     return earned + stock_after - stock_before
+
+
+SeeBooks = Annotated[Caller, needs("reports.books.view")]
+
+
+@router.get("/api/reports/cash-flow")
+def cash_flow(start: date, end: date, caller: SeeBooks):
+    """Where money came from and where it went. Money is cash, banks, and UPI and card payments
+    that are still to arrive. For every voucher that moved money it shows the other side, so the
+    parts always add up to what the money changed by."""
+    first, last = between(start, end)
+    with every_store(caller):
+        known = all_accounts(caller)
+        money = [code for code, one in known.items() if one["group"] == "bank" or code in MONEY]
+        rows = caller.db.execute(
+            "WITH period AS (SELECT * FROM postings WHERE at >= %(first)s AND at < %(last)s), "
+            "moved AS (SELECT voucher FROM period WHERE account = ANY(%(money)s) GROUP BY voucher HAVING sum(amount) <> 0) "
+            "SELECT account, -sum(amount)::bigint AS amount FROM period JOIN moved USING (voucher) "
+            "WHERE NOT account = ANY(%(money)s) GROUP BY account HAVING sum(amount) <> 0",
+            {"first": first, "last": last, "money": money}).fetchall()
+        before, after = (sum(amount for code, amount in balances(caller, at).items() if code in money) for at in (first, last))
+    parts = [{"code": row["account"], "name": known[row["account"]]["name"], "group": known[row["account"]]["group"],
+              "amount": row["amount"]} for row in rows]
+    return {"before": before, "after": after, "parts": sorted(parts, key=lambda one: -abs(one["amount"]))}
+
+
+@router.get("/api/reports/months")
+def months(caller: SeeBooks, end: date | None = None):
+    """Profit and loss for each of twelve months."""
+    month = (end or today()).replace(day=1)
+    starts = [month]
+    while len(starts) < 12:
+        starts.append((starts[-1] - timedelta(days=1)).replace(day=1))
+    found = []
+    with every_store(caller):
+        known = all_accounts(caller)
+        stock_after = None
+        for one in starts:
+            first, last = day_start(one), day_start((one + timedelta(days=32)).replace(day=1))
+            amounts = balances(caller, last, first)
+            if stock_after is None:
+                stock_after = stock_value(caller, last)
+            stock_before = stock_value(caller, first)
+
+            def total(*groups, amounts=amounts):
+                return sum(amount for code, amount in amounts.items() if known[code]["group"] in groups)
+            found.append({
+                "month": one, "sales": -total("sales"), "cost": total("cost") + stock_before - stock_after,
+                "income": -total("income"), "expenses": total("expense"),
+                "profit": profit(known, amounts, stock_before, stock_after)})
+            stock_after = stock_before
+    return found[::-1]

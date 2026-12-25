@@ -5,7 +5,7 @@ import { day, quantity, rupees, when, whatsapp } from '../format';
 import { orderText, printOrder, type Order, type WholeOrder } from '../printing';
 import { sum, times } from '../taxes';
 import {
-  Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Problem, query, storeColumn, Table, Tag, Text, thisMonth,
+  byCode, Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Problem, query, storeColumn, Table, Tag, Text, thisMonth,
   useAction, useLoad, useMe,
 } from '../ui';
 import type { Party } from './Parties';
@@ -43,7 +43,7 @@ export function OrdersPage() {
 }
 
 interface Suggestion {
-  item_id: string; name: string; unit: string; cost?: number | null; low_stock: number; stock: number; sold: number; coming: number;
+  item_id: string; name: string; unit: string; cost?: number | null; low_stock: number; stock: number; sold: number; coming: number; held: number; lead_days: number | null;
   suggested: number; supplier_id: string | null; supplier: string | null;
 }
 interface Line { item_id: string; name: string; unit: string; qty: number | null; price: number | null }
@@ -64,15 +64,15 @@ function NewOrder({ onClose, onSaved }: { onClose: () => void; onSaved: (id: str
   const put = (line: Line, add: boolean) => {
     setProblem('');
     setLines((old) => (old.some((one) => one.item_id === line.item_id)
-      ? old.map((one) => (add && one.item_id === line.item_id ? { ...one, qty: (one.qty ?? 0) + 1000 } : one)) : [...old, line]));
+      ? old.map((one) => (add && one.item_id === line.item_id ? { ...one, qty: (one.qty ?? 0) + (line.qty ?? 0) } : one)) : [...old, line]));
   };
-  const add = (item: Item) => put({ item_id: item.id, name: item.name, unit: item.unit, qty: 1000, price: item.cost ?? null }, true);
+  const add = (item: Item, qty = 1000) => put({ item_id: item.id, name: item.name, unit: item.unit, qty, price: item.cost ?? null }, true);
   const change = (item: string, part: Partial<Line>) => setLines((old) => old.map((line) => (line.item_id === item ? { ...line, ...part } : line)));
   function boxEnter(code?: string) {
     finder.current?.focus();
     if (!code) return;
-    const found = items.data?.find((item) => item.barcode === code);
-    if (found) add(found); else setProblem(`Nothing found for “${code}”`);
+    const found = byCode(items.data ?? [], code);
+    if (found) add(...found); else setProblem(`Nothing found for “${code}”`);
   }
   // What this supplier brought last time comes first, then items nobody has supplied yet.
   const useful = useMemo(() => (advice.data ?? [])
@@ -121,12 +121,13 @@ function NewOrder({ onClose, onSaved }: { onClose: () => void; onSaved: (id: str
         <label className="check">Enough for <NumberInput className="short" places={0} value={days} onChange={setDays} aria-label="Days to cover" /> days</label>
         {useful.length > 0 && <button type="button" onClick={() => take(useful)}>Add all {useful.length}</button>}
       </div>
-      <p className="quiet">Items at their warning level, or that would run out within a week at the speed of the last 30 days.</p>
+      <p className="quiet">Items at their warning level, or that would run out before new goods can come, at the speed of the last 30 days. Set the days for delivery on the item. Otherwise it is a week.</p>
       {!advice.data ? <Loading error={advice.error} /> : (
         <Table rows={useful} rowKey={(row) => row.item_id} empty="Nothing needs ordering." columns={[
           { title: 'Item', get: (row) => row.name },
           { title: 'In stock', get: (row) => row.stock, kind: 'qty' },
           { title: 'Coming', get: (row) => row.coming || null, kind: 'qty' },
+          ...(useful.some((row) => row.held) ? [{ title: 'Held for customers', get: (row: Suggestion) => row.held || null, kind: 'qty' as const }] : []),
           { title: 'Sold in 30 days', get: (row) => row.sold || null, kind: 'qty' },
           { title: 'Order', get: (row) => row.suggested, show: (row) => `${quantity(row.suggested)} ${row.unit}`, kind: 'qty' },
           { title: 'Last bought from', get: (row) => row.supplier },
@@ -152,7 +153,7 @@ function OrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
     if (!sure && unfinished?.lines.length && unfinished.order?.id !== id) return setDoing('replace');
     const [items, business] = await Promise.all([get<Item[]>('items'), can('business.details.view') ? get<Business>('business') : null]);
     const draft: Draft = {
-      ...blank(), order: { id, number: data!.number }, supplier: { id: data!.supplier_id, name: data!.supplier, gstin: data!.gstin },
+      ...blank(), order: { id, number: data!.number }, ordered: Object.fromEntries(data!.lines.map((line) => [line.item_id, Math.max(line.qty - line.received, 0)])), supplier: { id: data!.supplier_id, name: data!.supplier, gstin: data!.gstin },
       interstate: Boolean(data!.gstin && business?.state_code && data!.gstin.slice(0, 2) !== business.state_code),
       lines: data!.lines.flatMap((line) => {
         const item = items.find((one) => one.id === line.item_id);
@@ -184,6 +185,11 @@ function OrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
         {waiting && can('purchases.orders.edit') && <button onClick={() => setDoing('close')}>Nothing more will come</button>}
         <button onClick={() => whatsapp(data.phone, orderText(data, me.business))}>Send on WhatsApp</button>
         {can('business.details.view') && <button onClick={() => void run(async () => printOrder(data, await get<Business>('business')))}>Print</button>}
+        {waiting && store && can('purchases.bills.edit') && <button onClick={() => void run(async () => {
+          await write(`receipt:${me.business_id}`, { supplier: { id: data.supplier_id, name: data.supplier }, order: { id, number: data.number },
+            lines: data.lines.filter((line) => line.received < line.qty).map((line) => ({ item_id: line.item_id, qty: line.qty - line.received, cost: line.price })) });
+          location.hash = '#/receipts';
+        })}>Goods came without a bill</button>}
         {waiting && store && can('purchases.bills.edit') && <button className="primary" onClick={() => void run(() => receive(false))}>Goods arrived</button>}
       </div>
       {doing === 'close' && <Confirm title="Close this order?" text="The rest is no longer expected, and may be suggested for ordering again." label="Close order"

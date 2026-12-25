@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter
 
+from app.accounts import all_accounts
 from app.core import Caller, between, day_start, every_store, needs, today
 from app.documents import ADDS, BELOW_COST, LATE, SALE_KINDS
 from app.items import LOW_STORES
@@ -108,20 +109,119 @@ def sales_report(
 
 @router.get("/api/reports/profit")
 def profit_report(
-    start: date, end: date, by: Literal["day", "item", "category", "brand", "style"],
+    start: date, end: date,
+    by: Literal["day", "item", "category", "brand", "style", "customer", "salesperson", "beat", "store"],
     caller: Annotated[Caller, needs("reports.profit.view")],
 ):
     """Sales before tax, less what the goods cost. Lines with no known cost are left out
     of the profit and shown separately."""
-    label, group = {"day": (DAY, DAY), "item": ("i.name", "i.id")}.get(by, (f"i.{by}", f"i.{by}"))
+    label, group = {
+        "day": (DAY, DAY), "item": ("i.name", "i.id"), "customer": ("coalesce(p.name, '')", "p.id"), "store": ("s.name", "s.id"),
+        "salesperson": ("coalesce(q.name, '')", "q.id"), "beat": ("coalesce(b.name, '')", "b.id"),
+    }.get(by, (f"i.{by}", f"i.{by}"))
     return caller.db.execute(
         f"SELECT {label} AS label, "
         f"  coalesce(sum({SIGN} * l.taxable) FILTER (WHERE l.cost IS NOT NULL), 0)::bigint AS sales, "
         f"  coalesce(round(sum({SIGN} * l.cost * (l.qty + l.free) / 1000.0)), 0)::bigint AS cost, "
         f"  coalesce(sum({SIGN} * l.taxable) FILTER (WHERE l.cost IS NULL), 0)::bigint AS unknown_cost "
         "FROM document_lines l JOIN documents d ON d.id = l.document_id "
-        f"JOIN items i ON i.id = l.item_id WHERE {SALES} GROUP BY {group} ORDER BY 1", dates(start, end),
+        "JOIN items i ON i.id = l.item_id JOIN stores s ON s.id = d.store_id LEFT JOIN parties p ON p.id = d.party_id "
+        "LEFT JOIN beats b ON b.id = p.beat_id LEFT JOIN documents o ON o.id = d.original_id "
+        "LEFT JOIN salespeople q ON q.id = coalesce(d.salesperson_id, o.salesperson_id) "
+        f"WHERE {SALES} GROUP BY {group} ORDER BY 1", dates(start, end),
     ).fetchall()
+
+
+@router.get("/api/reports/stock-days")
+def stock_days(start: date, end: date, caller: Annotated[Caller, needs("stock.adjustments.view")]):
+    """What each item had before a period, what moved in it, and what was there at its end. It
+    starts from today's totals and takes off what moved since."""
+    rows = caller.db.execute(
+        "SELECT i.id, i.name, i.unit, i.pack, i.category, (now.qty - coalesce(m.since, 0) - coalesce(m.moved, 0))::bigint AS before, "
+        "  coalesce(m.came, 0)::bigint AS came, coalesce(m.sold, 0)::bigint AS sold, "
+        "  coalesce(m.corrected, 0)::bigint AS corrected, "
+        "  coalesce(m.moved - m.came - m.sold - m.corrected, 0)::bigint AS other, "
+        "  (now.qty - coalesce(m.since, 0))::bigint AS after, "
+        "  round((now.qty - coalesce(m.since, 0)) * coalesce((SELECT coalesce(n.avg_cost, n.cost) FROM stock_moves n "
+        "    WHERE n.item_id = i.id AND n.at < %(end)s AND coalesce(n.avg_cost, n.cost) IS NOT NULL ORDER BY n.at DESC LIMIT 1), "
+        "    i.avg_cost, i.cost) / 1000.0)::bigint AS value "
+        "FROM (SELECT item_id, sum(qty) AS qty FROM stock_totals GROUP BY item_id) now JOIN items i ON i.id = now.item_id "
+        "LEFT JOIN (SELECT item_id, sum(qty) FILTER (WHERE at >= %(end)s) AS since, coalesce(sum(qty) FILTER (WHERE at < %(end)s), 0) AS moved, "
+        "    coalesce(sum(qty) FILTER (WHERE at < %(end)s AND kind IN ('purchase', 'purchase_return', 'receipt', 'receipt_end', 'opening')), 0) AS came, "
+        "    coalesce(sum(qty) FILTER (WHERE at < %(end)s AND kind IN ('sale', 'sale_return')), 0) AS sold, "
+        "    coalesce(sum(qty) FILTER (WHERE at < %(end)s AND kind = 'adjustment'), 0) AS corrected "
+        "  FROM stock_moves WHERE at >= %(start)s GROUP BY item_id) m ON m.item_id = i.id ORDER BY i.name", dates(start, end)).fetchall()
+    rows = [row for row in rows if any(row[key] for key in ("before", "came", "sold", "corrected", "other", "after"))]
+    if not caller.can("items.cost.view"):
+        for row in rows:
+            del row["value"]
+    return rows
+
+
+@router.get("/api/reports/losses")
+def losses(start: date, end: date, caller: Annotated[Caller, needs("stock.adjustments.view")]):
+    """Stock corrections by their reason, which is what stands before a colon in the note."""
+    rows = caller.db.execute(
+        "SELECT CASE WHEN m.count_id IS NOT NULL THEN 'Stock count' ELSE split_part(m.note, ':', 1) END AS reason, i.name, i.unit, i.pack, "
+        "  sum(m.qty)::bigint AS qty, round(sum(m.qty * coalesce(m.avg_cost, m.cost, 0) / 1000.0))::bigint AS value "
+        "FROM stock_moves m JOIN items i ON i.id = m.item_id WHERE m.kind = 'adjustment' AND m.at >= %(start)s AND m.at < %(end)s "
+        "GROUP BY 1, i.id HAVING sum(m.qty) <> 0 ORDER BY value, i.name", dates(start, end)).fetchall()
+    if not caller.can("items.cost.view"):
+        for row in rows:
+            del row["value"]
+    return rows
+
+
+@router.get("/api/reports/stores")
+def store_report(start: date, end: date, caller: Annotated[Caller, needs("reports.books.view")]):
+    """What each store earned. Entries that name no store, such as journals, stand by themselves.
+
+    Goods count at their cost when they were sold, so a store's figures do not wait for a stock count.
+    """
+    period = dates(start, end) | {"late": LATE}
+    bought = "d.kind IN ('purchase', 'purchase_return', 'purchase_credit', 'purchase_debit') AND d.at >= %(start)s AND d.at < %(end)s"
+    with every_store(caller):
+        rows = caller.db.execute(
+            "SELECT s.id, s.name, "
+            f"  coalesce((SELECT sum({SIGN} * (d.taxable + CASE WHEN d.gst_scheme = 'regular' AND NOT %(late)s = ANY (d.flags) THEN 0 ELSE d.cgst + d.sgst + d.igst END)) "
+            f"    FROM documents d WHERE d.store_id = s.id AND {SALES}), 0)::bigint AS sales, "
+            f"  coalesce((SELECT round(sum({SIGN} * l.cost * (l.qty + l.free) / 1000.0)) FROM document_lines l "
+            f"    JOIN documents d ON d.id = l.document_id WHERE d.store_id = s.id AND {SALES}), 0)::bigint AS cost, "
+            f"  (SELECT count(*) FROM document_lines l JOIN documents d ON d.id = l.document_id "
+            f"    WHERE d.store_id = s.id AND l.cost IS NULL AND {SALES}) AS unknown_cost, "
+            "  coalesce((SELECT round(sum(m.qty * coalesce(m.avg_cost, m.cost, 0) / 1000.0)) FROM stock_moves m WHERE m.store_id = s.id "
+            "    AND m.kind = 'adjustment' AND m.at >= %(start)s AND m.at < %(end)s), 0)::bigint "
+            # Goods that got lost on the way to this store.
+            "  - coalesce((SELECT round(sum((l.qty - g.qty) * coalesce(l.cost, 0) / 1000.0)) FROM transfers t JOIN transfer_receipts r "
+            "      ON r.transfer_id = t.id JOIN transfer_receipt_lines g ON g.transfer_id = t.id JOIN transfer_lines l "
+            "      ON l.transfer_id = t.id AND l.line = g.line WHERE t.to_store = s.id AND r.at >= %(start)s AND r.at < %(end)s), 0)::bigint "
+            "  AS corrections, "
+            # What supplier bills cost beyond the goods, less freight that went into stock later.
+            "  coalesce((SELECT round(sum(CASE WHEN d.kind IN ('purchase', 'purchase_debit') THEN 1 ELSE -1 END * "
+            "      (d.taxable + CASE WHEN d.gst_scheme = 'regular' THEN 0 ELSE d.cgst + d.sgst + d.igst END "
+            "       - coalesce((SELECT sum(l.cost * (l.qty + l.free) / 1000.0) FROM document_lines l JOIN items i ON i.id = l.item_id "
+            f"          WHERE l.document_id = d.id AND NOT i.is_service), 0)))) FROM documents d WHERE d.store_id = s.id AND {bought}), 0)::bigint "
+            "  - coalesce((SELECT sum(c.in_stock) FROM purchase_charges c JOIN documents d ON d.id = c.document_id "
+            "      WHERE d.store_id = s.id AND c.at >= %(start)s AND c.at < %(end)s), 0)::bigint AS extra "
+            "FROM stores s ORDER BY s.name", period).fetchall()
+        spent = caller.db.execute(
+            "SELECT coalesce(m.store_id, c.store_id, d.store_id, e.store_id) AS store, x.account, sum(x.amount)::bigint AS amount "
+            "FROM postings x LEFT JOIN money_entries m ON m.id = x.ref LEFT JOIN cash_closings c ON c.id = x.ref "
+            "LEFT JOIN documents d ON d.id::text = x.voucher LEFT JOIN payslips p ON p.id = x.ref LEFT JOIN employees e ON e.id = p.employee_id "
+            "WHERE x.at >= %(start)s AND x.at < %(end)s GROUP BY 1, 2 HAVING sum(x.amount) <> 0", period).fetchall()
+        known = all_accounts(caller)
+    others = {"id": None, "name": "", "sales": 0, "cost": 0, "unknown_cost": 0, "corrections": 0, "extra": 0}
+    found = {one["id"]: one | {"income": 0, "expenses": []} for one in [*rows, others]}
+    for row in spent:
+        group = known[row["account"]]["group"]
+        if group == "income":
+            found[row["store"]]["income"] -= row["amount"]
+        elif group == "expense":
+            found[row["store"]]["expenses"].append({"name": known[row["account"]]["name"], "amount": row["amount"]})
+    for one in found.values():
+        one["profit"] = (one["sales"] - one["cost"] - one["extra"] + one["corrections"] + one["income"]
+                         - sum(each["amount"] for each in one["expenses"]))
+    return [one for one in found.values() if one["id"] or one["income"] or one["expenses"]]
 
 
 @router.get("/api/reports/gst")

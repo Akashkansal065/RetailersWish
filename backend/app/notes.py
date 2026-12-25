@@ -53,11 +53,13 @@ def late_flags(original: dict, lines: list[Line]) -> list[str]:
     return [documents.LATE] if taxed and today() > cut_off(original["at"]) else []
 
 
-def give_back(caller: Caller, saved: dict, original: dict, payments: list, credit) -> None:
-    """Refund a customer: money now, store credit, and the rest off their dues."""
-    given = sum(one.amount for one in payments) + (credit.amount if credit else 0)
+def give_back(caller: Caller, saved: dict, original: dict, payments: list, credit, points: int = 0) -> None:
+    """Refund a customer: money now, store credit, and the rest off their dues. points is the
+    part that went back as points already."""
+    given = sum(one.amount for one in payments) + (credit.amount if credit else 0) + points
     if given > saved["total"]:
-        raise HTTPException(422, "The refund is more than the credit note")
+        raise HTTPException(422, "The refund is more than the credit note" if not points else
+                            f"₹{points / 100:.2f} of this was paid with points and goes back as points")
     for one in payments:
         record(caller, original["store_id"], one.method, -one.amount, "refund",
                document_id=saved["id"])

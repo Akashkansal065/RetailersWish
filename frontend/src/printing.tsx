@@ -442,7 +442,7 @@ export const orderText = (order: WholeOrder, business: string) => [
 export interface SaleOrder {
   id: string; kind: 'quote' | 'order'; number: string; at: string; party_id: string | null; party_name: string; phone: string; due: string | null;
   address: string; note: string; total: number; advance: number; salesperson_id: string | null; store: string; made_by: string;
-  state: 'open' | 'partly' | 'billed' | 'closed'; beat: string;
+  state: 'open' | 'partly' | 'billed' | 'closed'; beat: string; hold: boolean; expired: boolean;
 }
 export interface WholeSaleOrder extends SaleOrder {
   store_address: string; refunded: boolean;

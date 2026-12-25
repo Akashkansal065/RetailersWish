@@ -3,7 +3,7 @@ import { get, patch, post, remove, type Business } from '../api';
 import type { Ways } from '../codes';
 import { STATES } from '../format';
 import { usePrinters } from '../printing';
-import {
+import { Amount,
   Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
 
@@ -53,6 +53,11 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <Field label="Largest discount without special permission (%)">
         <NumberInput places={0} value={form.discount_limit} onChange={(value) => set({ discount_limit: value ?? 0 })} required />
       </Field>
+      <Amount label="Credit for customers without a limit of their own" value={form.usual_credit} onChange={(usual_credit) => set({ usual_credit })} hint="Empty means no limit" />
+      <Amount label="Overdue amounts up to this do not stop credit" value={form.overdue_ignore} onChange={(value) => set({ overdue_ignore: value ?? 0 })} />
+      <Amount label="Dues that anyone who takes payments may let go" value={form.let_go_limit} onChange={(value) => set({ let_go_limit: value ?? 0 })} hint="Such as the last ₹10. Above it a person needs the permission for credit limits." />
+      <Pick label="When a bill has more than is in stock" value={form.stock_check} onChange={(value) => set({ stock_check: value as Business['stock_check'] })}
+        options={[['off', 'Say nothing'], ['warn', 'Show a warning'], ['stop', 'Stop, unless the person may correct stock']]} />
       <Field label="Store credit and gift vouchers last (days)" hint="0 means they never expire">
         <NumberInput places={0} value={form.credit_days} onChange={(value) => set({ credit_days: value ?? 0 })} required />
       </Field>
@@ -70,9 +75,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check });
       setSaved(true);
       onSaved();
     }}>
@@ -153,7 +158,7 @@ export function PrintingPage() {
 // ---- Staff ----
 
 interface Person { id: string; username: string; name: string; role_id: string; role: string; active: boolean; store_id: string | null; store: string | null; blocked_reason: string | null; last_seen: string | null; email: string | null; phone: string | null; google_email: string | null; has_password: boolean }
-interface Role { id: string; name: string; is_owner: boolean; permissions: string[]; people: number }
+interface Role { id: string; name: string; is_owner: boolean; permissions: string[]; people: number; discount_limit: number | null }
 
 export function StaffPage() {
   const { me, can } = useMe();
@@ -277,6 +282,7 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
   const { me } = useMe();
   const [name, setName] = useState(role?.name ?? '');
   const [chosen, setChosen] = useState(new Set(role?.permissions));
+  const [most, setMost] = useState<number | null>(role?.discount_limit ?? null);
   const toggle = (feature: string, tab: string, action: string, on: boolean) => {
     const next = new Set(chosen);
     const code = `${feature}.${tab}.${action}`, { actions } = catalogue[feature].tabs[tab];
@@ -313,11 +319,12 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
     <Dialog title={role?.name ?? 'Add role'} onClose={onClose} wide>
       {edit ? (
         <Form onCancel={onClose} save={async () => {
-          const body = { name, permissions: [...chosen] };
+          const body = { name, permissions: [...chosen], discount_limit: most };
           if (role) await patch(`roles/${role.id}`, body); else await post('roles', body);
           onSaved();
         }}>
           <Text label="Role name" value={name} onChange={setName} required maxLength={120} autoFocus />
+          <Amount label="Largest discount on a bill (%)" places={0} value={most} onChange={setMost} max={100} hint="Empty means the limit under Business details" />
           {grid}
           {role && <button type="button" className="plain link" onClick={onRemove}>Delete this role</button>}
         </Form>
@@ -329,7 +336,7 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 // ---- Change history ----
 
 export interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
-const TABLES: Record<string, string> = { businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service' };
+const TABLES: Record<string, string> = { holidays: 'Holiday', staff_extras: 'Bonus or deduction', recipes: 'Kit or recipe', item_barcodes: 'Another barcode', bank_rules: 'Rule for the bank statement', assets: 'Equipment', businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
 const HIDDEN = new Set(['google_sub', 'email_verified_at', 'phone_verified_at', 'invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name', 'addons']);
 const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut', 'deposit', 'interest']);

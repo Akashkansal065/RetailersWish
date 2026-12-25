@@ -15,8 +15,8 @@ export interface Bill {
   id: string; counter: string; seq: number; number: string; at: string; user_id: string;
   party_id: string | null; party_name: string; party_gstin: string | null; place: string;
   interstate: boolean; gst_scheme: Business['gst_scheme']; lines: Line[]; round_off: number;
-  total: number; payments: Payment[]; credits?: Credit[]; points?: Points | null; offers?: OfferUsed[]; note: string;
-  order_id?: string | null; advance?: number; salesperson_id?: string | null; delivery?: Delivery | null; rx?: Prescription | null;
+  total: number; payments: Payment[]; credits?: Credit[]; points?: Points | null; offers?: OfferUsed[]; note: string; coupon?: string;
+  order_id?: string | null; from_id?: string | null; advance?: number; salesperson_id?: string | null; delivery?: Delivery | null; rx?: Prescription | null;
 }
 export interface Points { points: number; amount: number }
 export interface StoredBill {
@@ -112,7 +112,7 @@ export async function refreshData(counter: Counter): Promise<CounterData> {
 
 export interface Draft {
   lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; points: Points | null; offers: OfferUsed[]; note: string;
-  order: { id: string } | null; advance: number; salesperson: string; delivery: Delivery | null;
+  coupon?: string; from?: string | null; order: { id: string } | null; advance: number; salesperson: string; delivery: Delivery | null;
   rx?: Prescription | null; goods?: Goods[];
 }
 
@@ -158,8 +158,8 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
           party_id: draft.customer?.id ?? null, party_name: draft.customer?.name ?? '',
           party_gstin: draft.customer?.gstin ?? null,
           place: draft.place, interstate, gst_scheme: business.gst_scheme,
-          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note,
-          order_id: draft.order?.id ?? null, advance: draft.advance, salesperson_id: draft.salesperson || null, delivery: draft.delivery, rx: draft.rx ?? null,
+          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note, ...(draft.coupon ? { coupon: draft.coupon } : {}),
+          order_id: draft.order?.id ?? null, ...(draft.from ? { from_id: draft.from } : {}), advance: draft.advance, salesperson_id: draft.salesperson || null, delivery: draft.delivery, rx: draft.rx ?? null,
         },
       };
       stored.bill.id = stored.id;

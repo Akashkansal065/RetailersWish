@@ -45,21 +45,25 @@ class SaleOrder(BaseModel):
     lines: Annotated[list[SaleOrderLine], Field(min_length=1, max_length=500)]
     advance: Annotated[list[Payment], Field(max_length=6)] = []
     salesperson_id: UUID | None = None
+    hold: bool = False  # keep the goods for this customer
 
 
 LINES = (
-    "SELECT l.*, coalesce((SELECT sum(CASE WHEN d.kind = 'sale' THEN x.qty ELSE -x.qty END) "
-    "  FROM documents d JOIN document_lines x ON x.document_id = d.id "
-    "  WHERE x.item_id = l.item_id AND (d.sale_order_id = l.order_id OR d.original_id IN "
-    "    (SELECT id FROM documents WHERE sale_order_id = l.order_id))), 0)::bigint AS billed "
+    # An item can be on several lines, such as one for each batch. The first ones are billed first.
+    # Goods that come back do not open the order again.
+    "SELECT l.*, greatest(least(l.qty, coalesce((SELECT sum(x.qty) FROM documents d JOIN document_lines x ON x.document_id = d.id "
+    "  WHERE x.item_id = l.item_id AND d.sale_order_id = l.order_id AND d.kind = 'sale'), 0) "
+    "  - coalesce(sum(l.qty) OVER (PARTITION BY l.order_id, l.item_id ORDER BY l.line "
+    "      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)), 0)::bigint AS billed "
     "FROM sale_order_lines l"
 )
 LISTING = (
     "SELECT o.id, o.kind, o.number, o.at, o.party_id, o.party_name, o.phone, o.due, o.address, "
-    "  o.note, o.total, o.advance, o.salesperson_id, s.name AS store, u.name AS made_by, "
+    "  o.note, o.total, o.advance, o.salesperson_id, o.hold, s.name AS store, u.name AS made_by, "
     "  coalesce(a.name, '') AS beat, "
     "  CASE WHEN e.order_id IS NOT NULL THEN 'closed' WHEN b.left_over = 0 THEN 'billed' "
-    "       WHEN b.billed > 0 THEN 'partly' ELSE 'open' END AS state "
+    "       WHEN b.billed > 0 THEN 'partly' ELSE 'open' END AS state, "
+    "  o.kind = 'quote' AND e.order_id IS NULL AND coalesce(o.due < (now() AT TIME ZONE 'Asia/Kolkata')::date, false) AS expired "
     "FROM sale_orders o JOIN stores s ON s.id = o.store_id JOIN users u ON u.id = o.user_id "
     "LEFT JOIN parties p ON p.id = o.party_id LEFT JOIN beats a ON a.id = p.beat_id "
     "LEFT JOIN sale_order_ends e ON e.order_id = o.id "
@@ -121,8 +125,9 @@ def save_order(caller: Caller, body: SaleOrder) -> dict:
     if body.party_id:
         party = find_party(caller, body.party_id, "customer")
         body.party_name, body.phone = party["name"], body.phone or party["phone"]
-    elif body.kind == "order" or body.advance:
+    elif body.kind == "order" or body.advance or body.hold:
         raise HTTPException(422, "Choose the customer first")
+    body.hold = body.hold and body.kind == "order"
     items = {
         row["id"]: row for row in caller.db.execute(
             "SELECT id, name, hsn, unit, gst_bp FROM items WHERE id = ANY(%s)",

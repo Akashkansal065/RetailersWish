@@ -100,7 +100,7 @@ export function SaleOrdersPage() {
           { title: 'Customer', get: (row) => row.party_name },
           ...(shown.some((row) => row.beat) ? [{ title: 'Beat', get: (row: SaleOrder) => row.beat }] : []),
           { title: 'Due', get: (row) => row.due, show: (row) => <>{row.due && day(row.due)} {late(row) && <Tag tone="warn">Late</Tag>}</> },
-          { title: 'State', get: (row) => STATES[row.state], show: (row) => <Tag tone={row.state === 'billed' ? 'good' : row.state === 'closed' ? '' : 'warn'}>{STATES[row.state]}</Tag> },
+          { title: 'State', get: (row) => STATES[row.state], show: (row) => <Tag tone={row.state === 'billed' ? 'good' : row.state === 'closed' ? '' : 'warn'}>{row.expired ? 'Expired' : STATES[row.state]}</Tag> },
           ...(several ? [storeColumn] : []),
           { title: 'Advance', get: (row) => row.advance || null, kind: 'money' },
           { title: 'Total', get: (row) => row.total, kind: 'money' },
@@ -115,20 +115,21 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const { me, can } = useMe();
   const { data, error, reload } = useLoad<WholeSaleOrder>(`sale-orders/${id}`);
   const [closing, setClosing] = useState(false);
+  const [expired, setExpired] = useState(false);
   const [printers] = usePrinters();
   const { busy, error: problem, run } = useAction();
   if (!data) return <Dialog title="Loading" onClose={onClose}><Loading error={error} /></Dialog>;
   const waiting = data.state === 'open' || data.state === 'partly';
 
   /** Puts what is not billed yet on this device's counter. */
-  async function toCounter() {
+  async function toCounter(oldPrices = true) {
     const [items, customers] = await Promise.all([
       get<Item[]>('items?active_only=true'), data!.party_id && can('customers.list.view') ? get<Customer[]>('customers') : [],
     ]);
     const lines = data!.lines.flatMap((line) => {
       const item = items.find((one) => one.id === line.item_id);
       const left = line.qty - line.billed;
-      return item && left > 0 ? [{ item, qty: left, agreed: line.price, free: line.billed || !line.free ? undefined : line.free, discount: line.discount ? String(Math.floor((line.discount * left) / line.qty) / 100) : '' }] : [];
+      return item && left > 0 ? [{ key: `${item.id}/${line.line}`, item, qty: left, agreed: oldPrices ? line.price : undefined, free: line.billed || !line.free ? undefined : line.free, discount: line.discount ? String(Math.floor((line.discount * left) / line.qty) / 100) : '' }] : [];
     });
     if (!lines.length) throw new Error('None of these items are on sale any more');
     const customer = customers.find((one) => one.id === data!.party_id)
@@ -146,6 +147,7 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
         <dt>Customer</dt><dd>{data.party_name || 'Not named'} {data.phone}</dd>
         <dt>Made</dt><dd>{when(data.at)} by {data.made_by} at {data.store}</dd>
         <dt>State</dt><dd>{STATES[data.state]}{data.due && `, ${data.kind === 'quote' ? 'valid until' : 'due'} ${day(data.due)}`}</dd>
+        {data.hold && waiting && <><dt>Stock</dt><dd>Held for this customer</dd></>}
         {data.address && <><dt>Deliver to</dt><dd>{data.address}</dd></>}
         {data.advance > 0 && <><dt>Advance</dt><dd>{rupees(data.advance)}{data.refunded && ', given back'}</dd></>}
         {data.note && <><dt>Note</dt><dd>{data.note}</dd></>}
@@ -166,8 +168,15 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
         {waiting && can('billing.orders.edit') && <button onClick={() => setClosing(true)}>{data.kind === 'quote' ? 'Close' : 'Cancel the rest'}</button>}
         <button onClick={() => whatsapp(data.phone, saleOrderText(data, me.business))}>Send on WhatsApp</button>
         {can('business.details.view') && <button disabled={busy} onClick={() => void run(async () => printSaleOrder(data, await shopDetails(me, data), printers.paper))}>Print</button>}
-        {waiting && can('billing.counter.edit') && can('items.list.view') && <button className="primary" disabled={busy} onClick={() => void run(toCounter)}>Make the bill</button>}
+        {waiting && can('billing.counter.edit') && can('items.list.view') && <button className="primary" disabled={busy} onClick={() => (data.expired ? setExpired(true) : void run(() => toCounter()))}>Make the bill</button>}
       </div>
+      {expired && <Dialog title="This quotation has expired" onClose={() => setExpired(false)}>
+        <p>It was valid until {day(data.due!)}. Prices may have changed since.</p>
+        <Problem text={problem} />
+        <div className="actions end">
+          {can('billing.discounts.edit') && <button disabled={busy} onClick={() => void run(() => toCounter())}>Use the old prices</button>}
+          <button className="primary" disabled={busy} onClick={() => void run(() => toCounter(false))}>Use today's prices</button>
+        </div></Dialog>}
       {closing && <CloseForm order={data} onClose={() => setClosing(false)} onSaved={() => { setClosing(false); reload(); }} />}
     </Dialog>
   );
@@ -202,6 +211,7 @@ export function OrderForm({ lines, total, customer, salesperson, onClose, onSave
   const [note, setNote] = useState('');
   const [advance, setAdvance] = useState<number | null>(null);
   const [method, setMethod] = useState('cash');
+  const [hold, setHold] = useState(false);
   const [saved, setSaved] = useState<WholeSaleOrder>();
   const { error, run } = useAction();
   if (saved) {
@@ -226,7 +236,7 @@ export function OrderForm({ lines, total, customer, salesperson, onClose, onSave
         await post('sale-orders', {
           id, kind, party_id: customer?.id ?? null, party_name: name, phone, due: due || null, address, note, salesperson_id: salesperson || null,
           lines: lines.map(({ item_id, qty, free, price, discount }) => ({ item_id, qty, free: free ?? 0, price, discount })),
-          advance: kind === 'order' && advance ? [{ method, amount: advance }] : [],
+          advance: kind === 'order' && advance ? [{ method, amount: advance }] : [], hold: kind === 'order' && hold,
         });
         setSaved(await get<WholeSaleOrder>(`sale-orders/${id}`));
       }}>
@@ -236,6 +246,7 @@ export function OrderForm({ lines, total, customer, salesperson, onClose, onSave
         <Text label="Phone" value={phone} onChange={setPhone} type="tel" pattern="[0-9+ \-]{0,20}" />
         <Text label={kind === 'quote' ? 'Valid until' : 'Ready by'} type="date" value={due} onChange={setDue} min={isoDay()} />
         {kind === 'order' && <>
+          <label className="check"><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} /> Keep the goods for this customer. Counters warn before they sell them to someone else.</label>
           <Amount label="Advance" value={advance} onChange={setAdvance} hint="Goes on the customer's account, and comes off the bill" />
           {Boolean(advance) && <MethodPick value={method} onChange={setMethod} />}
           <Field label="Address, for home delivery"><textarea value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} /></Field>

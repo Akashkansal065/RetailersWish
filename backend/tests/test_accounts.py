@@ -151,7 +151,7 @@ def test_bank_matching(shop):
     ]
     assert shop.ok("POST", "/api/bank/lines", json={"lines": lines}) == {"added": 4, "known": 0}
     assert shop.ok("POST", "/api/bank/lines", json={"lines": lines}) == {"added": 0, "known": 4}
-    assert shop.ok("POST", "/api/bank/match") == {"matched": 1}
+    assert shop.ok("POST", "/api/bank/match") == {"matched": 1, "written": 0}
     now = shop.ok("GET", "/api/bank")
     waiting = {one["text"]: one for one in now["waiting"]}
     assert set(waiting) == {"CARD SETTLEMENT", "SMS CHARGE"}

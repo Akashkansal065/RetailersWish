@@ -86,3 +86,8 @@ def test_cmp08(shop):
     shop.sell((shop.item("Soap", 100000), 1000))
     found = shop.ok("GET", f"/api/reports/cmp08?{period()}")
     assert (found["sales"], found["cgst"], found["to_pay"]) == (100000, 500, 1000)
+    bill = shop.bill((shop.item("Oil", 60000, 500), 1000))
+    bill["lines"][0]["gst_bp"] = 0
+    shop.send(bill)
+    found = shop.ok("GET", f"/api/reports/cmp08?{period()}&without_exempt=true")
+    assert (found["sales"], found["taxed"], found["cgst"]) == (160000, 60000, 300)

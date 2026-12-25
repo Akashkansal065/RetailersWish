@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import (
     accounts,
+    assets,
     assistant,
     bank,
     bill_links,
@@ -46,6 +47,8 @@ from app import (
     price_lists,
     privacy,
     purchases,
+    receipts,
+    recipes,
     repacks,
     reports,
     rounds,
@@ -53,9 +56,12 @@ from app import (
     sales,
     salespeople,
     serials,
+    shifts,
     sign_in,
     staff,
+    statements,
     stock,
+    stock_requests,
     subscriptions,
     tally,
     transfers,
@@ -87,6 +93,7 @@ ROUTERS = [m.router for m in (
     medical, price_lists, dues, field, trips, privacy, breaches,
     insights, repacks, members, instalments, workshop, rounds, follow_up, licences,
     connections, pay, bill_links, photos, pay_returns, assistant,
+    recipes, receipts, stock_requests, shifts, assets, statements,
 )]
 for router in ROUTERS:
     app.include_router(router)

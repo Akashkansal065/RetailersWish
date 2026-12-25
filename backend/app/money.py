@@ -8,7 +8,18 @@ from uuid import UUID, uuid5
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StringConstraints
 
-from app.core import Caller, between, every_store, lock, locked_until, needs, one_store, today
+from app.core import (
+    Caller,
+    between,
+    day_start,
+    every_store,
+    lock,
+    locked_until,
+    needs,
+    one_store,
+    refuse_locked,
+    today,
+)
 from app.fields import Gstin, Name, Note, Paise
 from app.taxes import inside, on_top
 
@@ -35,6 +46,19 @@ def record(caller: Caller, store: UUID, method: str, amount: int, kind: str, **m
     ).fetchone()["id"]
 
 
+def moment(caller: Caller, day: date | None, method: str) -> dict:
+    """The date in the books for money that moved on an earlier day. Cash is counted in the
+    drawer, so it moves on the day it is entered."""
+    if not day or day == today():
+        return {}
+    if day > today() or day.year < 2000:
+        raise HTTPException(422, "The date is wrong")
+    if method == "cash":
+        raise HTTPException(422, "Cash is entered on the day it moves, because the drawer is counted")
+    refuse_locked(caller, day)
+    return {"at": day_start(day) + timedelta(hours=12)}
+
+
 def reverse_money(caller: Caller, entry: dict) -> None:
     record(
         caller, entry["store_id"], entry["method"], -entry["amount"], "reversal",
@@ -45,6 +69,7 @@ def reverse_money(caller: Caller, entry: dict) -> None:
 # ---- Expenses ----
 
 NOT_COSTS = ("Cash taken by owner", "Cash put in the bank")
+EQUIPMENT = "Equipment"  # app/assets.py moves this category from the expenses to what the shop owns
 
 
 class ExpenseTax(BaseModel):
@@ -67,6 +92,7 @@ class Expense(BaseModel):
     category: Name
     note: Note = ""
     tax: ExpenseTax | None = None
+    day: date | None = None  # when it was paid, if not today
 
 
 NOT_CANCELLED = "NOT EXISTS (SELECT FROM money_entries r WHERE r.reverses = m.id)"
@@ -129,7 +155,7 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> None:
     tax = tax_row(caller, body)
     record(
         caller, store, body.method, -body.amount, "expense",
-        id=body.id, category=body.category, note=body.note,
+        id=body.id, category=body.category, note=body.note, **moment(caller, body.day, body.method),
     )
     if tax:
         values = {"entry_id": body.id, "business_id": caller.business_id, **tax}

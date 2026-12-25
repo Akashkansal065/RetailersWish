@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { post, type Business, type Item } from '../api';
+import { get, post, type Business, type Item } from '../api';
 import { read, write } from '../device';
-import { day, isoDay, monthEnd, monthOf, percent, rupees } from '../format';
+import { day, isoDay, monthEnd, monthOf, percent, quantity, rupees } from '../format';
 import { onTop, roundOff, sum, taxOf, times } from '../taxes';
 import {
-  Amount, Dialog, Finder, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth,
+  Amount, byCode, Dialog, Finder, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, Pick, query, storeColumn, Table, Tag, Text, thisMonth,
   useLoad, useMe,
 } from '../ui';
 import { DocumentDialog } from './Bills';
@@ -24,6 +24,7 @@ export function PurchasesPage() {
   const { can, several } = useMe();
   const [period, setPeriod] = useState(thisMonth);
   const [open, setOpen] = useState<Row>();
+  const [charge, setCharge] = useState<string>();
   const { data, error, reload } = useLoad<Row[]>(`purchases?${query(period)}`);
   return (
     <Page title="Purchases" actions={can('purchases.bills.edit') && <a className="button primary" href="#/new-purchase">Add supplier bill</a>}>
@@ -43,16 +44,63 @@ export function PurchasesPage() {
       )}
       {open && <DocumentDialog path={`${open.kind === 'purchase' ? 'purchases' : 'purchase-returns'}/${open.id}`}
         onClose={() => { setOpen(undefined); reload(); }}
-        extra={(doc) => doc.kind === 'purchase' && can('items.list.view') && (
-          <button onClick={() => toLabels(doc.lines.map((line) => ({ id: line.item_id, count: Math.max(1, Math.ceil((line.qty + (line.free ?? 0)) / 1000)) })))}>Print barcode labels</button>
-        )} />}
+        extra={(doc) => doc.kind === 'purchase' && <>
+          {can('purchases.bills.edit') && <button onClick={() => setCharge(doc.id)}>Add freight of another bill</button>}
+          {can('items.list.view') && <button onClick={() => toLabels(doc.lines.map((line) => ({ id: line.item_id, count: Math.max(1, Math.ceil((line.qty + (line.free ?? 0)) / 1000)) })))}>Print barcode labels</button>}
+        </>} />}
+      {charge && <LaterCharge id={charge} onClose={() => setCharge(undefined)} />}
     </Page>
+  );
+}
+
+const CHARGES = ['Freight', 'Loading and unloading', 'Packing', 'Insurance'];
+
+/** A charge is an item without stock, so it is on the bill like everything else. */
+function ChargeForm({ items, mayAdd, onPicked, onClose }: { items: Item[]; mayAdd: boolean; onPicked: (item: Item, amount: number, gst: number) => void; onClose: () => void }) {
+  const services = items.filter((one) => one.is_service && one.active && !one.parts?.length);
+  const names = [...new Set([...(mayAdd ? CHARGES : []), ...services.map((one) => one.name)])];
+  const [name, setName] = useState(names[0] ?? '');
+  const [amount, setAmount] = useState<number | null>(null);
+  const [gst, setGst] = useState<number | null>(0);
+  return (
+    <Dialog title="Freight or another charge" onClose={onClose}>
+      <Form label="Add" onCancel={onClose} save={async () => {
+        let item = services.find((one) => one.name === name);
+        if (!item) {
+          const id = crypto.randomUUID();
+          await post('items', { id, name, price: 0, gst_bp: gst ?? 0, is_service: true });
+          item = (await get<Item[]>('items')).find((one) => one.id === id)!;
+        }
+        onPicked(item, amount!, gst ?? 0);
+      }}>
+        <Pick label="Charge" value={name} onChange={setName} options={names.map((one) => [one, one])} required />
+        <Amount label="Amount before GST" value={amount} onChange={setAmount} required autoFocus />
+        <Amount label="GST %" value={gst} onChange={setGst} max={100} />
+      </Form>
+    </Dialog>
+  );
+}
+
+function LaterCharge({ id, onClose }: { id: string; onClose: () => void }) {
+  const [charge] = useState(() => crypto.randomUUID());
+  const [name, setName] = useState('Freight');
+  const [amount, setAmount] = useState<number | null>(null);
+  const [by, setBy] = useState('value');
+  return (
+    <Dialog title="Freight of another bill" onClose={onClose}>
+      <Form onCancel={onClose} save={async () => { await post(`purchases/${id}/charges`, { id: charge, name, amount, by_what: by }); onClose(); }}>
+        <p>Raises what these goods cost, such as when the transporter's bill comes later. Enter the transporter's bill itself under Expenses.</p>
+        <Text label="Charge" value={name} onChange={setName} required maxLength={120} />
+        <Amount label="Amount, without GST that you claim" value={amount} onChange={setAmount} required autoFocus />
+        <Pick label="Share it" value={by} onChange={setBy} options={[['value', 'By the value of the goods'], ['qty', 'By quantity']]} />
+      </Form>
+    </Dialog>
   );
 }
 
 export interface DraftLine { key?: string; batch?: string; expires?: string; serials?: string; item: Item; qty: number | null; price: number | null; discount: number | null; gst_bp: number | null; free?: number | null; new_price: number | null; new_mrp: number | null }
 export interface Draft {
-  id: string; order?: { id: string; number: string }; supplier: Pick<Party, 'id' | 'name' | 'gstin'> | null; ref: string; date: string; interstate: boolean; lines: DraftLine[];
+  id: string; order?: { id: string; number: string }; receipts?: { id: string; number: string }[]; spread?: string; ordered?: Record<string, number>; supplier: Pick<Party, 'id' | 'name' | 'gstin'> | null; ref: string; date: string; interstate: boolean; lines: DraftLine[];
   total: number | null; paid: number | null; method: string; note: string;
   unmatched?: ReadLine[]; unsure?: string[]; read?: { name: string; gstin: string }; // From a photo.
 }
@@ -84,7 +132,7 @@ export function NewPurchasePage() {
   const shop = useLoad<Business>(can('business.details.view') ? 'business' : null);
   const locked = useLoad<{ until: string | null }>('books-lock').data?.until;
   const [draft, setDraft] = useState<Draft>();
-  const [dialog, setDialog] = useState<'supplier' | { barcode: string } | { read: ReadLine } | null>(null);
+  const [dialog, setDialog] = useState<'supplier' | 'charge' | { barcode: string } | { read: ReadLine } | null>(null);
   const editPrices = can('items.list.edit');
   const finder = useRef<HTMLInputElement>(null);
   const key = `purchase:${me.business_id}`;
@@ -99,11 +147,11 @@ export function NewPurchasePage() {
   const set = (part: Partial<Draft>) => setDraft((old) => ({ ...old!, ...part }));
   const change = (key: string, part: Partial<DraftLine>) =>
     setDraft((old) => ({ ...old!, lines: old!.lines.map((line) => (keyOf(line) === key ? { ...line, ...part } : line)) }));
-  const add = (item: Item) => setDraft((old) => {
+  const add = (item: Item, count = 1000) => setDraft((old) => {
     const known = old!.lines.findLast((line) => line.item.id === item.id);
     const lines = known
-      ? old!.lines.map((line) => (line === known ? { ...line, qty: (line.qty ?? 0) + 1000 } : line))
-      : [...old!.lines, { key: crypto.randomUUID(), item, qty: 1000, price: item.cost ?? null, discount: null, gst_bp: item.gst_bp, new_price: null, new_mrp: null }];
+      ? old!.lines.map((line) => (line === known ? { ...line, qty: (line.qty ?? 0) + count } : line))
+      : [...old!.lines, { key: crypto.randomUUID(), item, qty: count, price: item.cost ?? null, discount: null, gst_bp: item.gst_bp, new_price: null, new_mrp: null }];
     return { ...old!, lines };
   });
   const fromPhoto = (line: ReadLine, item: Item): DraftLine => ({
@@ -126,8 +174,8 @@ export function NewPurchasePage() {
   function boxEnter(code?: string) {
     finder.current?.focus();
     if (!code) return;
-    const found = items.data!.find((item) => item.barcode === code);
-    if (found) add(found); else unknown(code);
+    const found = byCode(items.data!, code);
+    if (found) add(...found); else unknown(code);
   }
   const chooseSupplier = (supplier: Draft['supplier']) => set({
     supplier, interstate: Boolean(supplier?.gstin && shop.data?.state_code && supplier.gstin.slice(0, 2) !== shop.data.state_code),
@@ -141,6 +189,7 @@ export function NewPurchasePage() {
   const exact = sum(sums.map((one) => one.total));
   const expected = exact + roundOff(exact);
   const total = draft.total ?? expected;
+  const charges = draft.lines.some((line) => line.item.is_service) && draft.lines.some((line) => !line.item.is_service);
 
   return (
     <Page title="Add supplier bill" actions={<><PhotoButton onRead={fill} /><a className="button" href="#/purchases">Back to purchases</a></>}>
@@ -158,7 +207,7 @@ export function NewPurchasePage() {
             batch: item.tracks_batches && batch?.trim() ? { number: batch, expires: expires || null } : null,
             serials: item.tracks_serials ? serialsIn(serials) : [],
           })),
-          order_id: draft.order?.id ?? null, total, payments: draft.paid ? [{ method: draft.method, amount: draft.paid }] : [], note: draft.note,
+          order_id: draft.order?.id ?? null, receipt_ids: draft.receipts?.map((one) => one.id) ?? [], spread: charges && draft.spread !== 'none' ? draft.spread || 'value' : null, total, payments: draft.paid ? [{ method: draft.method, amount: draft.paid }] : [], note: draft.note,
         });
         await write(key, blank());
         setDraft(undefined);
@@ -166,10 +215,12 @@ export function NewPurchasePage() {
       }}>
         {draft.order && <p>Goods for order <b>{draft.order.number}</b>. Change the quantities to what really arrived.{' '}
           <button type="button" className="plain link" onClick={() => set({ order: undefined })}>Not for this order</button></p>}
+        {Boolean(draft.receipts?.length) && <p>The bill for goods that came earlier: <b>{draft.receipts!.map((one) => one.number).join(', ')}</b>. Enter what the bill says.{' '}
+          <button type="button" className="plain link" onClick={() => set({ receipts: undefined })}>Not for these</button></p>}
         <div className="card grid">
           {draft.supplier ? (
             <div className="customer"><div><b>{draft.supplier.name}</b><small>{draft.supplier.gstin}</small></div>
-              <button type="button" className="plain" onClick={() => { chooseSupplier(null); set({ order: undefined }); }}>Change</button></div>
+              <button type="button" className="plain" onClick={() => { chooseSupplier(null); set({ order: undefined, receipts: undefined }); }}>Change</button></div>
           ) : (
             <div><Finder list={suppliers.data.filter((one) => one.active)} onPick={chooseSupplier} label="Supplier" placeholder="Supplier name or phone" autoFocus />
               {can('suppliers.list.edit') && <button type="button" className="plain link" onClick={() => setDialog('supplier')}>New supplier</button>}</div>
@@ -180,7 +231,9 @@ export function NewPurchasePage() {
           <label className="check"><input type="checkbox" checked={draft.interstate} onChange={(e) => set({ interstate: e.target.checked })} /> From another state (IGST)</label>
         </div>
         <Unmatched lines={draft.unmatched ?? []} items={items.data} onPick={settle} onDrop={(line) => settle(line)} onNew={editPrices ? (read) => setDialog({ read }) : undefined} />
-        <Finder list={items.data} onPick={add} label="Scan or search items" placeholder="Scan each item, or type its name"
+        {shop.data?.gst_scheme === 'regular' && draft.supplier && !draft.supplier.gstin && draft.lines.some((line) => line.gst_bp) && <div className="warning">{draft.supplier.name} has no GSTIN, so there is no GST to claim.
+          Enter the GSTIN under Suppliers, or 0% GST with the full price as the rate.</div>}
+        <Finder list={items.data.filter((item) => !item.parts?.length)} onPick={add} label="Scan or search items" placeholder="Scan each item, or type its name"
           inputRef={finder} onUnknown={unknown} />
         {draft.lines.length > 0 && (
           <div className="table-box"><table className="cart">
@@ -194,6 +247,8 @@ export function NewPurchasePage() {
               return (
                 <tr key={keyOf(line)}>
                   <td>{line.item.name}<small>{line.item.unit}</small>
+                    {line.item.cost != null && line.price != null && line.price > line.item.cost * 1.02 && !line.item.is_service && <Tag tone="warn">Was {rupees(line.item.cost)}</Tag>}
+                    {draft.ordered?.[line.item.id] !== undefined && (line.qty ?? 0) > draft.ordered[line.item.id] && <Tag tone="warn">Only {quantity(draft.ordered[line.item.id])} still to come on the order</Tag>}
                     {line.item.tracks_batches && <div className="batch">
                       <input aria-label={`Batch of ${line.item.name}`} placeholder="Batch number" maxLength={60} value={line.batch ?? ''} onChange={(e) => change(keyOf(line), { batch: e.target.value })} />
                       {me.medical ? <Expiry label={`Expiry of ${line.item.name}`} value={line.expires ?? ''} onChange={(expires) => change(keyOf(line), { expires })} />
@@ -218,7 +273,10 @@ export function NewPurchasePage() {
             })}</tbody>
           </table></div>
         )}
+        <p><button type="button" className="plain link" onClick={() => setDialog('charge')}>Add freight or another charge on this bill</button></p>
         <div className="card grid">
+          {charges && <Pick label="Charges are part of what the goods cost" value={draft.spread || 'value'} onChange={(spread) => set({ spread })}
+            options={[['value', 'Shared by the value of the goods'], ['qty', 'Shared by quantity'], ['none', 'No, they are an expense']]} />}
           <dl className="totals">
             <dt>Before tax</dt><dd>{rupees(sum(sums.map((one) => one.taxable)))}</dd>
             <dt>GST</dt><dd>{rupees(sum(sums.map(taxOf)))}</dd>
@@ -231,6 +289,11 @@ export function NewPurchasePage() {
           <Text label="Note" value={draft.note} onChange={(note) => set({ note })} maxLength={300} />
         </div>
       </Form>
+      {dialog === 'charge' && <ChargeForm items={items.data} mayAdd={editPrices} onClose={() => setDialog(null)} onPicked={(item, price, gst_bp) => {
+        set({ lines: [...draft.lines, { key: crypto.randomUUID(), item, qty: 1000, price, discount: null, gst_bp, new_price: null, new_mrp: null }] });
+        setDialog(null);
+        items.reload();
+      }} />}
       {dialog === 'supplier' && (
         <Dialog title="New supplier" onClose={() => setDialog(null)}>
           <PartyForm kind="supplier" onClose={() => setDialog(null)} onSaved={(supplier) => { chooseSupplier(supplier); setDialog(null); suppliers.reload(); }} />

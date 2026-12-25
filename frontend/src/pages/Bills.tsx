@@ -29,7 +29,7 @@ export function BillsPage() {
   return (
     <Page title={can('billing.bills.view') ? 'Bills' : 'My bills'}>
       <div className="filters">
-        <input type="search" aria-label="Search bills" placeholder="Bill number or customer, any date" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input type="search" aria-label="Search bills" placeholder="Bill number, customer, phone, item or serial number, any date" value={search} onChange={(e) => setSearch(e.target.value)} />
         {!asked && <PeriodPick value={period} onChange={setPeriod} />}
         <label className="check"><input type="checkbox" checked={check} onChange={(e) => setCheck(e.target.checked)} /> Only bills to check</label>
       </div>
@@ -88,6 +88,8 @@ export function DocumentDialog({ path, onClose, extra }: {
         {doc.order_number && <><dt>Order</dt><dd>{doc.order_number}</dd></>}
         {doc.delivery_address && <><dt>Deliver to</dt><dd>{doc.delivery_address}</dd></>}
         {doc.codes.map((one) => <Fragment key={one.kind}><dt>{one.kind === 'eway' ? 'E-way bill' : 'E-invoice'}</dt><dd className="irn">{one.number}</dd></Fragment>)}
+        {Boolean(doc.receipts?.length) && <><dt>Goods came on</dt><dd>{doc.receipts!.join(', ')}</dd></>}
+        {Boolean(doc.charges?.length) && <><dt>Charges added later</dt><dd>{doc.charges!.map((one) => <div key={one.id}>{one.name}, {rupees(one.amount)}, {when(one.at)}</div>)}</dd></>}
         {doc.note && <><dt>Note</dt><dd>{doc.note}</dd></>}
         {doc.changes.length > 0 && <><dt>Changed by</dt><dd>{doc.changes.map((one) => (
           <div key={one.id}>{TITLES[one.kind]} {one.number}, {rupees(one.total)}, {when(one.at)}</div>))}</dd></>}
@@ -163,7 +165,7 @@ function whole({ qty, returned, pack = 1 }: Document['lines'][number], asked: nu
 export function useReturn(doc: Document, priced: boolean) {
   const [qty, setQty] = useState<Record<number, number | null>>({});
   const [serials, setSerials] = useState<Record<number, string[]>>({});
-  const [total, setTotal] = useState<number>();
+  const [answer, setAnswer] = useState<{ total: number; points: number }>();
   const [error, setError] = useState('');
   const lines = doc.lines.filter((line) => qty[line.line]).map((line) => ({ line: line.line, qty: qty[line.line]!, serials: serials[line.line] ?? [] }));
   const pick = (line: number, chosen: string[]) => {
@@ -172,13 +174,13 @@ export function useReturn(doc: Document, priced: boolean) {
   };
   const asked = JSON.stringify(lines);
   useEffect(() => {
-    setTotal(undefined);
+    setAnswer(undefined);
     setError('');
     if (!priced || asked === '[]') return;
     let current = true;
     const timer = setTimeout(() => {
-      post<{ total: number }>('returns/preview', { bill_id: doc.id, lines: JSON.parse(asked) }).then(
-        (answer) => current && setTotal(answer.total), (reason) => current && setError(reason.message));
+      post<{ total: number; points: number }>('returns/preview', { bill_id: doc.id, lines: JSON.parse(asked) }).then(
+        (found) => current && setAnswer(found), (reason) => current && setError(reason.message));
     }, 250);
     return () => { current = false; clearTimeout(timer); };
   }, [asked, priced, doc.id]);
@@ -202,7 +204,8 @@ export function useReturn(doc: Document, priced: boolean) {
       }}>Everything</button>
     </>
   );
-  return { lines, total, error, boxes };
+  // What points paid goes back as points. The rest is money.
+  return { lines, total: answer && answer.total - answer.points, points: answer?.points ?? 0, error, boxes };
 }
 
 function Saved({ saved, onDone, children }: { saved: Document; onDone: () => void; children: React.ReactNode }) {
@@ -226,11 +229,11 @@ function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => v
   const sale = doc.kind === 'sale';
   const [id] = useState(() => crypto.randomUUID());
   const [code] = useState(voucherCode);
-  const { lines, total, error, boxes } = useReturn(doc, sale);
+  const { lines, total, points, error, boxes } = useReturn(doc, sale);
   const [note, setNote] = useState('');
   const [how, setHow] = useState<string>(dearest(doc));
   const [saved, setSaved] = useState<Document>();
-  if (saved) return <Saved saved={saved} onDone={onSaved}>{givenBack(how, saved.total)}</Saved>;
+  if (saved) return <Saved saved={saved} onDone={onSaved}>{givenBack(how, saved.total - points)}{points > 0 && ` ${rupees(points)} went back as points.`}</Saved>;
   return (
     <Dialog title={sale ? 'Take goods back' : 'Send goods back'} onClose={onClose}>
       <Form label={sale ? 'Save return' : 'Save'} onCancel={onClose} save={async () => {
@@ -249,6 +252,7 @@ function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => v
         {sale && <MoneyBack dues={Boolean(doc.party_id)} value={how} onChange={setHow} />}
         <Text label="Reason" value={note} onChange={setNote} maxLength={300} />
         <Problem text={error} />
+        {points > 0 && <p>{rupees(points)} of this was paid with points, and goes back as points.</p>}
         {total !== undefined && <div className="grand"><span>Refund</span><strong>{rupees(total)}</strong></div>}
         {!sale && <p className="quiet">The value comes off what the shop owes this supplier.</p>}
       </Form>

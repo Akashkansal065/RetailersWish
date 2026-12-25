@@ -49,5 +49,5 @@ def test_tax_is_taken_off_and_owed(shop):
 
 def test_the_estimate_spreads_what_is_left(shop):
     found = shop.ok("GET", f"/api/employees/{hire(shop, 'Asha', amount=20_000_000)}/tax")
-    assert found["months_left"] >= 1 and found["income"] == 20_000_000 * found["months_left"]
+    assert found["months_left"] >= 1 and found["income"] == 20_000_000 * 12
     assert found["monthly"] * found["months_left"] >= found["tax"]

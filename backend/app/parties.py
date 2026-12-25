@@ -11,7 +11,7 @@ from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
 from app.core import Caller, every_store, lock, needs, one_store, update
 from app.fields import Address, City, Gstin, Licence, Name, Note, Phone, Pincode
-from app.money import Payment, record, reverse_money
+from app.money import Payment, moment, record, reverse_money
 from app.sheets import MAX_ROWS, cell, read_file, read_rows
 
 router = APIRouter()
@@ -43,6 +43,10 @@ class NewParty(BaseModel):
     opening: Annotated[int, Field(ge=-1_000_000_000_000, le=1_000_000_000_000)] = 0
 
 
+class NewSupplier(NewParty):
+    credit_days: CreditDays | None = None  # when the shop has to pay
+
+
 class NewCustomer(NewParty):
     wholesale: bool = False
     credit_limit: Annotated[int, Field(ge=0, le=1_000_000_000_000)] | None = None
@@ -66,6 +70,10 @@ class PartyEdit(BaseModel):
     active: bool = None
 
 
+class SupplierEdit(PartyEdit):
+    credit_days: CreditDays | None = None
+
+
 class CustomerEdit(PartyEdit):
     wholesale: bool = None
     credit_limit: Annotated[int, Field(ge=0, le=1_000_000_000_000)] | None = None
@@ -77,8 +85,15 @@ class CustomerEdit(PartyEdit):
     member_until: date | None = None
 
 
+class LetGo(BaseModel):
+    id: UUID
+    amount: Annotated[int, Field(gt=0, le=1_000_000_000_000)]
+    note: Annotated[Note, Field(min_length=1)]
+
+
 class PartyPayment(Payment):
     id: UUID
+    day: date | None = None  # when it was paid, if not today
     note: Note = ""
 
 
@@ -120,6 +135,8 @@ def ledger_entries(caller: Caller, party_id: UUID, before: datetime | None) -> l
 
 def check_terms(caller: Caller, body: BaseModel, now: dict | None = None) -> None:
     """Wholesale prices and credit limits are for people who may decide them."""
+    if isinstance(body, (NewSupplier, SupplierEdit)):
+        return
     now = now or dict.fromkeys(TERMS) | {"wholesale": False}
     changed = {
         field for field in TERMS
@@ -133,9 +150,9 @@ def reverse_payment(caller: Caller, party_id: UUID, entry_id: UUID) -> None:
     """Undo a payment in the ledger and in the cash or bank it went to."""
     lock(caller, entry_id)
     entry = caller.db.execute(
-        "SELECT e.amount, e.note, "
+        "SELECT e.amount, e.note, e.kind, "
         "       EXISTS (SELECT FROM party_entries r WHERE r.reverses = e.id) AS cancelled "
-        "FROM party_entries e WHERE e.id = %s AND e.party_id = %s AND e.kind = 'payment'",
+        "FROM party_entries e WHERE e.id = %s AND e.party_id = %s AND e.kind IN ('payment', 'let_go')",
         (entry_id, party_id),
     ).fetchone()
     if not entry:
@@ -149,7 +166,7 @@ def reverse_payment(caller: Caller, party_id: UUID, entry_id: UUID) -> None:
     money = caller.db.execute(
         "SELECT * FROM money_entries WHERE party_entry_id = %s", (entry_id,)
     ).fetchall()
-    if not money:
+    if not money and entry["kind"] == "payment":
         raise HTTPException(409, "This payment belongs to another store")
     for one in money:
         reverse_money(caller, one)
@@ -171,7 +188,7 @@ def add_routes(kind: str) -> None:
     view = Annotated[Caller, needs(f"{feature}.list.view")]
     edit = Annotated[Caller, needs(f"{feature}.list.edit")]
     pay = Annotated[Caller, needs(f"{feature}.payments.edit")]
-    new, change_of = (NewCustomer, CustomerEdit) if kind == "customer" else (NewParty, PartyEdit)
+    new, change_of = (NewCustomer, CustomerEdit) if kind == "customer" else (NewSupplier, SupplierEdit)
     money_sign = 1 if kind == "customer" else -1
 
     @router.get(path, name=f"{feature}")
@@ -245,11 +262,30 @@ def add_routes(kind: str) -> None:
             if old != {"party_id": party_id, "amount": -body.amount}:
                 raise HTTPException(409, "Something different was already saved with this ID")
             return
-        add_entry(caller, party_id, -body.amount, "payment", id=body.id, note=body.note)
+        when = moment(caller, body.day, body.method)
+        add_entry(caller, party_id, -body.amount, "payment", id=body.id, note=body.note, **when)
         record(
             caller, one_store(caller), body.method, money_sign * body.amount, f"{kind}_payment",
-            note=body.note, party_entry_id=body.id,
+            note=body.note, party_entry_id=body.id, **when,
         )
+
+    @router.post(path + "/{party_id}/let-go", status_code=204, name=f"let go of {kind} dues")
+    def let_go(party_id: UUID, body: LetGo, caller: pay):
+        """What will never be paid, such as the last few rupees or a bad debt. It is an expense of
+        the shop, or for a supplier less expense. The GST of the bills stays as it is."""
+        find_party(caller, party_id, kind)
+        lock(caller, body.id)
+        if caller.db.execute("SELECT 1 FROM party_entries WHERE id = %s", (body.id,)).fetchone():
+            return
+        lock(caller, party_id)
+        balance = caller.db.execute(
+            "SELECT coalesce(sum(amount), 0)::bigint AS n FROM party_entries WHERE party_id = %s", (party_id,)).fetchone()["n"]
+        if body.amount > balance:
+            raise HTTPException(422, "This is more than what is owed")
+        most = caller.db.execute("SELECT let_go_limit AS n FROM businesses").fetchone()["n"]
+        if kind == "customer" and body.amount > most and not caller.can("customers.limits.edit"):
+            raise HTTPException(403, f"Your role may let go of up to ₹{most / 100:.2f}")
+        add_entry(caller, party_id, -body.amount, "let_go", id=body.id, note=body.note)
 
     @router.post(path + "/{party_id}/payments/{entry_id}/cancel", status_code=204,
                  name=f"cancel {kind} payment")
@@ -275,7 +311,7 @@ SCALE = {"opening": 100, "credit_limit": 100, "credit_days": 1}
 def import_parties(caller: Caller, kind: str, data: bytes, save: bool) -> dict:
     """Check a file, and save it only when every row is good. A row is someone the shop
     already has when the phone, the GSTIN or, without those, the name is the same."""
-    new_kind, change_of = (NewCustomer, CustomerEdit) if kind == "customer" else (NewParty, PartyEdit)
+    new_kind, change_of = (NewCustomer, CustomerEdit) if kind == "customer" else (NewSupplier, SupplierEdit)
     rows = read_rows(data)
     header = [str(value or "").strip().lower() for value in (rows[0] if rows else [])]
     fields = [field if (field := COLUMNS.get(title)) in new_kind.model_fields else None for title in header]

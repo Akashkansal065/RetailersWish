@@ -81,7 +81,7 @@ function OrderDialog({ order, onClose }: { order: Order; onClose: () => void }) 
     if (!lines.length) throw new Error('None of these items are on sale any more');
     await post(`online-orders/${order.id}/end`, { kind: 'taken' });
     await openOnCounter(me, {
-      lines, customer: customers.find((one) => digits(one.phone) === digits(order.phone)) ?? null,
+      lines, from: order.id, customer: customers.find((one) => digits(one.phone) === digits(order.phone)) ?? null,
       paying: { by: order.paid ? 'upi' : 'cash', cash: null, upi: null, card: null },
       note: `Online order${order.paid ? `, ${rupees(order.total)} paid online` : ''}: ${order.name} ${order.phone}. ${order.note}`.trim().slice(0, 300),
       delivery: order.address ? { address: order.address, phone: order.phone, due: null } : null,

@@ -57,16 +57,18 @@ def estimate(employee_id: UUID, caller: See):
         raise HTTPException(409, "Set the salary first")
     monthly = terms["amount"] if terms["pay_type"] == "monthly" else terms["amount"] * 26
     done = {row["month"] for row in made}
-    month, last, left = max(start, person["joined"].replace(day=1), now.replace(day=1)), person["left_on"] or end, 0
+    # Months that are over and have no payslip here, such as those before this software, were paid as well.
+    month, last, left, assumed = max(start, person["joined"].replace(day=1)), person["left_on"] or end, 0, 0
     while month <= min(end, last):
-        left += f"{month:%Y-%m}" not in done
+        if f"{month:%Y-%m}" not in done:
+            left, assumed = (left, assumed + 1) if month < now.replace(day=1) else (left + 1, assumed)
         month = (month + timedelta(days=32)).replace(day=1)
     earned = sum(row["gross"] for row in made)
-    income = (earned + monthly * left) // RUPEE
+    income = (earned + monthly * (left + assumed)) // RUPEE
     tax, taken = yearly_tax(income), sum(row["tds"] for row in made) // RUPEE
     return {
         "year": f"{start.year}-{(start.year + 1) % 100:02d}", "income": income * RUPEE, "tax": tax * RUPEE,
-        "taken": taken * RUPEE, "months_left": left, "known": start.year == TAX_YEAR,
+        "taken": taken * RUPEE, "months_left": left, "months_assumed": assumed, "known": start.year == TAX_YEAR,
         "monthly": up_to_rupee(max(tax - taken, 0) * RUPEE, left) if left else 0,
     }
 

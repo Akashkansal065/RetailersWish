@@ -7,7 +7,7 @@ edited: cancelling it puts everything back, and then a new one can be made.
 from dataclasses import dataclass, field, fields
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import APIRouter, HTTPException
 from psycopg.types.json import Jsonb
@@ -52,8 +52,8 @@ ESI_FREE_DAY = 176_00  # Up to this much a day, only the shop pays ESI.
 
 # Halves of a day that are paid. Someone with a monthly salary is paid unless marked absent.
 PAID = {
-    "monthly": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 2, "unmarked": 2},
-    "daily": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 0, "unmarked": 0},
+    "monthly": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 2, "unmarked": 2, "holiday": 2},
+    "daily": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 0, "unmarked": 0, "holiday": 2},
 }
 
 
@@ -93,7 +93,7 @@ def up_to_rupee(top: int, bottom: int) -> int:
 
 def worked(
     first: date, joined: date, left_on: date | None, weekly_off: int | None,
-    terms: list[Terms], marks: dict[date, tuple[str, int]],
+    terms: list[Terms], marks: dict[date, tuple[str, int]], holidays: frozenset[date] = frozenset(),
 ) -> Worked:
     """What someone earned with their time in the month that starts on this day. The terms
     are in the order in which they start."""
@@ -104,7 +104,7 @@ def worked(
     whole = 2 * last.day
     day, end = max(first, joined), min(last, left_on or last)
     while day <= end:
-        usual = "off" if day.weekday() == weekly_off else "unmarked"
+        usual = "off" if day.weekday() == weekly_off else "holiday" if day in holidays else "unmarked"
         status, minutes = marks.get(day, (usual, 0))
         found.days[status] += 1
         now = next((one for one in reversed(terms) if one.starts <= day), None)
@@ -324,6 +324,13 @@ class Run:
         with every_store(caller):
             self.commissions = {
                 row["id"]: row["commission"] for row in commissions(caller, self.first, self.last)}
+        self.holidays: dict[UUID | None, set[date]] = {}
+        for row in caller.db.execute("SELECT store_id, day FROM holidays WHERE day BETWEEN %(first)s AND %(last)s", period):
+            self.holidays.setdefault(row["store_id"], set()).add(row["day"])
+        self.extras: dict[UUID, list] = {}  # written down during the month
+        for row in caller.db.execute(
+            "SELECT id, employee_id, day, amount, note FROM staff_extras WHERE day BETWEEN %(first)s AND %(last)s ORDER BY day", period):
+            self.extras.setdefault(row.pop("employee_id"), []).append(row)
         self.advances = staff_balances(caller, "advance")
         self.due = staff_balances(caller, "salary")
 
@@ -334,7 +341,11 @@ class Run:
         """One payslip. Its net is below nothing when too much is taken off."""
         terms = self.terms.get(person["id"], [])
         time = worked(self.first, person["joined"], person["left_on"], person["weekly_off"], terms,
-                      self.marks.get(person["id"], {}))
+                      self.marks.get(person["id"], {}),
+                      frozenset(self.holidays.get(None, set()) | self.holidays.get(person["store_id"], set())))
+        noted = [one["amount"] for one in self.extras.get(person["id"], [])]
+        bonus += sum(one for one in noted if one > 0)
+        deduction -= sum(one for one in noted if one < 0)
         # More goods came back than were sold: nothing is earned, and nothing is owed.
         commission = max(0, to_rupee(self.commissions.get(person["salesperson_id"], 0)))
         total = time.salary + time.overtime + commission + bonus
@@ -368,10 +379,54 @@ def salaries(month: Month, caller: SeeSalaries):
                 "left_on": person["left_on"], "ready": run.ends(person) <= today(),
                 "advance": run.advances.get(person["id"], 0), "due": run.due.get(person["id"], 0),
                 "pay_to": run.terms[person["id"]][-1].pay_to if person["id"] in run.terms else "",
-                **run.figures(person), "payslip": made.get(person["id"]),
+                **run.figures(person), "payslip": made.get(person["id"]), "extras": run.extras.get(person["id"], []),
             } for person in run.people
         ],
+        # People who left before this month and still get money.
+        "left": [row for row in caller.db.execute(
+            "SELECT e.id, e.name, e.left_on, sum(x.amount)::bigint AS due, coalesce((SELECT t.pay_to FROM pay_terms t "
+            "  WHERE t.employee_id = e.id ORDER BY t.starts DESC, t.seq DESC LIMIT 1), '') AS pay_to "
+            "FROM employees e JOIN staff_entries x ON x.employee_id = e.id AND x.account = 'salary' WHERE e.left_on < %s "
+            "GROUP BY e.id HAVING sum(x.amount) > 0 ORDER BY e.name", (run.first,))],
     }
+
+
+class Extra(BaseModel):
+    id: UUID
+    employee_ids: Annotated[list[UUID], Field(min_length=1, max_length=500)]
+    day: date
+    amount: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)]  # less than nothing is taken off
+    note: Annotated[Note, Field(min_length=1)]
+
+
+def refuse_made_slip(caller: Caller, employee_id: UUID, day: date) -> None:
+    if caller.db.execute(SLIP + "AND p.month = %s AND p.employee_id = %s", (day.replace(day=1), employee_id)).fetchone():
+        raise HTTPException(409, "The payslip for this month is made already. Cancel it first.")
+
+
+@router.post("/api/staff-extras", status_code=204)
+def add_extra(body: Extra, caller: EditSalaries):
+    """A festival bonus for everybody, or something to take off, noted when it happens. The
+    payslip of that month counts it by itself."""
+    if not body.amount:
+        raise HTTPException(422, "Enter an amount")
+    for employee_id in sorted(set(body.employee_ids)):
+        find_employee(caller, employee_id)
+        refuse_made_slip(caller, employee_id, body.day)
+        caller.db.execute(
+            "INSERT INTO staff_extras (id, business_id, employee_id, day, amount, note, user_id) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT DO NOTHING",
+            (uuid5(body.id, str(employee_id)), caller.business_id, employee_id, body.day, body.amount, body.note, caller.user_id))
+
+
+@router.delete("/api/staff-extras/{extra_id}", status_code=204)
+def drop_extra(extra_id: UUID, caller: EditSalaries):
+    found = caller.db.execute("SELECT employee_id, day FROM staff_extras WHERE id = %s", (extra_id,)).fetchone()
+    if not found:
+        raise HTTPException(404, "Not found")
+    find_employee(caller, found["employee_id"])
+    refuse_made_slip(caller, found["employee_id"], found["day"])
+    caller.db.execute("DELETE FROM staff_extras WHERE id = %s", (extra_id,))
 
 
 def work_out(run: Run, slip: Slip) -> tuple[dict, dict]:

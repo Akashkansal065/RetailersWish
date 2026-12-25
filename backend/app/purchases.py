@@ -1,13 +1,14 @@
 """Supplier bills and goods sent back to suppliers."""
 
 from datetime import UTC, date, datetime, time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from app import documents, serials
+from app import documents, receipts, serials, stock
 from app.core import (
     IST,
     Caller,
@@ -60,6 +61,9 @@ class Purchase(BaseModel):
     payments: Annotated[list[Payment], Field(max_length=6)] = []
     note: Note = ""
     order_id: UUID | None = None  # the purchase order that these goods came on
+    # Lines without stock, such as freight, become part of what the goods on this bill cost.
+    spread: Literal["value", "qty"] | None = None
+    receipt_ids: Annotated[list[UUID], Field(max_length=100)] = []  # goods that came before this bill
 
 
 @router.get("/api/purchases")
@@ -77,7 +81,14 @@ def purchases(start: date, end: date, caller: See):
 
 @router.get("/api/purchases/{purchase_id}")
 def purchase(purchase_id: UUID, caller: See):
-    return documents.load(caller, purchase_id, "purchase")
+    found = documents.load(caller, purchase_id, "purchase")
+    found["charges"] = caller.db.execute(
+        "SELECT c.id, c.name, c.amount, c.by_what, c.at, u.name AS by FROM purchase_charges c JOIN users u ON u.id = c.user_id "
+        "WHERE c.document_id = %s ORDER BY c.at", (purchase_id,)).fetchall()
+    found["receipts"] = [row["number"] for row in caller.db.execute(
+        "SELECT r.number FROM receipt_ends e JOIN receipts r ON r.id = e.receipt_id WHERE e.document_id = %s ORDER BY 1",
+        (purchase_id,))]
+    return found
 
 
 @router.get("/api/purchase-returns/{return_id}")
@@ -96,9 +107,13 @@ def add_purchase(body: Purchase, caller: Edit):
     with every_store(caller):
         refuse_second_entry(caller, body)
     business = caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()
+    if business["gst_scheme"] == "regular" and not supplier["gstin"] and any(line.gst_bp for line in body.lines):
+        raise HTTPException(422, f"{supplier['name']} has no GSTIN, so the bill has no GST that you can claim. Enter "
+                                 "the GSTIN under Suppliers, or 0% GST with the full price as the rate.")
     items = {
         row["id"]: row for row in caller.db.execute(
-            "SELECT id, name, hsn, unit, cost, price, mrp, tracks_batches, tracks_serials "
+            "SELECT id, name, hsn, unit, cost, price, mrp, tracks_batches, tracks_serials, is_service, "
+            "  EXISTS (SELECT FROM recipes r WHERE r.item_id = items.id AND r.kind = 'kit' AND r.active) AS kit "
             "FROM items WHERE id = ANY(%s)",
             ([line.item_id for line in body.lines],),
         )
@@ -108,6 +123,8 @@ def add_purchase(body: Purchase, caller: Edit):
         item = items.get(line.item_id)
         if not item:
             raise HTTPException(422, f"Line {number} has an unknown item")
+        if item["kit"]:
+            raise HTTPException(422, f"{item['name']} is a kit and has no stock. Enter its parts instead.")
         if line.free and item["tracks_serials"]:
             raise HTTPException(422, f"Enter the free {item['name']} on its own line, at no price")
         gross = times(line.price, line.qty)
@@ -126,6 +143,8 @@ def add_purchase(body: Purchase, caller: Edit):
             line.price, line.discount, tax, divide(spent * 1000, line.qty + line.free), batch,
             free=line.free,
         ))
+    if body.spread:
+        spread_charges(lines, items, body.spread, business["gst_scheme"] == "regular")
     difference = body.total - sum(line.tax.total for line in lines)
     if abs(difference) > 1000:
         raise HTTPException(
@@ -139,6 +158,12 @@ def add_purchase(body: Purchase, caller: Edit):
         (body.order_id, body.supplier_id, store),
     ).fetchone():
         raise HTTPException(404, "This supplier and store have no such purchase order")
+    came = [receipts.take_out(caller, one, supplier["id"]) for one in dict.fromkeys(body.receipt_ids)]
+    if any(one["store_id"] != store for one in came):
+        raise HTTPException(422, "These goods came to another store. Choose that store at the top of the menu.")
+    if len(ordered := {one["order_id"] for one in came}) == 1 and not body.order_id:
+        body.order_id = ordered.pop()
+    settle(caller, came, lines)
     update_items(caller, body, lines, items)  # First, so that the stock comes in at the new cost.
     saved = documents.save(caller, {
         "id": body.id, "store_id": store, "kind": "purchase",
@@ -150,6 +175,8 @@ def add_purchase(body: Purchase, caller: Edit):
         "tax_day": today() if (last := locked_until(caller)) and body.supplier_date <= last else None,
         "round_off": difference, "note": body.note, "order_id": body.order_id, "request_hash": request_hash,
     }, lines)
+    for one in came:
+        receipts.finish(caller, one["id"], body.id)
     serials.receive(caller, body.id, lines, [line.serials for line in body.lines])
     paid = sum(payment.amount for payment in body.payments)
     if paid > body.total:
@@ -159,6 +186,94 @@ def add_purchase(body: Purchase, caller: Edit):
     if paid < body.total:
         add_entry(caller, supplier["id"], body.total - paid, "document", document_id=body.id)
     return saved
+
+
+def settle(caller: Caller, came: list[dict], lines: list[Line]) -> None:
+    """Goods that came before the bill are in the average cost already, at what was expected."""
+    expected: dict[UUID, list] = {}
+    for one in (line for receipt in came for line in receipt["lines"]):
+        qty, value = expected.get(one["item_id"], [0, 0])
+        known = value is not None and one["cost"] is not None
+        expected[one["item_id"]] = [qty + one["qty"], value + one["qty"] * one["cost"] if known else None]
+    for item_id, (qty, value) in expected.items():
+        mine = [line for line in lines if line.item_id == item_id]
+        billed = sum(line.qty + line.free for line in mine)
+        if not billed:  # Nothing of it is on the bill, so it leaves again as it came.
+            continue
+        stock.settle_receipt(caller, item_id, qty, value, billed, sum(line.cost * (line.qty + line.free) for line in mine))
+        for line in mine:
+            line.valued = True
+
+
+def shares_of(amount: int, weights: list[int]) -> list[int]:
+    """Divide an amount in proportion, so that the parts add up to it."""
+    whole, up_to, parts = sum(weights), 0, []
+    for weight in weights:
+        before = divide(amount * up_to, whole)
+        up_to += weight
+        parts.append(divide(amount * up_to, whole) - before)
+    return parts
+
+
+def spread_charges(lines: list[Line], items: dict, by: str, claims: bool) -> None:
+    def spent(line: Line) -> int:
+        return line.tax.taxable if claims else line.tax.total
+
+    goods = [line for line in lines if not items[line.item_id]["is_service"]]
+    charges = sum(spent(line) for line in lines if items[line.item_id]["is_service"])
+    if not goods or not charges:
+        return
+    weights = [spent(line) for line in goods] if by == "value" else []
+    if not sum(weights):  # By quantity, or everything on the bill was free.
+        weights = [line.qty + line.free for line in goods]
+    for line, share in zip(goods, shares_of(charges, weights), strict=True):
+        line.cost = divide((spent(line) + share) * 1000, line.qty + line.free)
+
+
+class Charge(BaseModel):
+    id: UUID
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+    amount: Annotated[int, Field(gt=0, le=MAX_AMOUNT)]  # without the GST that the shop gets back
+    by_what: Literal["value", "qty"] = "value"
+
+
+@router.post("/api/purchases/{purchase_id}/charges", status_code=204)
+def add_charge(purchase_id: UUID, body: Charge, caller: Edit):
+    """Freight or the like that came on another bill. It raises what the goods cost. Goods that
+    are sold already keep the cost they left with, so their part stays an expense. The money
+    itself is entered under Expenses."""
+    lock(caller, body.id)
+    if caller.db.execute("SELECT 1 FROM purchase_charges WHERE id = %s", (body.id,)).fetchone():
+        return
+    bill = caller.db.execute(
+        "SELECT store_id, number FROM documents WHERE id = %s AND kind = 'purchase'", (purchase_id,)).fetchone()
+    if not bill:
+        raise HTTPException(404, "No such purchase")
+    services = {row["id"] for row in caller.db.execute("SELECT id FROM items WHERE is_service")}
+    left = [row | {"left": row["qty"] + row["free"] - row["r_qty"] - row["r_free"]}
+            for row in documents.lines_left(caller, purchase_id) if row["item_id"] not in services]
+    left = [row for row in left if row["left"] > 0]
+    if not left:
+        raise HTTPException(409, "All goods of this bill went back")
+    goods: dict[UUID, dict] = {}  # An item can be on several lines, such as one for each batch.
+    for row in left:
+        one = goods.setdefault(row["item_id"], row | {"left": 0, "worth": 0})
+        one["left"] += row["left"]
+        one["worth"] += max(row["taxable"] - row["r_taxable"], 0)
+    left = list(goods.values())
+    weights = [row["worth"] for row in left] if body.by_what == "value" else []
+    if not sum(weights):
+        weights = [row["left"] for row in left]
+    shares, in_stock = {}, 0
+    for row, share in zip(left, shares_of(body.amount, weights), strict=True):
+        shares[str(row["item_id"])] = [share, row["left"]]
+        in_stock += stock.raise_cost(
+            caller, bill["store_id"], row["item_id"], row["left"], share, row["cost"],
+            document_id=purchase_id, line=row["line"], note=f"{body.name} on {bill['number']}"[:300])
+    caller.db.execute(
+        "INSERT INTO purchase_charges (id, business_id, document_id, name, amount, by_what, shares, in_stock, user_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (body.id, caller.business_id, purchase_id, body.name.strip(), body.amount, body.by_what, Jsonb(shares), in_stock, caller.user_id))
 
 
 def refuse_second_entry(caller: Caller, body: Purchase) -> None:
@@ -219,6 +334,11 @@ def add_purchase_return(body: PurchaseReturn, caller: Edit):
     lines, rounding = documents.lines_to_return(
         caller, original, {one.line: one.qty for one in body.lines}
     )
+    for charge in caller.db.execute(
+        "SELECT shares FROM purchase_charges WHERE document_id = %s", (original["id"],)).fetchall():
+        for line in lines:
+            if line.cost is not None and (share := charge["shares"].get(str(line.item_id))):
+                line.cost += divide(share[0] * 1000, share[1])
     now = datetime.now(UTC)
     saved = documents.save(caller, {
         "id": body.id, "store_id": original["store_id"], "kind": "purchase_return",

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
-from app import serials, stock
+from app import recipes, serials, stock
 from app.core import Caller, every_store, financial_year, lock
 from app.fields import MAX_AMOUNT
 from app.taxes import Tax, divide, round_off
@@ -43,6 +43,7 @@ class Line:
     serials: list[str] = field(default_factory=list)
     free: int = 0  # given on top of qty, at no price
     schedule: str = ""  # of a medicine, for the prescription register
+    valued: bool = False  # the average cost has these goods already
 
 
 def saved_before(caller: Caller, document_id: UUID, request_hash: bytes) -> dict | None:
@@ -103,14 +104,18 @@ def save(caller: Caller, document: dict, lines: list[Line]) -> dict:
         )
         if document["kind"] not in STOCK:  # A note about the value only.
             return {key: document[key] for key in ("id", "number", "total")}
+    kits = recipes.parts_sold(caller, lines, document.get("original_id")) if document["kind"].startswith("sale") else {}
     stock.enter(
         caller, document["store_id"], document["kind"],
         [
             stock.Move(
                 one.item_id, STOCK[document["kind"]] * (one.qty + one.free), one.batch, line=one.line,
-                cost=None if document["kind"] == "sale" else one.cost,
+                cost=None if document["kind"] == "sale" or one.valued else one.cost,
             )
-            for one in lines
+            for one in lines if one.line not in kits
+        ] + [
+            stock.Move(item_id, STOCK[document["kind"]] * qty, line=line)
+            for line, parts in kits.items() for item_id, qty in parts
         ],
         document.get("original_id"),
         document_id=document["id"], user_id=document["user_id"], at=document["at"],
@@ -171,7 +176,7 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
         "WHERE document_id = %(id)s UNION ALL "
         "SELECT 'credit', abs(e.amount), v.code FROM voucher_entries e "
         "JOIN vouchers v ON v.id = e.voucher_id WHERE e.document_id = %(id)s UNION ALL "
-        "SELECT 'points', amount, NULL FROM point_entries "
+        "SELECT 'points', abs(amount), NULL FROM point_entries "
         "WHERE document_id = %(id)s AND kind = 'used'", {"id": document_id},
     ).fetchall()
     document["codes"] = caller.db.execute(

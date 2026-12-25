@@ -11,6 +11,7 @@ from app.core import Caller, between, every_store, fingerprint, lock, needs, one
 from app.documents import next_number
 from app.fields import Note, Paise, Qty
 from app.parties import find_party
+from app.stock import HELD
 
 router = APIRouter()
 
@@ -37,7 +38,13 @@ LINES = (
     "SELECT l.*, coalesce((SELECT sum(CASE WHEN d.kind = 'purchase' THEN x.qty ELSE -x.qty END) "
     "  FROM documents d JOIN document_lines x ON x.document_id = d.id "
     "  WHERE x.item_id = l.item_id AND (d.order_id = l.order_id OR d.original_id IN "
-    "    (SELECT id FROM documents WHERE order_id = l.order_id))), 0)::bigint AS received "
+    "    (SELECT id FROM documents WHERE order_id = l.order_id))), 0)::bigint "
+    # Goods that came before their bill are here as well.
+    "  + coalesce((SELECT sum(g.qty) FROM receipts r JOIN receipt_lines g ON g.receipt_id = r.id "
+    "    WHERE r.order_id = l.order_id AND g.item_id = l.item_id "
+    # Also when their bill covers several orders, and so belongs to none of them.
+    "    AND NOT EXISTS (SELECT FROM receipt_ends e LEFT JOIN documents b ON b.id = e.document_id "
+    "      WHERE e.receipt_id = r.id AND (b.id IS NULL OR b.order_id = r.order_id))), 0)::bigint AS received "
     "FROM purchase_order_lines l"
 )
 STATE = (
@@ -70,39 +77,45 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
     """Items to order now, with enough to sell for this many days.
 
     An item is listed when what is in stock or already coming is at its warning level
-    or would last less than a week at the speed of the last 30 days.
+    or would run out before a new delivery comes, at the speed of the last 30 days. That
+    takes the days set for the item, or a week. Goods held for customers count as gone.
     """
     store = one_store(caller)
     rows = caller.db.execute(
         "WITH stock AS (SELECT item_id, sum(qty) AS qty FROM stock_totals "
         "  WHERE store_id = %(store)s GROUP BY item_id), "
         "sales AS (SELECT item_id, -sum(qty) AS sold FROM stock_moves WHERE store_id = %(store)s "
-        "  AND kind IN ('sale', 'sale_return') AND at >= %(since)s GROUP BY item_id), "
+        "  AND (kind IN ('sale', 'sale_return') OR (kind IN ('made', 'repack') AND qty < 0)) "  # Used up counts as sold.
+        "  AND at >= %(since)s GROUP BY item_id), "
         f"ordered AS (SELECT item_id, sum(greatest(x.qty - x.received, 0)) AS qty FROM ({LINES}) x "
         "  JOIN purchase_orders o ON o.id = x.order_id WHERE o.store_id = %(store)s "
         "  AND NOT EXISTS (SELECT FROM purchase_order_ends e WHERE e.order_id = o.id) "
         "  GROUP BY item_id), "
         "sent AS (SELECT l.item_id, sum(l.qty) AS qty FROM transfer_lines l "
         "  JOIN transfers t ON t.id = l.transfer_id WHERE t.to_store = %(store)s AND NOT EXISTS "
-        "    (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id) GROUP BY l.item_id) "
+        "    (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id) GROUP BY l.item_id), "
+        f"held AS (SELECT item_id, sum(qty) AS qty FROM ({HELD}) h WHERE store_id = %(store)s GROUP BY item_id) "
         "SELECT i.id AS item_id, i.name, i.unit, i.barcode, i.gst_bp, i.cost, "
         "  coalesce(v.low_stock, i.low_stock) AS low_stock, "
         "  coalesce(s.qty, 0)::bigint AS stock, greatest(coalesce(b.sold, 0), 0)::bigint AS sold, "
-        "  (coalesce(o.qty, 0) + coalesce(t.qty, 0))::bigint AS coming "
+        "  (coalesce(o.qty, 0) + coalesce(t.qty, 0))::bigint AS coming, coalesce(h.qty, 0)::bigint AS held, "
+        "  i.lead_days, i.order_min "
         "FROM items i LEFT JOIN stock s ON s.item_id = i.id LEFT JOIN sales b ON b.item_id = i.id "
         "LEFT JOIN store_levels v ON v.item_id = i.id AND v.store_id = %(store)s "
         "LEFT JOIN ordered o ON o.item_id = i.id LEFT JOIN sent t ON t.item_id = i.id "
+        "LEFT JOIN held h ON h.item_id = i.id "
         "WHERE i.active AND NOT i.is_service ORDER BY i.name",
         {"store": store, "since": datetime.now(UTC) - timedelta(days=30)},
     ).fetchall()
     found = []
     for row in rows:
-        have = row["stock"] + row["coming"]
+        have = row["stock"] + row["coming"] - row["held"]
+        wait = 7 if row["lead_days"] is None else row["lead_days"]
         low = row["low_stock"] > 0 and have <= row["low_stock"]
-        if low or have * 30 < row["sold"] * 7:
-            target = max(2 * row["low_stock"], row["sold"] * days // 30)
+        if low or have < 0 or have * 30 < row["sold"] * wait:
+            target = max(2 * row["low_stock"], row["sold"] * (days + (row["lead_days"] or 0)) // 30, row["low_stock"])
             # Whole units, so 2.3 kg becomes 3 kg.
-            row["suggested"] = max(-(-(target - have) // 1000), 1) * 1000
+            row["suggested"] = max(-(-(target - have) // 1000) * 1000, row["order_min"], 1000)
             found.append(row)
     with every_store(caller):  # A supplier used by one store is good for the others.
         last = caller.db.execute(

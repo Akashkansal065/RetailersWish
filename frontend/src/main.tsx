@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ServiceNoticePage, ShopNoticePage, TermsPage } from './pages/Notice';
 import { BillPage } from './pages/BillLink';
+import { StatementPage } from './pages/StatementLink';
 import { FollowPage, ShopPage } from './pages/Online';
 import { Safe, watchForProblems } from './problems';
 import './fonts';
@@ -14,6 +15,8 @@ function open(hash: string) {
   const [, page, code] = /^#\/(shop|privacy|terms)(?:\/([\w-]+))?$/.exec(hash.split('?')[0]) ?? [];
   const [, bill] = /^#\/bill\/([\w-]+)$/.exec(hash.split('?')[0]) ?? [];
   if (bill) return <BillPage key={bill} token={bill} />;
+  const [, statement] = /^#\/statement\/([\w-]+)$/.exec(hash.split('?')[0]) ?? [];
+  if (statement) return <StatementPage key={statement} token={statement} />;
   const [, shop, order] = /^#\/order\/([\w-]+)\/([\w-]+)$/.exec(hash.split('?')[0]) ?? [];
   if (order) return <FollowPage key={order} code={shop} id={order} />;
   if (page === 'shop' && code) return <ShopPage key={code} code={code} />;

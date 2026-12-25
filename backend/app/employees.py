@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from psycopg.errors import CheckViolation, UniqueViolation
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.core import Caller, lock, needs, today, update
+from app.core import Caller, every_store, lock, needs, today, update
 from app.fields import Name, Note, Paise, Phone
 from app.staff import refuse_other_store
 
@@ -90,13 +90,45 @@ def add_employee(body: NewEmployee, caller: EditPeople):
 
 @router.patch("/api/employees/{employee_id}", status_code=204)
 def edit_employee(employee_id: UUID, body: EmployeeEdit, caller: EditPeople):
-    find_employee(caller, employee_id)
+    person = find_employee(caller, employee_id)
     if body.store_id:
         refuse_other_store(caller, body.store_id)
+    refuse_paid_days(caller, person, body)
     try:
         update(caller, "employees", employee_id, body)
     except CheckViolation:
         raise HTTPException(422, "The last day cannot be before the first day") from None
+    close_logins(caller)
+
+
+def refuse_paid_days(caller: Caller, person: dict, body: EmployeeEdit) -> None:
+    """The days that a payslip counts cannot stop or start being days of work."""
+    never, one, changed = date(9999, 1, 1), timedelta(days=1), []
+    if "left_on" in body.model_fields_set and body.left_on != person["left_on"]:
+        old, new = sorted((person["left_on"] or never, body.left_on or never))
+        changed.append((old + one, new))
+    if body.joined and body.joined != person["joined"]:
+        old, new = sorted((person["joined"], body.joined))
+        changed.append((old, new - one))
+    for start, end in changed:
+        if made := caller.db.execute(
+            "SELECT p.month FROM payslips p WHERE p.employee_id = %s AND p.month BETWEEN %s AND %s "
+            "AND NOT EXISTS (SELECT FROM payslip_cancels c WHERE c.payslip_id = p.id) ORDER BY p.month LIMIT 1",
+            (person["id"], start.replace(day=1), end)).fetchone():
+            raise HTTPException(409, f"The payslip for {made['month']:%m-%Y} counts these days. Cancel it first.")
+
+
+def close_logins(caller: Caller) -> int:
+    """Whoever does not work here any more cannot sign in, and is no longer chosen as salesperson.
+    The jobs run this every day. An owner's login is left alone."""
+    done = 0
+    with every_store(caller):
+        for table, key, more in (("users", "user_id", " AND t.role_id NOT IN (SELECT id FROM roles WHERE is_owner)"),
+                                 ("salespeople", "salesperson_id", "")):
+            done += caller.db.execute(
+                f"UPDATE {table} t SET active = false FROM employees e WHERE e.{key} = t.id AND t.active "
+                f"AND e.left_on < %s{more}", (today(),)).rowcount
+    return done
 
 
 # ---- Attendance ----
@@ -166,6 +198,53 @@ def mark_attendance(body: Marks, caller: EditMarks):
             (caller.business_id, mark.employee_id, body.day, mark.status,
              mark.overtime if mark.status in ("present", "half", "off") else 0, caller.user_id),
         )
+
+
+# ---- Days on which the shop is closed ----
+
+
+class Holiday(BaseModel):
+    id: UUID
+    day: date
+    name: Name
+    store_id: UUID | None = None
+
+
+@router.get("/api/holidays")
+def holidays(caller: Annotated[Caller, needs("staff.attendance.view")]):
+    return caller.db.execute(
+        "SELECT h.id, h.day, h.name, h.store_id, coalesce(s.name, '') AS store FROM holidays h LEFT JOIN stores s ON s.id = h.store_id "
+        "WHERE h.day > current_date - 400 ORDER BY h.day").fetchall()
+
+
+def refuse_made(caller: Caller, day: date) -> None:
+    if caller.db.execute(
+        "SELECT 1 FROM payslips p WHERE p.month = %s AND NOT EXISTS (SELECT FROM payslip_cancels c WHERE c.payslip_id = p.id)",
+        (day.replace(day=1),)).fetchone():
+        raise HTTPException(409, "Payslips for this month are made already. Cancel them first.")
+
+
+@router.post("/api/holidays", status_code=204)
+def add_holiday(body: Holiday, caller: EditMarks):
+    """Staff who are not marked on that day are paid, and it takes none of their leave."""
+    if caller.home and body.store_id != caller.home:
+        raise HTTPException(403, "You can only do this for your own store")
+    refuse_made(caller, body.day)
+    try:
+        caller.db.execute(
+            "INSERT INTO holidays (id, business_id, store_id, day, name) VALUES (%s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+            (body.id, caller.business_id, body.store_id, body.day, body.name))
+    except UniqueViolation:
+        raise HTTPException(409, "This day is a holiday already") from None
+
+
+@router.delete("/api/holidays/{holiday_id}", status_code=204)
+def drop_holiday(holiday_id: UUID, caller: EditMarks):
+    found = caller.db.execute("SELECT day, store_id FROM holidays WHERE id = %s", (holiday_id,)).fetchone()
+    if not found or (caller.home and found["store_id"] != caller.home):
+        raise HTTPException(404, "Not found")
+    refuse_made(caller, found["day"])
+    caller.db.execute("DELETE FROM holidays WHERE id = %s", (holiday_id,))
 
 
 # ---- What they earn ----

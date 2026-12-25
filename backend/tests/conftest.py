@@ -136,6 +136,8 @@ class Shop:
 
     def party(self, kind, name, **more):
         party_id = str(uuid4())
+        if kind == "supplier":  # Without one there is no GST to claim.
+            more.setdefault("gstin", "27AAAPL1234C1ZV")
         self.ok("POST", f"/api/{kind}s", json={"id": party_id, "name": name, **more})
         return party_id
 

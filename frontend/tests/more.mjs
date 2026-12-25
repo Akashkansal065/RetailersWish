@@ -14,7 +14,7 @@ await run('more', 8124, async ({ server, device, go, scan, save, total, picture,
   await call(owner, 'PATCH', 'business', { gst_scheme: 'regular', gstin: '27ABCDE1234F1Z5' });
   await item('Soap', 4600, { barcode: '8901234567890', cost: 3000, gst_bp: 500, hsn: '3401', low_stock: 10000, opening: 4000 });
   await item('Candle', 2000, { barcode: '8901111111116', cost: 1000, opening: 50000 });
-  await call(owner, 'POST', 'suppliers', { id: crypto.randomUUID(), name: 'Gupta Traders', phone: '98110 11111' });
+  await call(owner, 'POST', 'suppliers', { id: crypto.randomUUID(), name: 'Gupta Traders', phone: '98110 11111', gstin: '27AAAPL1234C1ZV' });
 
   // ---- Purchase orders ----
   await go(owner, 'Purchase orders');
@@ -348,6 +348,7 @@ await run('more', 8124, async ({ server, device, go, scan, save, total, picture,
   await listen(owner);
   await owner.getByRole('button', { name: /^Save/ }).click();
   await owner.getByRole('status').getByRole('button', { name: 'WhatsApp' }).click();
+  await owner.waitForFunction(() => window.opened[0]);
   assert.match(decodeURIComponent(await owner.evaluate(() => window.opened[0])), /Candle × 2/);
   await go(owner, 'Online orders');
   await table(owner).getByText('Taken').waitFor();
@@ -386,6 +387,7 @@ await run('more', 8124, async ({ server, device, go, scan, save, total, picture,
   await table(owner).getByText('Hotel Sea View').first().click();
   await owner.getByRole('button', { name: 'E-way bill' }).click();
   await owner.getByLabel('Vehicle number').fill('MH12AB1234');
+  await owner.getByLabel(/Send it straight away/).uncheck();
   await picture(owner, 'eway');
   const eway = JSON.parse(await saved('Save file for the portal'));
   assert.equal(eway.billLists[0].toPlace, 'Mumbai');

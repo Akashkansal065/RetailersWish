@@ -12,7 +12,7 @@ export function EinvoicesPage() {
   const edit = can('billing.einvoices.edit');
   const [period, setPeriod] = useState(lastMonth);
   const [open, setOpen] = useState<Row>();
-  const { data, error, reload } = useLoad<{ documents: Row[]; file: unknown[]; can_send: boolean }>(`einvoices?${query(period)}`);
+  const { data, error, reload } = useLoad<{ documents: Row[]; file: unknown[]; can_send: boolean; eway: { id: string; number: string; at: string; party_name: string; total: number }[] }>(`einvoices?${query(period)}`);
   return (
     <Page title="E-invoices" actions={data && data.file.length > 0 && <button className="primary"
       onClick={() => download(`e-invoices-${period.start}-${period.end}.json`, JSON.stringify(data.file), 'application/json')}>Save file for {data.file.length} {data.file.length === 1 ? 'document' : 'documents'}</button>}>
@@ -28,6 +28,10 @@ export function EinvoicesPage() {
           { title: 'Total', get: (row) => row.total, kind: 'money' },
         ]} />
       )}
+      {Boolean(data?.eway.length) && <><h2>Bills that may need an e-way bill</h2>
+        <p className="quiet">Goods worth ₹50,000 or more need one to travel to another state. Inside a state the limit can be higher. Goods that the customer carries home may not need one. Open the bill to make it.</p>
+        <Table rows={data!.eway} rowKey={(row) => row.id} name="Without an e-way bill" columns={[
+          { title: 'Number', get: (row) => row.number }, { title: 'Date', get: (row) => row.at, kind: 'day' }, { title: 'Customer', get: (row) => row.party_name }, { title: 'Total', get: (row) => row.total, kind: 'money' }]} /></>}
       {open && <Dialog title={`E-invoice for ${open.number}`} onClose={() => setOpen(undefined)}>
         {data?.can_send && !open.irn && (open.missing.length ? <p className="warning">Fill in first: {open.missing.join('; ')}.</p>
           : <><p>Send it to the government now, or enter the number by hand below. A sent e-invoice can only be cancelled on the portal, within 24 hours.</p>

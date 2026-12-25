@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { get, patch, post } from '../api';
-import { day, download, isoDay, METHODS, quantity, rupees } from '../format';
+import { get, patch, post, remove } from '../api';
+import { day, download, downloadCsv, isoDay, METHODS, quantity, rupees } from '../format';
 import { printPayslip, type Payslip } from '../printing';
 import {
   Amount, Confirm, Dialog, Form, Loading, MethodPick, Page, Pick, Problem, storeColumn, Table, Tag, Text, Tile, useAction, useLoad, useMe,
@@ -201,7 +201,7 @@ function TermsForm({ person, data, now, onClose, onSaved }: {
   );
 }
 
-interface Estimate { year: string; income: number; tax: number; taken: number; months_left: number; monthly: number; known: boolean }
+interface Estimate { year: string; income: number; tax: number; taken: number; months_left: number; months_assumed: number; monthly: number; known: boolean }
 
 /** Only a start for the talk with the accountant. */
 function TaxHelp({ id, onUse }: { id: string; onUse: (amount: number) => void }) {
@@ -210,7 +210,7 @@ function TaxHelp({ id, onUse }: { id: string; onUse: (amount: number) => void })
   if (!found) return <><button type="button" disabled={busy} onClick={() => void run(async () => setFound(await get(`employees/${id}/tax`)))}>Estimate the income tax</button><Problem text={error} /></>;
   return <div className="bar"><div>{!found.known && <p><b>These are last year's tax rules.</b> Ask your accountant for this year's.</p>}
     <p>At the salary set now, about {rupees(found.income)} in {found.year}. Tax on it under the new rules: {rupees(found.tax)}. {found.taken > 0 && `${rupees(found.taken)} was taken off already. `}
-      {found.months_left > 0 && <>Over the {found.months_left} months left that is <b>{rupees(found.monthly)} a month</b>.</>}</p>
+      {found.months_left > 0 && <>Over the {found.months_left} months left that is <b>{rupees(found.monthly)} a month</b>.</>}{found.months_assumed > 0 && <> {found.months_assumed} earlier months have no payslip here. They count at today's salary, and tax that was taken off then is not known here.</>}</p>
     <p className="quiet">Without other income, the old tax rules, or the surcharge on very high pay. Your accountant decides.</p></div>
     {found.monthly > 0 && <button type="button" onClick={() => onUse(found.monthly)}>Use it</button>}</div>;
 }
@@ -274,6 +274,26 @@ const STATUS: Record<Status, string> = { present: 'Present', half: 'Half day', a
 const LETTER: Record<Status, string> = { present: 'P', half: '½', absent: 'A', leave: 'L', off: 'O' };
 const weekDay = (date: string) => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
 
+interface Holiday { id: string; day: string; name: string; store_id: string | null; store: string }
+function Holidays({ list, edit, onChanged }: { list: Holiday[]; edit: boolean; onChanged: () => void }) {
+  const { me } = useMe();
+  const [id, setId] = useState(() => crypto.randomUUID());
+  const [on, setOn] = useState(isoDay);
+  const [name, setName] = useState('');
+  const [store, setStore] = useState(me.store_id ?? '');
+  const { error, run } = useAction();
+  return <>
+    <p>Staff who are not marked on these days are paid, and it takes none of their leave. Mark those who work as present.</p>
+    <ul className="plain-list">{list.map((one) => <li key={one.id}><span>{day(one.day)}, {one.name} {one.store && <small>{one.store}</small>}</span>
+      {edit && <button className="plain" aria-label={`Remove ${one.name}`} onClick={() => void run(async () => { await remove(`holidays/${one.id}`); onChanged(); })}>✕</button>}</li>)}</ul>
+    <Problem text={error} />
+    {edit && <Form label="Add" save={async () => { await post('holidays', { id, day: on, name, store_id: store || null }); setId(crypto.randomUUID()); setName(''); onChanged(); }}>
+      <div className="two"><Text label="Date" type="date" value={on} onChange={setOn} required /><Text label="Name" value={name} onChange={setName} required maxLength={120} placeholder="Diwali" /></div>
+      {me.stores.length > 1 && !me.store_id && <Pick label="For" value={store} onChange={setStore} options={[['', 'All stores'], ...me.stores.map((one): [string, string] => [one.id, one.name])]} />}
+    </Form>}
+  </>;
+}
+
 export function AttendancePage() {
   const { can } = useMe();
   const [date, setDate] = useState(isoDay());
@@ -281,6 +301,8 @@ export function AttendancePage() {
   const { data, error, reload } = useLoad<MonthMarks>(`attendance?month=${month}`);
   const { busy, error: problem, run } = useAction();
   const [extra, setExtra] = useState<{ id: string; name: string; mark: Mark }>();
+  const holidays = useLoad<Holiday[]>('holidays');
+  const [showing, setShowing] = useState(false);
   const edit = can('staff.attendance.edit');
   const ahead = date > isoDay();
   const marks = new Map((data?.marks ?? []).map((one) => [`${one.employee_id} ${one.day}`, one]));
@@ -292,7 +314,8 @@ export function AttendancePage() {
   });
   const unmarked = open.filter((one) => !marks.has(`${one.id} ${date}`) && one.weekly_off !== weekDay(date));
   return (
-    <Page title="Attendance">
+    <Page title="Attendance" actions={<button onClick={() => setShowing(true)}>Holidays</button>}>
+      {showing && <Dialog title="Holidays" onClose={() => setShowing(false)}><Holidays list={holidays.data ?? []} edit={edit} onChanged={holidays.reload} /></Dialog>}
       <div className="filters">
         <div className="period">
           <button type="button" aria-label="Day before" onClick={() => setDate(movedDay(date, -1))}>‹</button>
@@ -310,13 +333,14 @@ export function AttendancePage() {
           { title: 'On this day', get: (row) => marks.get(`${row.id} ${date}`)?.status, show: (row) => {
             const mark = marks.get(`${row.id} ${date}`);
             const usual = !mark && row.weekly_off === weekDay(date) ? 'off' : undefined;
-            if (row.closed || !edit) return <>{mark ? STATUS[mark.status] : usual ? STATUS.off : 'Not marked'}{row.closed && <small>The salary for this month is made</small>}</>;
+            const closed = !mark && !usual && here.length > 0 && (holidays.data ?? []).find((one) => one.day === date && (!one.store_id || one.store === row.store));
+            if (row.closed || !edit) return <>{mark ? STATUS[mark.status] : usual ? STATUS.off : closed ? `Holiday: ${closed.name}` : 'Not marked'}{row.closed && <small>The salary for this month is made</small>}</>;
             return (
               <div className="segments" role="group" aria-label={row.name}>
                 {(Object.keys(STATUS) as Status[]).filter((one) => !ahead || one === 'leave' || one === 'off').map((one) => (
                   <button key={one} type="button" disabled={busy} aria-pressed={(mark?.status ?? usual) === one}
                     onClick={() => save([{ employee_id: row.id, status: mark?.status === one ? null : one, overtime: mark?.overtime ?? 0 }])}>{STATUS[one]}</button>
-                ))}
+                ))}{closed && <small>Holiday: {closed.name}</small>}
               </div>
             );
           } },
@@ -475,9 +499,9 @@ function AdvanceDialog({ person, onClose, onChanged }: { person: AdvanceRow; onC
 
 type Figures = Omit<Payslip, 'id' | 'number' | 'month' | 'note' | 'name' | 'title' | 'store' | 'store_address' | 'joined'>;
 interface SalaryRow extends Figures {
-  id: string; name: string; title: string; store: string; ready: boolean; advance: number; due: number; pay_to: string; no_terms: number; payslip: Payslip | null;
+  id: string; name: string; title: string; store: string; ready: boolean; advance: number; due: number; pay_to: string; no_terms: number; payslip: Payslip | null; extras: { id: string; day: string; amount: number; note: string }[];
 }
-interface Salaries { supported: boolean; people: SalaryRow[] }
+interface Salaries { supported: boolean; people: SalaryRow[]; left: Owed[] }
 const add = (rows: SalaryRow[], value: (row: SalaryRow) => number) => rows.reduce((all, row) => all + value(row), 0);
 const paidDays = (one: { half_days: number }) => one.half_days / 2;
 
@@ -489,14 +513,16 @@ export function SalariesPage() {
   const [open, setOpen] = useState<string>();
   const [making, setMaking] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [noting, setNoting] = useState(false);
   const edit = can('staff.salaries.edit');
   const people = data?.people ?? [];
   const made = people.filter((one) => one.payslip);
   const waiting = data?.supported ? people.filter((one) => !one.payslip && one.ready && !one.no_terms && one.net >= 0) : [];
-  const due = people.filter((one) => one.due > 0);
+  const due: Owed[] = [...people.filter((one) => one.due > 0), ...(data?.left ?? [])];
   const chosen = people.find((one) => one.id === open);
   return (
     <Page title="Salaries" actions={edit && <>
+      {people.length > 0 && <button onClick={() => setNoting(true)}>Bonus or deduction</button>}
       {due.length > 0 && <button onClick={() => setPaying(true)}>Pay everyone ({due.length})</button>}
       {waiting.length > 0 && <button className="primary" onClick={() => setMaking(true)}>Make payslips ({waiting.length})</button>}
     </>}>
@@ -504,7 +530,7 @@ export function SalariesPage() {
       {!data ? <Loading error={error} /> : <>
         {!data.supported && <div className="warning">Payslips can be made from October 2026 on.</div>}
         {people.length > 0 && <div className="tiles">
-          <Tile label="Still to pay, all months">{rupees(add(due, (one) => one.due))}</Tile>
+          <Tile label="Still to pay, all months">{rupees(due.reduce((all, one) => all + one.due, 0))}</Tile>
           <Tile label="Earned this month">{rupees(add(people, (one) => (one.payslip ?? one).gross))}<small>{made.length} of {people.length} payslips made</small></Tile>
           <Tile label="To deposit for this month">{rupees(add(made, (one) => {
             const slip = one.payslip!;
@@ -527,6 +553,7 @@ export function SalariesPage() {
       </>}
       {chosen && <SalaryDialog key={`${chosen.id} ${chosen.payslip?.id}`} month={month} row={chosen} supported={data!.supported} onClose={() => setOpen(undefined)} onChanged={reload} />}
       {making && <MakeAll month={month} rows={waiting} onClose={() => setMaking(false)} onSaved={() => { setMaking(false); reload(); }} />}
+      {noting && <Dialog title="Bonus or deduction" onClose={() => setNoting(false)}><ExtraForm people={people.filter((one) => !one.payslip)} month={month} onClose={() => setNoting(false)} onSaved={() => { setNoting(false); reload(); }} /></Dialog>}
       {paying && <PayAll rows={due} onClose={() => { setPaying(false); reload(); }} />}
     </Page>
   );
@@ -555,17 +582,46 @@ function MakeAll({ month, rows, onClose, onSaved }: { month: string; rows: Salar
   );
 }
 
-function PayAll({ rows: given, onClose }: { rows: SalaryRow[]; onClose: () => void }) {
+/** Noted when it happens, so nobody has to remember it at the end of the month. */
+function ExtraForm({ people, month, onClose, onSaved }: { people: SalaryRow[]; month: string; onClose: () => void; onSaved: () => void }) {
+  const [id] = useState(() => crypto.randomUUID());
+  const [who, setWho] = useState('');
+  const [sign, setSign] = useState('more');
+  const [amount, setAmount] = useState<number | null>(null);
+  const [note, setNote] = useState('');
+  const [on, setOn] = useState(() => (isoDay().startsWith(month) ? isoDay() : `${month}-01`));
+  return (
+    <Form onCancel={onClose} save={async () => {
+      await post('staff-extras', { id, employee_ids: who ? [who] : people.map((one) => one.id), day: on, amount: sign === 'more' ? amount : -amount!, note });
+      onSaved();
+    }} disabled={!people.length}>
+      <p>The payslip of that month counts it by itself.</p>
+      <Pick label="Who" value={who} onChange={setWho} options={[['', `Everybody without a payslip yet (${people.length})`], ...people.map((one): [string, string] => [one.id, one.name])]} />
+      <Pick label="What" value={sign} onChange={setSign} options={[['more', 'Bonus or incentive'], ['less', 'Take off, such as for damage']]} />
+      <div className="two"><Amount label="Amount for each" value={amount} onChange={setAmount} required /><Text label="Date" type="date" value={on} onChange={setOn} required /></div>
+      <Text label="For" value={note} onChange={setNote} required maxLength={300} placeholder="Diwali" />
+    </Form>
+  );
+}
+
+type Owed = Pick<SalaryRow, 'id' | 'name' | 'due' | 'pay_to'>;
+function PayAll({ rows: given, onClose }: { rows: Owed[]; onClose: () => void }) {
   const [rows] = useState(() => given.map((row) => ({ ...row, payment: crypto.randomUUID() })));
   const [method, setMethod] = useState('bank');
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  const chosen = rows.filter((row) => !skipped.has(row.id));
   return (
     <Dialog title="Pay everyone" onClose={onClose}>
       <Form label="Record as paid" onCancel={onClose} save={async () => {
         // If one fails, the same ids make sure that nobody is paid twice.
-        for (const row of rows) await post('salary-payments', { id: row.payment, employee_id: row.id, method, amount: row.due });
+        if (!chosen.length) throw new Error('Choose at least one person');
+        for (const row of chosen) await post('salary-payments', { id: row.payment, employee_id: row.id, method, amount: row.due });
         onClose();
       }}>
-        <Table rows={rows} rowKey={(row) => row.id} total columns={[{ title: 'Name', get: (row) => row.name }, { title: 'Pay to', get: (row) => row.pay_to }, { title: 'To pay', get: (row) => row.due, kind: 'money' }]} />
+        <Table rows={rows} rowKey={(row) => row.id} total columns={[{ title: 'Name', get: (row) => row.name, show: (row) => <label className="check"><input type="checkbox" checked={!skipped.has(row.id)}
+          onChange={(event) => setSkipped((old) => new Set(event.target.checked ? [...old].filter((id) => id !== row.id) : [...old, row.id]))} /> {row.name}</label> },
+          { title: 'Pay to', get: (row) => row.pay_to }, { title: 'To pay', get: (row) => (skipped.has(row.id) ? 0 : row.due), kind: 'money' }]} />
+        <button type="button" onClick={() => downloadCsv(`Salaries ${isoDay()}.csv`, [['Name', 'Pay to', 'Amount'], ...chosen.map((row) => [row.name, row.pay_to, row.due / 100])])}>Save the list for the bank</button>
         <MethodPick value={method} onChange={setMethod} />
         <p className="quiet">This only records the payments. Send the money yourself.</p>
       </Form>
@@ -634,6 +690,9 @@ function SlipForm({ month, row, onSaved }: { month: string; row: SalaryRow; onSa
       onSaved();
     }}>
       <Breakdown one={shown?.figures ?? row} />
+      {row.extras.length > 0 && <><p>Noted during the month, and counted above:</p><ul className="plain-list">{row.extras.map((one) => (
+        <li key={one.id}><span>{one.note} <small>{day(one.day)}</small></span><b>{rupees(one.amount)}</b>
+          <button type="button" className="plain" aria-label={`Remove ${one.note}`} onClick={() => void remove(`staff-extras/${one.id}`).then(onSaved)}>✕</button></li>))}</ul></>}
       {row.days.unmarked > 0 && <div className="warning">{row.days.unmarked === 1 ? '1 day has' : `${row.days.unmarked} days have`} no attendance.
         {row.pay_type === 'monthly' ? ' They count as worked.' : ' They are not paid.'}</div>}
       <div className="grid">
@@ -662,7 +721,7 @@ function PayForm({ row, onClose, onSaved }: { row: SalaryRow; onClose: () => voi
   );
 }
 
-const DAY_NAMES: [string, string][] = [['present', 'present'], ['half', 'half days'], ['absent', 'absent'], ['leave', 'paid leave'], ['off', 'days off'], ['unmarked', 'not marked']];
+const DAY_NAMES: [string, string][] = [['present', 'present'], ['half', 'half days'], ['absent', 'absent'], ['leave', 'paid leave'], ['off', 'days off'], ['holiday', 'shop holidays'], ['unmarked', 'not marked']];
 
 function Breakdown({ one }: { one: Figures }) {
   const line = (label: string, amount: number, sign = 1) => (amount ? <><dt>{label}</dt><dd>{sign < 0 ? '− ' : ''}{rupees(amount)}</dd></> : null);

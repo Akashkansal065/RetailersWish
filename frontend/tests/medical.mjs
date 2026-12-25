@@ -48,7 +48,7 @@ await run('medical', 8125, async ({ server, device, go, scan, save, total, pictu
   await medicine('Taxim-O 200', 'Cefixime 200 mg', 'Alkem', '99', '8900000000028', { schedule: 'H1', pack: '10' });
   await medicine('Dolo 650', 'Paracetamol 650 mg', 'Micro Labs', '33.60', '8900000000035', { pack: '15' });
   await picture(owner, 'items');
-  await call(owner, 'POST', 'suppliers', { id: crypto.randomUUID(), name: 'Om Pharma', drug_licence: '20B-1' });
+  await call(owner, 'POST', 'suppliers', { id: crypto.randomUUID(), name: 'Om Pharma', drug_licence: '20B-1', gstin: '27AAAPL1234C1ZV' });
 
   await go(owner, 'Purchases');
   await owner.getByRole('link', { name: 'Add supplier bill' }).click();

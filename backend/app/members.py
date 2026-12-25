@@ -105,6 +105,20 @@ def join(caller: Caller, party_id: UUID | None, lines: list, at: datetime) -> No
         "UPDATE parties SET level_id = %s, member_until = %s WHERE id = %s", (level["id"], until, party_id))
 
 
+def leave(caller: Caller, party_id: UUID | None, lines: list, at: datetime) -> None:
+    """A membership that is given back ends, or gets shorter by what was paid for."""
+    back = {line.item_id: line.qty // 1000 for line in lines if line.qty >= 1000}
+    found = party_id and caller.db.execute(
+        "SELECT p.member_until, l.months, l.item_id FROM parties p JOIN member_levels l ON l.id = p.level_id "
+        "WHERE p.id = %s AND l.item_id = ANY(%s) FOR UPDATE OF p", (party_id, list(back))).fetchone()
+    if not found:
+        return
+    until = found["member_until"] and months_after(found["member_until"], -found["months"] * back[found["item_id"]])
+    gone = not until or until <= at.astimezone(IST).date()
+    caller.db.execute("UPDATE parties SET level_id = CASE WHEN %s THEN NULL ELSE level_id END, member_until = %s WHERE id = %s",
+                      (gone, None if gone else until, party_id))
+
+
 # ---- Birthdays, and customers who stay away ----
 
 

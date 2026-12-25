@@ -4,12 +4,12 @@ import { patch, post, put, remove } from '../api';
 import { Amount, Confirm, Form, Loading, Page, Problem, Table, Tag, Text, useAction, useLoad, useMe } from '../ui';
 
 interface Key { name: string; label: string; hint: string | null }
-interface Settings { wa_language: string; wa_bill: string; wa_due: string; wa_due_days: number; wa_refill: string }
+interface Settings { wa_language: string; wa_bill: string; wa_due: string; wa_due_days: number; wa_refill: string; wa_statement: string }
 interface Data {
   services: { id: 'razorpay' | 'whatsapp' | 'einvoice'; label: string; about: string; keys: Key[] }[]; messages: Settings;
-  texts: Record<'bill' | 'due' | 'refill', string>; einvoice_ready: boolean; sent: { kind: string; sent: number; failed: number; problem: string | null }[];
+  texts: Record<'bill' | 'due' | 'refill' | 'statement', string>; einvoice_ready: boolean; sent: { kind: string; sent: number; failed: number; problem: string | null }[];
 }
-const KINDS: Record<string, string> = { bill: 'Bills', due: 'Overdue dues', refill: 'Refill reminders', summary: 'Evening emails' };
+const KINDS: Record<string, string> = { bill: 'Bills', due: 'Overdue dues', refill: 'Refill reminders', summary: 'Evening emails', statement: 'Monthly accounts' };
 
 export function ConnectionsPage() {
   const { me, can } = useMe();
@@ -57,7 +57,7 @@ function Check({ id }: { id: string }) {
 function Messages({ now, texts, medical, edit, onSaved }: { now: Settings; texts: Data['texts']; medical: boolean; edit: boolean; onSaved: () => void }) {
   const [form, setForm] = useState(now);
   const set = (part: Partial<Settings>) => setForm({ ...form, ...part });
-  const template = (label: string, field: 'wa_bill' | 'wa_due' | 'wa_refill', text: string, why: string) => <>
+  const template = (label: string, field: 'wa_bill' | 'wa_due' | 'wa_refill' | 'wa_statement', text: string, why: string) => <>
     <Text label={label} value={form[field]} onChange={(value) => set({ [field]: value.trim() })} pattern="[a-z0-9_]*" maxLength={512} placeholder="Name of the template" hint={why} disabled={!edit} />
     <p className="template">{text}</p></>;
   const body = <>
@@ -66,6 +66,7 @@ function Messages({ now, texts, medical, edit, onSaved }: { now: Settings; texts
     {template('New bills', 'wa_bill', texts.bill, 'To every customer whose phone is on the bill, with a link to it')}
     {template('Overdue dues', 'wa_due', texts.due, 'Between 9 in the morning and 8 in the evening')}
     {form.wa_due && <Amount label="Remind again after (days)" places={0} value={form.wa_due_days} onChange={(value) => set({ wa_due_days: value ?? 7 })} min={2} max={60} />}
+    {template('Monthly accounts', 'wa_statement', texts.statement, 'In the first week of a month, to customers with a balance, with a link to their account')}
     {medical && template('Refill reminders', 'wa_refill', texts.refill, 'Only to patients who agreed, 3 days before')}
     <Text label="Language of the templates" value={form.wa_language} onChange={(value) => set({ wa_language: value.trim() })} pattern="[a-z]{2,3}(_[A-Z]{2})?" hint="As Meta writes it, such as en, en_US or hi" disabled={!edit} />
   </>;

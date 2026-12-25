@@ -15,9 +15,10 @@ const KINDS: [OfferKind, string][] = [
 
 function terms(offer: Offer): string {
   const on = offer.scope === 'all' ? 'everything' : offer.scope === 'items' ? `${offer.items.length} item${offer.items.length === 1 ? '' : 's'}` : offer.scope_name;
+  const from = offer.least ? `, from ${quantity(offer.least)}` : '';
   switch (offer.kind) {
-    case 'percent': return `${percent(offer.value)} off ${on}`;
-    case 'price': return `${rupees(offer.value)} each for ${on}`;
+    case 'percent': return `${percent(offer.value)} off ${on}${from}`;
+    case 'price': return `${rupees(offer.value)} each for ${on}${from}`;
     case 'buy_get': return `Buy ${offer.buy} get ${offer.get} ${offer.value === 10000 ? 'free' : `at ${percent(offer.value)} off`} on ${on}`;
     case 'combo': return `${offer.items.reduce((all, one) => all + one.qty, 0) / 1000} pieces for ${rupees(offer.value)}`;
     case 'bill_percent': return `${percent(offer.value)} off bills from ${rupees(offer.spend)}`;
@@ -49,6 +50,7 @@ export function OffersPage() {
           { title: 'Offer', get: (row) => row.name, show: (row) => <>{row.name} <Tag tone={state(row)[1]}>{state(row)[0]}</Tag></> },
           { title: 'Gives', get: terms },
           ...(data.some((row) => row.level_id) ? [{ title: 'Only for', get: (row: Listed) => members.data?.find((one) => one.id === row.level_id)?.name ?? '' }] : []),
+          ...(data.some((row) => row.code) ? [{ title: 'Code', get: (row: Listed) => row.code && `${row.code}${row.max_uses ? `, ${row.bills} of ${row.max_uses} used` : ''}` }] : []),
           { title: 'First day', get: (row) => row.starts, show: (row) => day(row.starts) },
           { title: 'Last day', get: (row) => row.ends, show: (row) => (row.ends ? day(row.ends) : 'No end') },
           { title: 'Bills', get: (row) => row.bills },
@@ -98,6 +100,9 @@ function OfferForm({ items, levels, onClose, onSaved }: { items: Item[]; levels:
   const [ends, setEnds] = useState('');
   const [chosen, setChosen] = useState<{ item: Item; qty: number | null }[]>([]);
   const [level, setLevel] = useState('');
+  const [code, setCode] = useState('');
+  const [least, setLeast] = useState<number | null>(null);
+  const [most, setMost] = useState<number | null>(null);
   const onBill = kind.startsWith('bill'), combo = kind === 'combo';
   const from = combo ? 'items' : scope;
   const groups = useMemo(() => (from === 'category' || from === 'brand'
@@ -109,7 +114,7 @@ function OfferForm({ items, levels, onClose, onSaved }: { items: Item[]; levels:
       if (from === 'items' && !onBill && !chosen.length) throw new Error('Choose at least one item');
       await post('offers', {
         id, name, kind, scope: onBill ? 'all' : from, scope_name: group, value, buy: kind === 'buy_get' ? buy : 0, get: kind === 'buy_get' ? free : 0,
-        spend: onBill ? spend ?? 0 : 0, starts, ends: ends || null, level_id: level || null,
+        spend: onBill ? spend ?? 0 : 0, least: kind === 'percent' || kind === 'price' ? least ?? 0 : 0, starts, ends: ends || null, level_id: level || null, code: code.trim(), max_uses: code.trim() ? most || null : null,
         items: onBill || from !== 'items' ? [] : chosen.map((one) => ({ item_id: one.item.id, qty: combo ? one.qty ?? 0 : 1000 })),
       });
       onSaved();
@@ -120,6 +125,7 @@ function OfferForm({ items, levels, onClose, onSaved }: { items: Item[]; levels:
         <Amount label="Buy" places={0} value={buy} onChange={setBuy} required /><Amount label="Get" places={0} value={free} onChange={setFree} required /></Field2>}
       <Field2>
         <Amount label={label} value={value} onChange={setValue} required />
+        {(kind === 'percent' || kind === 'price') && <Amount label="From this quantity" places={3} value={least} onChange={setLeast} hint="Of all these items together. For slabs, add an offer for each. The best one counts." />}
         {onBill && <Amount label="On bills from" value={spend} onChange={setSpend} required />}
       </Field2>
       {!onBill && !combo && <Pick label="Which items" value={scope} onChange={(next) => { setScope(next); setGroup(''); }}
@@ -135,6 +141,10 @@ function OfferForm({ items, levels, onClose, onSaved }: { items: Item[]; levels:
             <button type="button" className="plain" aria-label={`Remove ${one.item.name}`} onClick={() => setChosen((old) => old.filter((other) => other !== one))}>✕</button></li>
         ))}</ul>
       </>}
+      <Field2>
+        <Text label="Coupon code" value={code} onChange={setCode} pattern="[A-Za-z0-9\-]{3,20}" title="3 to 20 letters, digits or -" hint="Empty gives the offer to everyone" />
+        {code.trim() && <Amount label="On this many bills at most" places={0} value={most} onChange={setMost} hint="Empty means no limit" />}
+      </Field2>
       {levels.length > 0 && <Pick label="Who gets it" value={level} onChange={setLevel} options={[['', 'Everyone'], ...levels.map((one): [string, string] => [one.id, `Only ${one.name} members`])]} />}
       <Field2>
         <Field label="First day"><input type="date" value={starts} required onChange={(e) => setStarts(e.target.value)} /></Field>
