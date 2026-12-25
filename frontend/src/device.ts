@@ -113,7 +113,7 @@ export async function refreshData(counter: Counter): Promise<CounterData> {
 export interface Draft {
   lines: Line[]; customer: Customer | null; place: string; payments: Payment[]; credits: Credit[]; points: Points | null; offers: OfferUsed[]; note: string;
   coupon?: string; from?: string | null; order: { id: string } | null; advance: number; salesperson: string; delivery: Delivery | null;
-  rx?: Prescription | null; goods?: Goods[];
+  rx?: Prescription | null; goods?: Goods[]; ref?: string;
 }
 
 export function totals(lines: Line[], interstate: boolean) {
@@ -158,7 +158,7 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
           party_id: draft.customer?.id ?? null, party_name: draft.customer?.name ?? '',
           party_gstin: draft.customer?.gstin ?? null,
           place: draft.place, interstate, gst_scheme: business.gst_scheme,
-          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note, ...(draft.coupon ? { coupon: draft.coupon } : {}),
+          lines: draft.lines, round_off, total, payments: draft.payments, credits: draft.credits, points: draft.points, offers: draft.offers, note: draft.note, ...(draft.coupon ? { coupon: draft.coupon } : {}), ...(draft.ref ? { party_ref: draft.ref } : {}),
           order_id: draft.order?.id ?? null, ...(draft.from ? { from_id: draft.from } : {}), advance: draft.advance, salesperson_id: draft.salesperson || null, delivery: draft.delivery, rx: draft.rx ?? null,
         },
       };

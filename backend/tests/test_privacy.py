@@ -328,7 +328,7 @@ NOT_PERSONAL = {
     "/api/payment-requests/{request_id}", "/api/statement-link/{token}", "/api/recipes", "/api/productions",
     "/api/receipts", "/api/receipts/{receipt_id}", "/api/stock-requests", "/api/stock-requests/{request_id}",
     "/api/assets", "/api/reports/stores", "/api/reports/stock-days", "/api/reports/losses", "/api/reports/cash-flow",
-    "/api/reports/months", "/api/holidays",
+    "/api/reports/months", "/api/holidays", "/api/rebates",
 }
 
 

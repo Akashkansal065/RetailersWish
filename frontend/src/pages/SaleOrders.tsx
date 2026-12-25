@@ -137,7 +137,7 @@ function SaleOrderDialog({ id, onClose }: { id: string; onClose: () => void }) {
     const used = data!.bills.reduce((all, one) => all + one.advance, 0);
     await openOnCounter(me, {
       lines, customer, note: data!.note, salesperson: data!.salesperson_id ?? '',
-      order: { id, number: data!.number, advance: data!.refunded ? 0 : data!.advance - used },
+      order: { id, number: data!.number, advance: data!.refunded ? 0 : data!.advance - used }, ref: data!.party_ref,
       delivery: data!.address ? { address: data!.address, phone: data!.phone, due: data!.due } : null,
     });
   }
@@ -212,12 +212,15 @@ export function OrderForm({ lines, total, customer, salesperson, onClose, onSave
   const [advance, setAdvance] = useState<number | null>(null);
   const [method, setMethod] = useState('cash');
   const [hold, setHold] = useState(false);
+  const [ref, setRef] = useState('');
+  const [over, setOver] = useState<number>();
   const [saved, setSaved] = useState<WholeSaleOrder>();
   const { error, run } = useAction();
   if (saved) {
     return (
       <Dialog title={`${NAME[saved.kind]} ${saved.number} saved`} onClose={onSaved}>
         <p>{quantity(saved.lines.reduce((all, line) => all + line.qty, 0))} pieces for {rupees(saved.total)}{saved.advance > 0 && `, advance ${rupees(saved.advance)}`}.</p>
+        {over !== undefined && <div className="warning">With all open orders, {saved.party_name} would be {rupees(over)} above the credit limit.</div>}
         <Problem text={error} />
         <div className="actions end">
           <button onClick={onSaved}>Close</button>
@@ -233,11 +236,13 @@ export function OrderForm({ lines, total, customer, salesperson, onClose, onSave
     <Dialog title="Quotation or order" onClose={onClose}>
       <Form label="Save" onCancel={onClose} save={async () => {
         if (kind === 'order' && !customer) throw new Error('Choose the customer on the bill first');
-        await post('sale-orders', {
+        const made = await post<{ over_credit?: number }>('sale-orders', {
+          party_ref: ref,
           id, kind, party_id: customer?.id ?? null, party_name: name, phone, due: due || null, address, note, salesperson_id: salesperson || null,
           lines: lines.map(({ item_id, qty, free, price, discount }) => ({ item_id, qty, free: free ?? 0, price, discount })),
           advance: kind === 'order' && advance ? [{ method, amount: advance }] : [], hold: kind === 'order' && hold,
         });
+        setOver(made.over_credit);
         setSaved(await get<WholeSaleOrder>(`sale-orders/${id}`));
       }}>
         <Pick label="What to make" value={kind} onChange={(value) => setKind(value as typeof kind)}
@@ -246,6 +251,7 @@ export function OrderForm({ lines, total, customer, salesperson, onClose, onSave
         <Text label="Phone" value={phone} onChange={setPhone} type="tel" pattern="[0-9+ \-]{0,20}" />
         <Text label={kind === 'quote' ? 'Valid until' : 'Ready by'} type="date" value={due} onChange={setDue} min={isoDay()} />
         {kind === 'order' && <>
+          <Text label="The customer's own order number" value={ref} onChange={setRef} maxLength={60} />
           <label className="check"><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} /> Keep the goods for this customer. Counters warn before they sell them to someone else.</label>
           <Amount label="Advance" value={advance} onChange={setAdvance} hint="Goes on the customer's account, and comes off the bill" />
           {Boolean(advance) && <MethodPick value={method} onChange={setMethod} />}

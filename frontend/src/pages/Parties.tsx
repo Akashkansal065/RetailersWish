@@ -5,6 +5,7 @@ import { ImportDialog } from '../importing';
 import {
   Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe,
 } from '../ui';
+import { OpenBills } from './SellingMore';
 
 import type { Level } from './Members';
 import { ConsentDialog, EraseDialog } from './Privacy';
@@ -146,7 +147,7 @@ const entryName = (entry: Entry) => ENTRY[entry.document_kind ?? entry.kind];
 
 function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => void }) {
   const { me, can } = useMe();
-  const { data, error, reload } = useLoad<Party & { entries: Entry[] }>(`${kind}s/${id}`);
+  const { data, error, reload } = useLoad<Party & { entries: Entry[]; open: Parameters<typeof OpenBills>[0]['rows'] }>(`${kind}s/${id}`);
   const [paid, setPaid] = useState<number>();
   const [action, setAction] = useState<'edit' | 'pay' | 'let_go' | 'points' | 'offers' | 'erase' | Entry | null>(null);
   const [older, setOlder] = useState<Entry[]>([]);
@@ -184,6 +185,7 @@ function Ledger({ kind, id, onClose }: { kind: Kind; id: string; onClose: () => 
       </div>
       {paid !== undefined && kind === 'customer' && data.phone && <div className="done" role="status"><div>{rupees(paid)} received. {data.balance > 0 ? `${rupees(data.balance)} is left.` : 'Nothing is left to pay.'}</div>
         <button onClick={() => whatsapp(data.phone, `Dear ${data.name}, we received ${rupees(paid)} on ${day(isoDay())}. ${data.balance > 0 ? `${rupees(data.balance)} is left to pay.` : data.balance < 0 ? `You have ${rupees(-data.balance)} in advance.` : 'Nothing is left to pay.'} Thank you. ${me.business}`)}>Send a receipt on WhatsApp</button></div>}
+      <OpenBills rows={data.open} />
       <Table rows={rows} rowKey={(row) => row.id} columns={[
         { title: 'Date', get: (row) => row.at, kind: 'time' },
         { title: 'Entry', get: entryName, show: (row) => <>{entryName(row)} {row.number}
@@ -257,7 +259,7 @@ function PaymentForm({ path, balance, onSaved, onClose }: { path: string; balanc
 }
 
 interface PointEntry { id: string; at: string; points: number; amount: number; kind: string; note: string; number: string | null; by: string }
-const POINTS: Record<string, string> = { earned: 'Earned', used: 'Used', returned: 'Taken back after a return', correction: 'Correction' };
+const POINTS: Record<string, string> = { earned: 'Earned', used: 'Used', returned: 'Taken back after a return', correction: 'Correction', expired: 'Expired' };
 
 function PointsDialog({ id, balance, onClose }: { id: string; balance: number; onClose: () => void }) {
   const { can } = useMe();

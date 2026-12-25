@@ -17,6 +17,7 @@ from app import (
     bill_links,
     breaches,
     connections,
+    contracts,
     counts,
     deliveries,
     dues,
@@ -48,6 +49,7 @@ from app import (
     price_lists,
     privacy,
     purchases,
+    rebates,
     receipts,
     recipes,
     repacks,
@@ -94,7 +96,7 @@ ROUTERS = [m.router for m in (
     medical, price_lists, dues, field, trips, privacy, breaches,
     insights, repacks, members, instalments, workshop, rounds, follow_up, licences,
     connections, pay, bill_links, photos, pay_returns, assistant,
-    recipes, receipts, stock_requests, shifts, assets, statements, leave,
+    recipes, receipts, stock_requests, shifts, assets, statements, leave, contracts, rebates,
 )]
 for router in ROUTERS:
     app.include_router(router)

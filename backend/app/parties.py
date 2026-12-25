@@ -10,6 +10,7 @@ from psycopg.errors import ForeignKeyViolation
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
 from app.core import Caller, every_store, lock, needs, one_store, update
+from app.dues import open_bills
 from app.fields import Address, City, Gstin, Licence, Name, Note, Phone, Pincode
 from app.money import Payment, moment, record, reverse_money
 from app.sheets import MAX_ROWS, cell, read_file, read_rows
@@ -249,6 +250,7 @@ def add_routes(kind: str) -> None:
         # Dues belong to the whole business, so the ledger shows every store's entries.
         with every_store(caller):
             party["entries"] = ledger_entries(caller, party_id, before)
+            party["open"] = open_bills(caller.db, party_id)
         return party
 
     @router.post(path + "/{party_id}/payments", status_code=204, name=f"{kind} payment")

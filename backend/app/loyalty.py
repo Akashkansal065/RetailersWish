@@ -111,6 +111,18 @@ def take_back_points(caller: Caller, original: dict, document_id: UUID) -> None:
         enter(caller, original["party_id"], keep - row["left"], "returned", document_id=document_id)
 
 
+def expire_points(caller: Caller) -> int:
+    """Points that are older than the shop allows. The oldest are used first, so what was used or
+    taken back since comes off them."""
+    return caller.db.execute(
+        "INSERT INTO point_entries (business_id, party_id, points, kind, user_id) "
+        "SELECT %(shop)s, party_id, -old, 'expired', %(user)s FROM (SELECT p.party_id, "
+        "    (coalesce(sum(p.points) FILTER (WHERE p.points > 0 AND p.at < now() - make_interval(days => b.point_days)), 0) "
+        "     + coalesce(sum(p.points) FILTER (WHERE p.points < 0), 0))::bigint AS old "
+        "  FROM point_entries p CROSS JOIN businesses b WHERE b.point_days IS NOT NULL AND b.id = %(shop)s GROUP BY p.party_id) x "
+        "WHERE old > 0", {"shop": caller.business_id, "user": caller.user_id}).rowcount
+
+
 class PointChange(BaseModel):
     points: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)]
     note: Annotated[Note, Field(min_length=1)]

@@ -45,6 +45,8 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
   const [buy, setBuy] = useState<number | null>(item?.scheme_buy || null);
   const [free, setFree] = useState<number | null>(item?.scheme_free || null);
   const [lead, setLead] = useState<number | null>(item?.lead_days ?? null);
+  const [mostOff, setMostOff] = useState<number | null>(item?.discount_limit ?? null);
+  const [noCommission, setNoCommission] = useState(item?.no_commission ?? false);
   const [ask, setAsk] = useState(item?.ask_price ?? false);
   const [shelf, setShelf] = useState<number | null>(item?.shelf_days ?? null);
   const [least, setLeast] = useState<number | null>(item?.order_min || null);
@@ -61,7 +63,7 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
     const body = {
       name, barcode: code.trim() || null, unit, hsn, gst_bp: rate ?? 0, price, mrp, low_stock: low ?? 0, ...more, wholesale_price: wholesale,
       wholesale_qty: bulk || null, is_service: service, online, tracks_batches: batches, tracks_serials: serials, warranty_months: warranty ?? 0,
-      salt, schedule, pack: pack || 1, rack, scale_code: scale.trim() ? scale.trim().padStart(5, '0') : null, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0, lead_days: lead, order_min: least ?? 0, ask_price: ask, shelf_days: shelf || null,
+      salt, schedule, pack: pack || 1, rack, scale_code: scale.trim() ? scale.trim().padStart(5, '0') : null, case_size: size || 1, scheme_buy: (free && buy) || 0, scheme_free: (buy && free) || 0, lead_days: lead, order_min: least ?? 0, ask_price: ask, discount_limit: mostOff, no_commission: noCommission, shelf_days: shelf || null,
       ...(showCost ? { cost } : {}),
     };
     if (item) await patch(`items/${id}`, { ...body, active });
@@ -113,6 +115,8 @@ export function ItemForm({ item, barcode = '', name: givenName = '', hsn: givenH
       </Field2>
       <label className="check"><input type="checkbox" checked={service} onChange={(e) => setService(e.target.checked)} /> A service without stock, such as a delivery charge or a repair</label>
       <label className="check"><input type="checkbox" checked={ask} onChange={(e) => setAsk(e.target.checked)} /> The cashier types the price, such as for loose vegetables</label>
+      <label className="check"><input type="checkbox" checked={noCommission} onChange={(e) => setNoCommission(e.target.checked)} /> Salespeople earn no commission on it</label>
+      <Amount label="Largest discount on it (%)" places={0} value={mostOff} onChange={setMostOff} max={100} hint="Such as 0 for milk. Empty means the limit of the shop." />
       <label className="check"><input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} /> Show on the online page</label>
       {item && <PhotoBox id={id} version={item.photo ?? null} name={item.name} />}
       {!item && online && <p className="quiet">Save the item first. Then open it again to add a photo.</p>}

@@ -82,7 +82,7 @@ export interface Item {
   pack: number; // Tablets in a strip, or 1 for goods that are not sold loose.
   case_size: number; scheme_buy: number; scheme_free: number;
   barcodes?: { code: string; qty: number }[]; held?: number; lead_days?: number | null; order_min?: number;
-  ask_price?: boolean; shelf_days?: number | null;
+  ask_price?: boolean; discount_limit?: number | null; no_commission?: boolean; shelf_days?: number | null;
   parts?: { item_id: string; qty: number }[]; // Of a kit, which has no stock of its own.
 }
 export interface Business {
@@ -92,7 +92,7 @@ export interface Business {
   upi_id: string; online: 'off' | 'chosen' | 'all'; online_note: string;
   medical: boolean; distributor: boolean; scale_prefix: string; scale_holds: 'weight' | 'price'; // The labels of a weighing scale.
   visit_places: boolean; online_pay: boolean;
-  let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop'; late_marks: number | null; quote_terms: string; order_terms: string;
+  let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop'; late_marks: number | null; point_days: number | null; late_bp: number; late_free: number; quote_terms: string; order_terms: string;
   pays?: boolean; // Razorpay can tell a counter that the money came.
   rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
@@ -127,7 +127,7 @@ export interface Document {
   original_number: string | null; supplier_ref: string | null; supplier_date: string | null;
   discount: number; taxable: number; cgst: number; sgst: number; igst: number; round_off: number;
   total: number; note: string; flags: string[]; payments: (Payment & { code?: string | null })[];
-  offers?: OfferUsed[]; points?: number; // Points earned with this bill.
+  party_ref?: string; offers?: OfferUsed[]; points?: number; // Points earned with this bill.
   rx?: Prescription | null; due?: string | null; drug_licence?: string; pharmacist?: string; fssai?: string;
   party_address?: string; party_licence?: string;
   party_phone: string; codes: { kind: 'einvoice' | 'eway'; number: string; ack: string; day: string | null; qr: string }[];

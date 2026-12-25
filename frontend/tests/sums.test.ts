@@ -11,7 +11,7 @@ import { csvCell, financialYear, monthEnd, monthOf, ofTablets, packs, parseDecim
 import { CELLS, WORDS } from '../src/hi';
 import { translated } from '../src/language';
 import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type Breach, type ShopNotice } from '../src/notices';
-import { bestOffers, freeFor, priceFor, withCoupon, type Offer } from '../src/offers';
+import { bestOffers, freeFor, nearly, priceFor, withCoupon, type Offer } from '../src/offers';
 import { byCode } from '../src/ui';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
@@ -214,4 +214,15 @@ test('an offer with a code needs that code, and ends when it is used up', () => 
   const all = [offer('a', {}), offer('b', { code: 'DIWALI' }), offer('c', { code: 'DIWALI', max_uses: 5, used: 5 })];
   expect(withCoupon(all, '').map((one) => one.id)).toEqual(['a']);
   expect(withCoupon(all, 'DIWALI').map((one) => one.id)).toEqual(['a', 'b']);
+});
+
+test('the counter says when one step more gets something', () => {
+  const offer = (more: object) => ({ id: 'o', name: 'Deal', scope: 'all', scope_name: '', value: 10000, buy: 0, get: 0, spend: 0, starts: '', ends: null, active: true, items: [], ...more }) as unknown as Offer;
+  const line = (id: string, price: number, qty: number) => ({ item: { id, category: '', brand: '' }, price, qty: qty * 1000, wholesale: false });
+  const say = (lines: ReturnType<typeof line>[], more: object) => nearly(lines, [offer(more)], lines.map((one) => one.price * one.qty / 1000), () => 'Brush');
+  expect(say([line('a', 100, 2)], { kind: 'other_free', buy: 2, get: 1, gift_id: 'g' })).toEqual(['Deal: add 1 Brush, free']);
+  expect(say([line('a', 100, 2), line('g', 100, 1)], { kind: 'other_free', buy: 2, get: 1, gift_id: 'g' })).toEqual([]);
+  expect(say([line('a', 100, 2)], { kind: 'buy_get', buy: 2, get: 1 })).toEqual(['Deal: 1 more']);
+  expect(say([line('a', 45000, 2)], { kind: 'bill_percent', spend: 100000 })).toEqual(['Deal: ₹100 more']);
+  expect(say([line('a', 5000, 2)], { kind: 'bill_percent', spend: 100000 })).toEqual([]);
 });

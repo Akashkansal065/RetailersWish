@@ -28,7 +28,7 @@ class OfferItem(BaseModel):
 class NewOffer(BaseModel):
     id: UUID
     name: Name
-    kind: Literal["percent", "price", "buy_get", "combo", "bill_percent", "bill_amount"]
+    kind: Literal["percent", "price", "buy_get", "combo", "bill_percent", "bill_amount", "other_free"]
     scope: Literal["items", "category", "brand", "all"] = "all"
     scope_name: Annotated[str, Field(max_length=60)] = ""
     value: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
@@ -39,6 +39,7 @@ class NewOffer(BaseModel):
     starts: date
     ends: date | None = None
     items: Annotated[list[OfferItem], Field(max_length=2000)] = []
+    gift_id: UUID | None = None  # the other item that is free, or cheaper
     level_id: UUID | None = None  # only for members of this level
     # Only bills on which the cashier enters this code get the offer.
     code: Annotated[str, _tidy(str.upper), StringConstraints(pattern=r"^([A-Z0-9-]{3,20})?$")] = ""
@@ -46,12 +47,16 @@ class NewOffer(BaseModel):
 
     @model_validator(mode="after")
     def fits_together(self):
-        if self.kind in ("percent", "buy_get", "bill_percent") and not 0 < self.value <= 10000:
+        if self.kind in ("percent", "buy_get", "bill_percent", "other_free") and not 0 < self.value <= 10000:
             raise ValueError("the percentage must be from 0.01 to 100")
         if self.kind == "bill_amount" and not self.value:
             raise ValueError("enter the amount off")
         if self.kind == "buy_get" and not (self.buy and self.get):
             raise ValueError("enter how many to buy and how many to get")
+        if (self.kind == "other_free") != bool(self.gift_id):
+            raise ValueError("choose the item that is free")
+        if self.kind == "other_free" and not (self.get and bool(self.buy) != bool(self.spend)):
+            raise ValueError("enter how many are free, and how many to buy or for how much")
         if self.kind.startswith("bill") or self.kind == "combo":
             self.scope = "items" if self.kind == "combo" else "all"
         if self.kind == "combo" and sum(one.qty for one in self.items) < 2000:
@@ -78,7 +83,7 @@ class OfferEdit(BaseModel):
 
 
 OFFERS = (
-    "SELECT o.id, o.name, o.kind, o.scope, o.scope_name, o.value, o.buy, o.get, o.spend, o.least, "
+    "SELECT o.id, o.name, o.kind, o.scope, o.scope_name, o.value, o.buy, o.get, o.spend, o.least, o.gift_id, "
     "       o.starts, o.ends, o.active, o.level_id, o.code, o.max_uses, "
     "       CASE WHEN o.max_uses IS NOT NULL THEN (SELECT count(*) FROM document_offers u WHERE u.offer_id = o.id) END AS used, coalesce((SELECT json_agg(json_build_object("
     "         'item_id', i.item_id, 'qty', i.qty) ORDER BY i.item_id) "
@@ -112,6 +117,8 @@ def add_offer(body: NewOffer, caller: Annotated[Caller, needs("billing.offers.ed
         "SELECT 1 FROM member_levels WHERE id = %s", (body.level_id,)
     ).fetchone():
         raise HTTPException(404, "No such member level")
+    if body.gift_id and not caller.db.execute("SELECT 1 FROM items WHERE id = %s", (body.gift_id,)).fetchone():
+        raise HTTPException(404, "No such item")
     values = body.model_dump(exclude={"items"}) | {"business_id": caller.business_id}
     try:
         caller.db.execute(
@@ -200,6 +207,23 @@ def _group(offer: dict, lines: list[dict], free: list[int]) -> dict[int, int]:
             left -= count
             off[i] = share(lines[i]["price"] * count, offer["value"], 10000)
         return off
+    if offer["kind"] == "other_free":
+        gifts = [i for i in free if str(lines[i]["item"]["id"]) == str(offer["gift_id"])]
+        if offer["spend"]:
+            used = []
+            worth = sum(times(line["price"], line["qty"]) for i, line in enumerate(lines) if i not in gifts)
+            left = offer["get"] if worth >= offer["spend"] else 0
+        else:
+            used = [i for i in used if i not in gifts]
+            left = sum(lines[i]["qty"] // 1000 for i in used) // offer["buy"] * offer["get"]
+        if not left or not gifts:
+            return {}
+        off = dict.fromkeys(used, 0)
+        for i in gifts:
+            count = min(left, lines[i]["qty"] // 1000)
+            left -= count
+            off[i] = share(lines[i]["price"] * count, offer["value"], 10000)
+        return off
     parts = {str(one["item_id"]): one["qty"] for one in offer["items"]}
     have = {str(lines[i]["item"]["id"]): i for i in used}
     if len(have) < len(parts):
@@ -253,7 +277,7 @@ def best_offers(lines: list[dict], offers: list[dict]) -> list[list[tuple[str, i
 
     result: list[list[tuple[str, int]]] = [[] for _ in lines]
     free = [i for i, line in enumerate(lines) if not line["wholesale"]]
-    groups = [offer for offer in offers if offer["kind"] in ("buy_get", "combo")]
+    groups = [offer for offer in offers if offer["kind"] in ("buy_get", "combo", "other_free")]
     while groups:
         chosen, most = None, 0
         for offer in groups:

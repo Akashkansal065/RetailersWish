@@ -1,5 +1,5 @@
 // Work that customers leave with the shop, and goods that they get every day.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { get, patch, post, put, type Customer, type Item } from '../api';
 import { day, isoDay, plain, quantity, rupees, whatsapp, when } from '../format';
 import { printOn, usePrinters } from '../printing';
@@ -8,19 +8,20 @@ import {
   Amount, Dialog, Field, Finder, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
 } from '../ui';
 import { openOnCounter } from './Counter';
+import { ContractsTab } from './SellingMore';
 
 const chosen = (name: string, clear: () => void) => <span className="chosen">{name} <button type="button" className="plain" onClick={clear}>Change</button></span>;
 
 // ---- Repairs and alterations ----
 
-type State = 'received' | 'working' | 'waiting' | 'ready' | 'given_back' | 'cancelled';
+type State = 'received' | 'working' | 'waiting' | 'sent' | 'ready' | 'given_back' | 'cancelled';
 interface WorkLine { item_id: string; qty: number; price: number }
 interface Work {
   id: string; kind: 'repair' | 'alteration'; number: string; at: string; party_id: string | null; party_name: string; phone: string; thing: string; serial: string;
   wanted: string; measures: [string, string][]; promised: string | null; estimate: number | null; lines: WorkLine[]; state: State; since: string; store: string; made_by: string;
   steps?: { state: State; note: string; at: string; by: string }[];
 }
-const STATES: Record<State, string> = { received: 'Received', working: 'In work', waiting: 'Waiting for parts', ready: 'Ready', given_back: 'Given back', cancelled: 'Cancelled' };
+const STATES: Record<State, string> = { received: 'Received', working: 'In work', waiting: 'Waiting for parts', sent: 'Sent to the maker', ready: 'Ready', given_back: 'Given back', cancelled: 'Cancelled' };
 const KIND = { repair: 'Repair', alteration: 'Alteration' };
 const MEASURES = ['Length', 'Chest', 'Waist', 'Hip', 'Shoulder', 'Sleeve', 'Neck', 'Bottom'];
 
@@ -76,6 +77,7 @@ function WorkForm({ work, onClose, onSaved }: { work?: Work; onClose: () => void
         <Text label="Phone" value={form.phone} onChange={(phone) => set({ phone })} type="tel" pattern="[0-9+ \-]{0,20}" /></div>
       <div className="two"><Text label="What they leave" value={form.thing} onChange={(thing) => set({ thing })} required maxLength={120} placeholder={form.kind === 'repair' ? 'Samsung TV 43 inch' : 'Blue trousers'} />
         {form.kind === 'repair' && <Text label="Serial number" value={form.serial} onChange={(serial) => set({ serial })} maxLength={60} />}</div>
+      {form.kind === 'repair' && <Warranty serial={form.serial} />}
       <Field label={form.kind === 'repair' ? 'What is wrong, and what came with it' : 'What to do'}><textarea value={form.wanted} maxLength={1000} onChange={(event) => set({ wanted: event.target.value })} /></Field>
       {form.kind === 'alteration' && <fieldset><b>Measurements</b>
         {measures.map(([name, value], place) => <div className="two" key={place}>
@@ -94,6 +96,19 @@ function WorkForm({ work, onClose, onSaved }: { work?: Work; onClose: () => void
         {lines.length > 0 && <p className="quiet">Together {rupees(sum(lines.map((one) => times(one.price, one.qty))))}</p>}</fieldset>}
     </Form>
   );
+}
+
+/** Whether this shop sold it, and if the maker still pays. */
+function Warranty({ serial }: { serial: string }) {
+  const { can } = useMe();
+  const [asked, setAsked] = useState('');
+  useEffect(() => { const wait = setTimeout(() => setAsked(serial.trim()), 400); return () => clearTimeout(wait); }, [serial]);
+  const { data } = useLoad<{ item: string; kind: string | null; document: string; party_name: string; at: string; warranty: string | null }[]>(asked.length > 2 && can('stock.serials.view') ? `serials?number=${encodeURIComponent(asked)}` : null);
+  const sold = data?.find((one) => one.kind === 'sale');
+  if (!data) return null;
+  if (!sold) return <p className="quiet">This shop did not sell this number.</p>;
+  return <p>{sold.item}, sold on {day(sold.at)} to {sold.party_name || 'a customer without a name'}, bill {sold.document}. {sold.warranty && <Tag tone={sold.warranty >= isoDay() ? 'good' : 'warn'}>
+    {sold.warranty >= isoDay() ? `Warranty until ${day(sold.warranty)}` : `Warranty ended on ${day(sold.warranty)}`}</Tag>}</p>;
 }
 
 function WorkDialog({ id, onClose }: { id: string; onClose: () => void }) {
@@ -159,12 +174,12 @@ interface Due { party_id: string; customer: string; phone: string; since: string
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 export function RoundsPage() {
-  const [tab, setTab] = useState<'day' | 'orders' | 'bills'>('day');
+  const [tab, setTab] = useState<'day' | 'orders' | 'bills' | 'months'>('day');
   return (
     <Page title="Daily deliveries">
-      <div className="tabs" role="tablist">{([['day', 'Deliveries of a day'], ['orders', 'Who gets what'], ['bills', 'Make bills']] as const).map(([key, label]) => (
+      <div className="tabs" role="tablist">{([['day', 'Deliveries of a day'], ['orders', 'Who gets what'], ['bills', 'Make bills'], ['months', 'Every few months']] as const).map(([key, label]) => (
         <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)}>{label}</button>))}</div>
-      {tab === 'day' ? <DayTab /> : tab === 'orders' ? <OrdersTab /> : <BillsTab />}
+      {tab === 'day' ? <DayTab /> : tab === 'orders' ? <OrdersTab /> : tab === 'months' ? <ContractsTab /> : <BillsTab />}
     </Page>
   );
 }

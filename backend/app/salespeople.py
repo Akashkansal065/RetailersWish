@@ -79,15 +79,19 @@ def commission(
 
 
 def commissions(caller: Caller, start: date, end: date) -> list[dict]:
-    """Sales before tax by salesperson, less returns of what they sold, and the commission
-    at the current rate."""
+    """Sales before tax by salesperson, less returns of what they sold, and the commission."""
     rows = caller.db.execute(
         "SELECT p.id, p.name, p.commission_bp, count(*) FILTER (WHERE d.kind = 'sale') AS bills, "
-        f"  sum({SIGN} * d.total)::bigint AS total, sum({SIGN} * d.taxable)::bigint AS taxable "
+        f"  sum({SIGN} * d.total)::bigint AS total, sum({SIGN} * d.taxable)::bigint AS taxable, "
+        # At the rate of the day of the bill, without items that give no commission.
+        f"  round(sum({SIGN} * coalesce(o.commission_bp, d.commission_bp, p.commission_bp) / 10000.0 * CASE WHEN x.without IS NULL "
+        "    THEN d.taxable ELSE d.taxable - x.without END))::bigint AS commission "
         "FROM documents d LEFT JOIN documents o ON o.id = d.original_id "
+        "LEFT JOIN LATERAL (SELECT sum(l.taxable) AS without FROM document_lines l JOIN items i ON i.id = l.item_id "
+        "  WHERE l.document_id = d.id AND i.no_commission) x ON true "
         "LEFT JOIN salespeople p ON p.id = coalesce(d.salesperson_id, o.salesperson_id) "
         f"WHERE {SALES} GROUP BY p.id ORDER BY total DESC", dates(start, end),
     ).fetchall()
     for row in rows:
-        row["commission"] = round(row["taxable"] * (row["commission_bp"] or 0) / 10000)
+        row["commission"] = row["commission"] or 0
     return rows

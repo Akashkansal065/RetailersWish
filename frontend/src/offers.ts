@@ -3,10 +3,11 @@
 import type { Customer, Item, PriceList } from './api';
 import { share, sum, times } from './taxes';
 
-export type OfferKind = 'percent' | 'price' | 'buy_get' | 'combo' | 'bill_percent' | 'bill_amount';
+export type OfferKind = 'percent' | 'price' | 'buy_get' | 'combo' | 'bill_percent' | 'bill_amount' | 'other_free';
 export interface Offer {
   id: string; name: string; kind: OfferKind; scope: 'items' | 'category' | 'brand' | 'all'; scope_name: string;
-  value: number; buy: number; get: number; spend: number; least?: number; starts: string; ends: string | null; active: boolean; level_id?: string | null; // Only for members of this level.
+  value: number; buy: number; get: number; spend: number; least?: number; gift_id?: string | null; // The other item that is free.
+  starts: string; ends: string | null; active: boolean; level_id?: string | null; // Only for members of this level.
   code?: string; max_uses?: number | null; used?: number | null; // An offer that needs a coupon code.
   items: { item_id: string; qty: number }[];
 }
@@ -66,6 +67,21 @@ function group(offer: Offer, lines: OfferLine[], free: number[]): Map<number, nu
     }
     return off;
   }
+  if (offer.kind === 'other_free') {
+    const gifts = free.filter((i) => lines[i].item.id === offer.gift_id);
+    const bought = offer.spend ? [] : used.filter((i) => !gifts.includes(i));
+    let left = offer.spend
+      ? (sum(lines.filter((_, i) => !gifts.includes(i)).map((line) => times(line.price, line.qty))) >= offer.spend ? offer.get : 0)
+      : Math.floor(sum(bought.map((i) => Math.floor(lines[i].qty / 1000))) / offer.buy) * offer.get;
+    if (!left || !gifts.length) return off;
+    for (const i of bought) off.set(i, 0);
+    for (const i of gifts) {
+      const count = Math.min(left, Math.floor(lines[i].qty / 1000));
+      left -= count;
+      off.set(i, share(lines[i].price * count, offer.value, 10000));
+    }
+    return off;
+  }
   const have = new Map(used.map((i) => [lines[i].item.id, i]));
   if (have.size < offer.items.length) return off;
   const sets = Math.min(...offer.items.map((part) => Math.floor(lines[have.get(part.item_id)!].qty / part.qty)));
@@ -110,7 +126,7 @@ export function bestOffers(lines: OfferLine[], offers: Offer[]): Off[][] {
 
   const result: Off[][] = lines.map(() => []);
   let free = lines.flatMap((line, i) => (line.wholesale ? [] : [i]));
-  const groups = offers.filter((offer) => offer.kind === 'buy_get' || offer.kind === 'combo');
+  const groups = offers.filter((offer) => offer.kind === 'buy_get' || offer.kind === 'combo' || offer.kind === 'other_free');
   for (;;) {
     let chosen: { id: string; off: Map<number, number> } | null = null;
     let most = 0;
@@ -139,4 +155,26 @@ export function bestOffers(lines: OfferLine[], offers: Offer[]): Off[][] {
   }
   if (best) for (const [i, amount] of spread(most, nets.map((one, i) => [i, one]))) if (amount) result[i].push([best, amount]);
   return result;
+}
+
+/** Words for the cashier when one step more gets the customer something. */
+export function nearly(lines: OfferLine[], offers: Offer[], nets: number[], nameOf: (id: string) => string): string[] {
+  const net = sum(nets);
+  const found: string[] = [];
+  let bill: [number, string] | undefined;
+  for (const offer of offers) {
+    if (offer.kind === 'other_free') {
+      const others = lines.filter((line) => line.item.id !== offer.gift_id);
+      const enough = offer.spend ? sum(others.map((line) => times(line.price, line.qty))) >= offer.spend
+        : sum(others.filter((line) => !line.wholesale && covers(offer, line.item)).map((line) => Math.floor(line.qty / 1000))) >= offer.buy;
+      if (enough && others.length && !lines.some((line) => line.item.id === offer.gift_id)) found.push(`${offer.name}: add ${offer.get} ${nameOf(offer.gift_id!)}${offer.value === 10000 ? ', free' : ` at ${offer.value / 100}% off`}`);
+    } else if (offer.kind === 'buy_get') {
+      const pieces = sum(lines.filter((line) => !line.wholesale && covers(offer, line.item)).map((line) => Math.floor(line.qty / 1000)));
+      const missing = (offer.buy + offer.get) - (pieces % (offer.buy + offer.get));
+      if (pieces && missing <= offer.get) found.push(`${offer.name}: ${missing} more`);
+    } else if (offer.kind.startsWith('bill') && net > 0 && net < offer.spend && offer.spend - net <= offer.spend / 5 && (!bill || offer.spend - net < bill[0])) {
+      bill = [offer.spend - net, offer.name];
+    }
+  }
+  return bill ? [...found, `${bill[1]}: ₹${Math.ceil(bill[0] / 100)} more`] : found;
 }

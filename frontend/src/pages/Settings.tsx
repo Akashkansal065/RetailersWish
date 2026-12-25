@@ -58,6 +58,8 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <Amount label="Dues that anyone who takes payments may let go" value={form.let_go_limit} onChange={(value) => set({ let_go_limit: value ?? 0 })} hint="Such as the last ₹10. Above it a person needs the permission for credit limits." />
       <Pick label="When a bill has more than is in stock" value={form.stock_check} onChange={(value) => set({ stock_check: value as Business['stock_check'] })}
         options={[['off', 'Say nothing'], ['warn', 'Show a warning'], ['stop', 'Stop, unless the person may correct stock']]} />
+      <div className="two"><Amount label="Interest a year on bills paid late (%)" value={form.late_bp} onChange={(value) => set({ late_bp: value ?? 0 })} hint="0 for none. You decide each time, under Instalments." />
+        {form.late_bp > 0 && <Amount label="Days free after the due day" value={form.late_free} onChange={(value) => set({ late_free: value ?? 0 })} places={0} />}</div>
       <Amount label="Late marks that cost half a day of salary" value={form.late_marks} onChange={(late_marks) => set({ late_marks })} places={0} hint="Such as 3 in a month. Empty takes nothing off." />
       <Field label="Terms on quotations"><textarea value={form.quote_terms} onChange={(event) => set({ quote_terms: event.target.value })} maxLength={1000} rows={2} /></Field>
       <Field label="Terms on purchase orders"><textarea value={form.order_terms} onChange={(event) => set({ order_terms: event.target.value })} maxLength={1000} rows={2} /></Field>
@@ -69,6 +71,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
         <Field label="One point for every ₹ spent">
           <NumberInput places={2} value={form.point_spend} onChange={(value) => set({ point_spend: value ?? 0 })} required />
         </Field>
+        <Amount label="Points expire after (days)" places={0} value={form.point_days} onChange={(point_days) => set({ point_days })} hint="At least 30. Empty means never." />
         <Field label="A point is worth ₹" hint="When the customer uses it to pay">
           <NumberInput places={2} value={form.point_value} onChange={(value) => set({ point_value: value ?? 0 })} required />
         </Field>
@@ -78,9 +81,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks, quote_terms, order_terms } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks, quote_terms, order_terms, point_days, late_bp, late_free } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks: late_marks || null, quote_terms, order_terms });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, point_days: point_days || null, late_bp, late_free, late_marks: late_marks || null, quote_terms, order_terms });
       setSaved(true);
       onSaved();
     }}>

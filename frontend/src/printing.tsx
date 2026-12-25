@@ -49,7 +49,7 @@ const NoticeLine = ({ business }: { business: Business }) => (business.privacy &
 export interface Shop { business: Business; store: { name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string } }
 type Printable = Pick<Document, 'kind' | 'number' | 'at' | 'made_by' | 'party_name' | 'party_gstin' | 'place'
   | 'gst_scheme' | 'original_number' | 'round_off' | 'total' | 'note'>
-  & Pick<Partial<Document>, 'rx' | 'due' | 'drug_licence' | 'pharmacist' | 'fssai' | 'party_address' | 'party_licence'>
+  & Pick<Partial<Document>, 'party_ref' | 'rx' | 'due' | 'drug_licence' | 'pharmacist' | 'fssai' | 'party_address' | 'party_licence'>
   & { payments: Document['payments']; offers?: Document['offers']; points?: number;
     advance?: number; delivery_address?: string | null; delivery?: { address: string } | null; heading?: string; until?: string;
     codes?: Document['codes'];
@@ -153,7 +153,7 @@ const Details = ({ doc }: { doc: Printable }) => {
     {doc.original_number && <p>Against {doc.original_number}</p>}
     {doc.party_name && <p>To: <b>{doc.party_name}</b></p>}
     {trade && doc.party_address && <p className="address">{doc.party_address}</p>}
-    {doc.party_gstin && <p>GSTIN {doc.party_gstin}</p>}
+    {doc.party_gstin && <p>GSTIN {doc.party_gstin}</p>}{doc.party_ref && <p>Your order {doc.party_ref}</p>}
     {trade && doc.party_licence && <p>Drug licence {doc.party_licence}</p>}
     {doc.due && <p>Pay by <b>{day(doc.due)}</b></p>}
     {doc.rx && <p>Patient: <b>{doc.rx.patient}</b> {doc.rx.patient_address}</p>}
@@ -446,7 +446,7 @@ export const orderText = (order: WholeOrder, business: string) => [
 export interface SaleOrder {
   id: string; kind: 'quote' | 'order'; number: string; at: string; party_id: string | null; party_name: string; phone: string; due: string | null;
   address: string; note: string; total: number; advance: number; salesperson_id: string | null; store: string; made_by: string;
-  state: 'open' | 'partly' | 'billed' | 'closed'; beat: string; hold: boolean; expired: boolean;
+  party_ref: string; state: 'open' | 'partly' | 'billed' | 'closed'; beat: string; hold: boolean; expired: boolean;
 }
 export interface WholeSaleOrder extends SaleOrder {
   store_address: string; refunded: boolean;
@@ -463,7 +463,7 @@ export function printSaleOrder(order: WholeSaleOrder, shop: Shop, paper: Printer
   });
   printDocument({
     kind: 'sale', heading: order.kind === 'quote' ? 'Quotation' : 'Order', number: order.number, at: order.at, made_by: order.made_by,
-    party_name: order.party_name, party_gstin: null, place: '', gst_scheme: shop.business.gst_scheme, original_number: null,
+    party_name: order.party_name, party_ref: order.party_ref, party_gstin: null, place: '', gst_scheme: shop.business.gst_scheme, original_number: null,
     until: order.due ? `${order.kind === 'quote' ? 'Valid until' : 'Ready by'} ${day(order.due)}` : undefined, delivery_address: order.address,
     round_off: order.total - sum(lines.map((line) => line.total)), total: order.total, note: [order.note, order.kind === 'quote' && shop.business.quote_terms].filter(Boolean).join('\n'), payments: [], advance: order.advance, lines,
   }, shop, paper);

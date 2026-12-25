@@ -142,6 +142,17 @@ def counter_data(caller: Counter, code: str):
     }
 
 
+@router.get("/api/customers/{party_id}/last-bills")
+def last_bills(party_id: UUID, caller: Counter):
+    """What a customer bought lately, in any store, to sell the same again at the same price."""
+    with every_store(caller):
+        return caller.db.execute(
+            "SELECT d.id, d.number, d.at, d.total, (SELECT jsonb_agg(jsonb_build_object('item_id', l.item_id, 'name', l.name, "
+            "    'unit', l.unit, 'qty', l.qty, 'price', l.price, 'total', l.total) ORDER BY l.line) FROM document_lines l "
+            "  WHERE l.document_id = d.id) AS lines "
+            "FROM documents d WHERE d.party_id = %s AND d.kind = 'sale' ORDER BY d.at DESC LIMIT 10", (party_id,)).fetchall()
+
+
 # ---- Receiving bills ----
 
 
@@ -180,6 +191,7 @@ class Bill(BaseModel):
     lines: Annotated[list[BillLine], Field(min_length=1, max_length=500)]
     round_off: Annotated[int, Field(ge=-100, le=100)]
     total: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
+    party_ref: Annotated[str, Field(max_length=60)] = ""  # the customer's own order number
     payments: Annotated[list[Payment], Field(max_length=6)]
     credits: Annotated[list[Credit], Field(max_length=10)] = []  # paid with vouchers
     points: Points | None = None  # paid with loyalty points
@@ -266,6 +278,7 @@ def things_to_check(
             "  AND (o.kind = 'order' OR o.due IS NULL OR o.due >= %(day)s OR %(may)s) UNION ALL "
             "SELECT (x ->> 'item_id')::uuid, (x ->> 'price')::bigint FROM ("
             "  SELECT lines FROM work_orders WHERE id = %(from)s UNION ALL SELECT lines FROM online_orders WHERE id = %(from)s"
+            "  UNION ALL SELECT jsonb_build_array(jsonb_build_object('item_id', item_id, 'price', price)) FROM contracts WHERE id = %(from)s"
             ") o CROSS JOIN LATERAL jsonb_array_elements(o.lines) x", {
                 "order": bill.order_id, "from": bill.from_id, "day": bill.at.astimezone(IST).date(), "may": "billing.discounts.edit" in allowed}
         )
@@ -309,15 +322,21 @@ def things_to_check(
         flags.append("GST rate or scheme differs from the current settings")
     if bill.interstate != bool(bill.place and bill.place != business["state_code"]):
         flags.append("Check whether IGST applies")
-    gross = sum(times(line.price, line.qty) for line in bill.lines)
+    usual_limit = business["discount_limit"] if role["discount_limit"] is None else role["discount_limit"]
+    may_give = sum(times(line.price, line.qty) * (usual_limit if (own := items[line.item_id]["discount_limit"]) is None else own)
+                   for line in bill.lines)
     claimed = {offer.id: offer.amount for offer in bill.offers}
     typed = sum(line.discount for line in bill.lines) - sum(claimed.values())
-    if typed * 100 > gross * (business["discount_limit"] if role["discount_limit"] is None else role["discount_limit"]) and "billing.discounts.edit" not in allowed:
+    if typed * 100 > may_give and "billing.discounts.edit" not in allowed:
         flags.append("Discount above the limit")
     if "billing.discounts.edit" not in allowed and any(
         line.free > free_for(items[line.item_id], line.qty) for line in bill.lines
     ):
         flags.append("More free goods than the scheme gives")
+    if bill.party_id and bill.party_ref and caller.db.execute(
+        "SELECT 1 FROM documents WHERE party_id = %s AND kind = 'sale' AND lower(party_ref) = lower(%s)",
+        (bill.party_id, bill.party_ref)).fetchone():
+        flags.append("The customer's order number is on an earlier bill")
     if any(below_cost(line) for line in lines):
         flags.append(documents.BELOW_COST)
     flags += medical.problems(caller, bill, items, customer)
@@ -395,7 +414,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     items = {
         row["id"]: row for row in caller.db.execute(
             f"SELECT i.id, i.price, i.gst_bp, {AVERAGE} AS cost, i.category, i.brand, "
-            "       i.wholesale_price, i.wholesale_qty, i.schedule, i.scheme_buy, i.scheme_free, i.ask_price, i.mrp "
+            "       i.wholesale_price, i.wholesale_qty, i.schedule, i.scheme_buy, i.scheme_free, i.ask_price, i.mrp, i.discount_limit "
             "FROM items i WHERE i.id = ANY(%s)",
             ([line.item_id for line in bill.lines],),
         )
@@ -435,9 +454,9 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "SELECT 1 FROM sale_orders WHERE id = %s", (bill.order_id,)
     ).fetchone():
         raise Refused("the customer's order is not in this shop's list")
-    if bill.salesperson_id and not caller.db.execute(
-        "SELECT 1 FROM salespeople WHERE id = %s", (bill.salesperson_id,)
-    ).fetchone():
+    seller = bill.salesperson_id and caller.db.execute(
+        "SELECT commission_bp FROM salespeople WHERE id = %s", (bill.salesperson_id,)).fetchone()
+    if bill.salesperson_id and not seller:
         raise Refused("the salesperson is not in this shop's list")
 
     problems = [problem_with(caller, credit, bill.at) for credit in bill.credits]
@@ -447,7 +466,8 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "party_name": bill.party_name, "party_gstin": bill.party_gstin, "place": bill.place,
         "gst_scheme": bill.gst_scheme, "round_off": bill.round_off, "note": bill.note,
         "sale_order_id": bill.order_id, "advance": bill.advance,
-        "salesperson_id": bill.salesperson_id,
+        "salesperson_id": bill.salesperson_id, "commission_bp": seller["commission_bp"] if seller else None,
+        "party_ref": bill.party_ref.strip(),
         "due": due_day(bill, customer),
         "flags": [*things_to_check(caller, bill, lines, items, customer), *filter(None, problems),
                   *serials.problems(caller, bill)],

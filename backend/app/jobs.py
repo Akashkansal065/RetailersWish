@@ -16,7 +16,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
-from app import assets, automatic, employees, money
+from app import assets, automatic, employees, loyalty, members, money
 from app.core import Caller, today
 from app.db import act_as
 from app.permissions import ALL
@@ -26,6 +26,8 @@ JOBS: dict[str, Callable[[Caller], int]] = {
     "repeating expenses": money.enter_repeating,
     "equipment": assets.lose_value,
     "logins closed": employees.close_logins,
+    "points expired": loyalty.expire_points,
+    "member levels": members.raise_levels,
     "bills sent": automatic.send_bills,
     "dues reminded": automatic.remind_dues,
     "statements sent": automatic.send_statements,

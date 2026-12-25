@@ -13,11 +13,15 @@ from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import BaseModel, Field
 
 from app.core import IST, Caller, every_store, lock, needs, today, update
-from app.fields import Name
+from app.fields import MAX_AMOUNT, Name
 
 router = APIRouter()
 
 Months = Annotated[int, Field(ge=0, le=120)]
+
+
+# Whoever buys for this much in 12 months gets the level by itself.
+Spend = Annotated[int, Field(gt=0, le=MAX_AMOUNT)]
 
 
 class NewLevel(BaseModel):
@@ -25,19 +29,21 @@ class NewLevel(BaseModel):
     name: Name
     months: Months = 12  # 0 never ends
     item_id: UUID | None = None
+    spend: Spend | None = None
 
 
 class LevelEdit(BaseModel):
     name: Name = None
     months: Months = None
     item_id: UUID | None = None
+    spend: Spend | None = None
     active: bool = None
 
 
 @router.get("/api/member-levels")
 def levels(caller: Annotated[Caller, needs("billing.offers.view", "customers.list.view")]):
     return caller.db.execute(
-        "SELECT l.id, l.name, l.months, l.item_id, l.active, i.name AS item, i.price, "
+        "SELECT l.id, l.name, l.months, l.item_id, l.spend, l.active, i.name AS item, i.price, "
         "  (SELECT count(*) FROM parties p WHERE p.level_id = l.id AND p.active "
         "    AND (p.member_until IS NULL OR p.member_until >= %s)) AS members "
         "FROM member_levels l LEFT JOIN items i ON i.id = l.item_id ORDER BY l.name", (today(),)
@@ -59,8 +65,8 @@ def add_level(body: NewLevel, caller: Annotated[Caller, needs("billing.offers.ed
     check_item(caller, body.item_id)
     try:
         caller.db.execute(
-            "INSERT INTO member_levels (id, business_id, name, months, item_id) VALUES (%s, %s, %s, %s, %s)",
-            (body.id, caller.business_id, body.name, body.months, body.item_id),
+            "INSERT INTO member_levels (id, business_id, name, months, item_id, spend) VALUES (%s, %s, %s, %s, %s, %s)",
+            (body.id, caller.business_id, body.name, body.months, body.item_id, body.spend),
         )
     except UniqueViolation:
         raise HTTPException(409, "There is already a level with this name") from None
@@ -117,6 +123,22 @@ def leave(caller: Caller, party_id: UUID | None, lines: list, at: datetime) -> N
     gone = not until or until <= at.astimezone(IST).date()
     caller.db.execute("UPDATE parties SET level_id = CASE WHEN %s THEN NULL ELSE level_id END, member_until = %s WHERE id = %s",
                       (gone, None if gone else until, party_id))
+
+
+def raise_levels(caller: Caller) -> int:
+    """Gives the best level that a customer's shopping has reached, and renews it in its last month.
+    A level that was paid for or set by hand is never taken away."""
+    return caller.db.execute(
+        "UPDATE parties p SET level_id = n.level_id, member_until = CASE WHEN n.months > 0 THEN "
+        "    (%(day)s + make_interval(months => n.months))::date END "
+        "FROM (SELECT DISTINCT ON (d.party_id) d.party_id, l.id AS level_id, l.months, l.spend FROM ("
+        "    SELECT party_id, sum(CASE WHEN kind IN ('sale', 'sale_debit') THEN total ELSE -total END) AS spent FROM documents "
+        "    WHERE party_id IS NOT NULL AND kind IN ('sale', 'sale_debit', 'sale_return', 'sale_credit') "
+        "      AND at > now() - interval '12 months' GROUP BY party_id) d "
+        "  JOIN member_levels l ON l.active AND l.spend <= d.spent ORDER BY d.party_id, l.spend DESC) n "
+        "WHERE p.id = n.party_id AND p.active AND p.kind = 'customer' AND ("
+        "  p.level_id IS NULL OR p.member_until < %(day)s OR (p.level_id = n.level_id AND p.member_until <= %(day)s + 30 AND n.months > 1) "
+        "  OR EXISTS (SELECT FROM member_levels o WHERE o.id = p.level_id AND o.spend < n.spend))", {"day": today()}).rowcount
 
 
 # ---- Birthdays, and customers who stay away ----

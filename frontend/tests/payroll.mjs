@@ -27,7 +27,7 @@ await run('payroll', 8127, async ({ server, device, go, save, picture, table, pa
   await owner.getByLabel('Login that may see these payslips').selectOption({ label: 'Ravi Kumar (ravi)' });
   await owner.getByLabel(/Take off PF/).check();
   await owner.getByLabel(/Take off ESI/).check();
-  await owner.getByLabel('Professional tax').fill('200');
+  await owner.getByLabel('Professional tax for a month').fill('200');
   await picture(owner, 'salary-form');
   await save(owner);
   await owner.getByRole('dialog').waitFor({ state: 'detached' });

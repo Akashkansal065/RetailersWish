@@ -7,7 +7,7 @@ Interest that the shop itself asks for goes onto the bill as a debit note. GST c
 of the price (section 15(2)(d) of the CGST Act), so it carries the GST of the goods.
 """
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid5
 
@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.core import Caller, every_store, fingerprint, lock, needs, one_store, today
 from app.documents import TAKEN_OFF, lines_left, next_number
+from app.dues import open_bills
 from app.fields import MAX_AMOUNT, Note
 from app.members import months_after
 from app.money import record
@@ -59,7 +60,7 @@ def not_begun(interest: int, dues: list[date]) -> int:
     return interest * max(later, 0) // len(dues) // 100 * 100
 
 
-def change_interest(caller: Caller, plan_id: UUID, bill_id: UUID, amount: int, change: str) -> int:
+def change_interest(caller: Caller, plan_id: UUID, bill_id: UUID, amount: int, change: str, why: str = "Interest on instalments") -> int:
     """Add interest to a bill or take it off, spread over its lines. Returns what the note came to."""
     lock(caller, bill_id)
     left = {row["line"]: sum(row[part] - row[f"r_{part}"] for part in ("taxable", "cgst", "sgst", "igst"))
@@ -77,7 +78,7 @@ def change_interest(caller: Caller, plan_id: UUID, bill_id: UUID, amount: int, c
     if lines:
         save_note(caller, ValueNote(
             id=uuid5(plan_id, change), original_id=bill_id, change=change, lines=lines,
-            note="Interest on instalments" if change == "more" else "Interest for months that did not begin"), "sale")
+            note=why if change == "more" else "Interest for months that did not begin"), "sale")
     return given
 
 
@@ -103,6 +104,68 @@ def plans(caller: See):
     ).fetchall()
     return [row | {"not_begun": not_begun(
         row["interest"], [date.fromisoformat(one["due"]) for one in row["instalments"]])} for row in rows]
+
+
+# ---- Interest for bills that are paid late ----
+
+
+class Charge(BaseModel):
+    id: UUID
+    document_id: UUID
+    amount: Annotated[int, Field(gt=0, le=MAX_AMOUNT)]
+
+
+def late_bills(caller: Caller, document_id: UUID | None = None) -> list[dict]:
+    """Bills past their day, and the interest for the days since then or since it was asked for last."""
+    shop = caller.db.execute("SELECT late_bp, late_free FROM businesses").fetchone()
+    if not shop["late_bp"]:
+        return []
+    found = []
+    for bill in caller.db.execute(
+        "SELECT d.party_id, p.name, p.phone, array_agg(d.id) AS bills, (SELECT jsonb_object_agg(x.document_id, x.until) FROM "
+        "    (SELECT l.document_id, max(l.until) AS until FROM late_interest l GROUP BY l.document_id) x "
+        "    WHERE x.document_id = ANY(array_agg(d.id))) AS asked "
+        "FROM documents d JOIN parties p ON p.id = d.party_id WHERE d.kind = 'sale' AND d.due < %(day)s - %(free)s::int "
+        "  AND (%(one)s::uuid IS NULL OR d.id = %(one)s) "
+        "  AND NOT EXISTS (SELECT FROM running_instalments r WHERE r.party_id = p.id) "
+        "  AND (SELECT sum(e.amount) FROM party_entries e WHERE e.party_id = p.id) > 0 GROUP BY d.party_id, p.name, p.phone",
+        {"day": today(), "free": shop["late_free"], "one": document_id}).fetchall():
+        asked = bill["asked"] or {}
+        for one in open_bills(caller.db, bill["party_id"]):
+            if one["document_id"] not in bill["bills"]:
+                continue
+            since = max(one["due"] + timedelta(days=shop["late_free"]), date.fromisoformat(asked.get(str(one["document_id"]), "2000-01-01")))
+            days = (today() - since).days
+            interest = divide(one["left"] * shop["late_bp"] * days, 365 * 10000 * 100) * 100
+            if interest > 0:
+                found.append({"document_id": one["document_id"], "number": one["number"], "due": one["due"], "left": one["left"],
+                              "days": days, "interest": interest, "party_id": bill["party_id"], "name": bill["name"], "phone": bill["phone"]})
+    return sorted(found, key=lambda one: -one["interest"])
+
+
+@router.get("/api/late-interest")
+def late(caller: See):
+    with every_store(caller):
+        return late_bills(caller)
+
+
+@router.post("/api/late-interest", status_code=204)
+def charge(body: Charge, caller: Edit):
+    """Somebody always decides about this. It never happens by itself."""
+    lock(caller, f"late:{body.document_id}")
+    if caller.db.execute("SELECT 1 FROM late_interest WHERE id = %s", (body.id,)).fetchone():
+        return
+    bill = next(iter(late_bills(caller, body.document_id)), None)
+    if not bill:
+        raise HTTPException(409, "Nothing is owed for these days, or it was added already")
+    if body.amount > bill["interest"]:
+        raise HTTPException(422, f"The interest up to today is ₹{bill['interest'] / 100:,.2f}")
+    added = change_interest(caller, body.id, body.document_id, body.amount, "more", "Interest for paying late")
+    if not added:
+        raise HTTPException(409, "Nothing is left on this bill")
+    caller.db.execute(
+        "INSERT INTO late_interest (id, business_id, document_id, until, amount, user_id) VALUES (%s, %s, %s, %s, %s, %s)",
+        (body.id, caller.business_id, body.document_id, today(), added, caller.user_id))
 
 
 @router.post("/api/instalments", status_code=204)

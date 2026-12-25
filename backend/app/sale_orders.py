@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.core import Caller, between, every_store, fingerprint, lock, needs, one_store
 from app.documents import next_number
+from app.dues import LIMIT
 from app.fields import MAX_AMOUNT, Address, Free, Note, Paise, Phone, Qty
 from app.money import Payment, record
 from app.parties import add_entry, find_party, reverse_payment
@@ -45,6 +46,7 @@ class SaleOrder(BaseModel):
     lines: Annotated[list[SaleOrderLine], Field(min_length=1, max_length=500)]
     advance: Annotated[list[Payment], Field(max_length=6)] = []
     salesperson_id: UUID | None = None
+    party_ref: Annotated[str, Field(max_length=60)] = ""  # the customer's own order number
     hold: bool = False  # keep the goods for this customer
 
 
@@ -59,7 +61,7 @@ LINES = (
 )
 LISTING = (
     "SELECT o.id, o.kind, o.number, o.at, o.party_id, o.party_name, o.phone, o.due, o.address, "
-    "  o.note, o.total, o.advance, o.salesperson_id, o.hold, s.name AS store, u.name AS made_by, "
+    "  o.note, o.total, o.advance, o.salesperson_id, o.hold, o.party_ref, s.name AS store, u.name AS made_by, "
     "  coalesce(a.name, '') AS beat, "
     "  CASE WHEN e.order_id IS NOT NULL THEN 'closed' WHEN b.left_over = 0 THEN 'billed' "
     "       WHEN b.billed > 0 THEN 'partly' ELSE 'open' END AS state, "
@@ -172,7 +174,22 @@ def save_order(caller: Caller, body: SaleOrder) -> dict:
         for one in body.advance:
             record(caller, store, one.method, one.amount, "customer_payment", note=note,
                    party_entry_id=body.id)
-    return {"id": body.id, "number": number}
+    return {"id": body.id, "number": number} | over_credit(caller, body)
+
+
+def over_credit(caller: Caller, body: SaleOrder) -> dict:
+    """A warning when all open orders of this customer, once billed, pass the credit limit. It stops nothing."""
+    if body.kind != "order":
+        return {}
+    with every_store(caller):
+        found = caller.db.execute(
+            f"SELECT {LIMIT} AS most, coalesce((SELECT sum(amount) FROM party_entries e WHERE e.party_id = p.id), 0)::bigint AS balance, "
+            "  coalesce((SELECT sum((x.price * x.qty / 1000.0 - x.discount) * (x.qty - x.billed) / x.qty) FROM ("
+            f"    {LINES} JOIN sale_orders o ON o.id = l.order_id WHERE o.party_id = p.id AND o.kind = 'order' "
+            "      AND NOT EXISTS (SELECT FROM sale_order_ends e WHERE e.order_id = o.id)) x), 0)::bigint AS ordered "
+            "FROM parties p WHERE p.id = %s", (body.party_id,)).fetchone()
+    more = found["balance"] + found["ordered"] - found["most"] if found["most"] is not None else 0
+    return {"over_credit": more} if more > 0 else {}
 
 
 class Close(BaseModel):

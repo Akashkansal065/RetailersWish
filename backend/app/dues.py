@@ -36,6 +36,24 @@ COUNTS_AS_OVERDUE = f"(SELECT CASE WHEN x.n > b.overdue_ignore THEN x.n ELSE 0 E
 LIMIT = "coalesce(p.credit_limit, (SELECT usual_credit FROM businesses))"
 
 
+def open_bills(db, party_id) -> list[dict]:
+    """The bills that are not paid yet, the oldest first. Payments settle the oldest dues first, so
+    what is still open is the newest part of the balance."""
+    rows = db.execute(
+        "SELECT e.at, e.amount, e.kind, d.id AS document_id, d.number, d.kind AS document_kind, d.due, d.supplier_ref, "
+        "  sum(e.amount) OVER ()::bigint AS balance, sum(e.amount) FILTER (WHERE e.amount > 0 AND e.kind <> 'reversal') "
+        "    OVER (ORDER BY e.at DESC, e.id)::bigint AS newer "
+        "FROM party_entries e LEFT JOIN documents d ON d.id = e.document_id WHERE e.party_id = %s", (party_id,)).fetchall()
+    found = []
+    for row in rows:
+        # newer is all that was added from this entry on, with the entry itself.
+        left = min(row["amount"], row["balance"] - (row["newer"] or 0) + row["amount"])
+        if row["amount"] > 0 and row["kind"] != "reversal" and left > 0:
+            found.append({key: row[key] for key in ("at", "kind", "document_id", "number", "document_kind", "due", "supplier_ref")}
+                         | {"amount": row["amount"], "left": left})
+    return sorted(found, key=lambda one: one["at"])
+
+
 @router.get("/api/reports/dues")
 def dues(caller: Annotated[Caller, needs("reports.dues.view")],
          kind: Literal["customer", "supplier"] = "customer"):

@@ -12,6 +12,7 @@ from pydantic import Field
 
 from app.core import Caller, day_start, needs, today
 from app.db import transaction
+from app.dues import open_bills
 from app.parties import find_party
 
 router = APIRouter()
@@ -44,6 +45,7 @@ def show(token: Annotated[str, Field(max_length=60)], request: Request):
             "shop": db.execute("SELECT name, phone, upi_id FROM businesses").fetchone(),
             "name": db.execute("SELECT name FROM parties WHERE id = %s", (party,)).fetchone()["name"],
             "since": since,
+            "open": [{key: one[key] for key in ("at", "number", "due", "left")} for one in open_bills(db, party)],
             "opening": db.execute(
                 "SELECT coalesce(sum(amount), 0)::bigint AS n FROM party_entries WHERE party_id = %s AND at < %s",
                 (party, since)).fetchone()["n"],

@@ -20,7 +20,7 @@ router = APIRouter()
 
 See = Annotated[Caller, needs("services.workshop.view")]
 Edit = Annotated[Caller, needs("services.workshop.edit")]
-State = Literal["received", "working", "waiting", "ready", "given_back", "cancelled"]
+State = Literal["received", "working", "waiting", "sent", "ready", "given_back", "cancelled"]
 Short = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 OVER = "('given_back', 'cancelled')"
 
