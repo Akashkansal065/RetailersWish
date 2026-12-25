@@ -4,7 +4,7 @@ A payslip is worked out from attendance, pay, commission and advances. It is nev
 edited: cancelling it puts everything back, and then a new one can be made.
 """
 
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
@@ -27,7 +27,7 @@ from app.core import (
     update,
 )
 from app.documents import next_number
-from app.employees import MARKS, Month, find_employee, month_days
+from app.employees import MARKS, Month, find_employee, leave_left, month_days
 from app.fields import Note, Paise
 from app.money import Method, record, reverse_money
 from app.salespeople import commissions
@@ -52,8 +52,8 @@ ESI_FREE_DAY = 176_00  # Up to this much a day, only the shop pays ESI.
 
 # Halves of a day that are paid. Someone with a monthly salary is paid unless marked absent.
 PAID = {
-    "monthly": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 2, "unmarked": 2, "holiday": 2},
-    "daily": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 0, "unmarked": 0, "holiday": 2},
+    "monthly": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 2, "unmarked": 2, "holiday": 2, "half_leave": 2},
+    "daily": {"present": 2, "half": 1, "absent": 0, "leave": 2, "off": 0, "unmarked": 0, "holiday": 2, "half_leave": 2},
 }
 
 
@@ -69,6 +69,7 @@ class Terms:
     ptax: int
     pay_to: str = ""
     tds: int = 0  # income tax
+    ptax_feb: int | None = None
 
 
 @dataclass
@@ -79,6 +80,9 @@ class Worked:
     half_days: int = 0
     overtime_minutes: int = 0
     no_terms: int = 0  # days before any salary was set
+    extra_halves: int = 0  # paid on top for work on days off
+    late: int = 0
+    late_halves: int = 0
     days: dict[str, int] = field(default_factory=lambda: dict.fromkeys(PAID["monthly"], 0))
 
 
@@ -93,7 +97,8 @@ def up_to_rupee(top: int, bottom: int) -> int:
 
 def worked(
     first: date, joined: date, left_on: date | None, weekly_off: int | None,
-    terms: list[Terms], marks: dict[date, tuple[str, int]], holidays: frozenset[date] = frozenset(),
+    terms: list[Terms], marks: dict[date, tuple], holidays: frozenset[date] = frozenset(),
+    pay_off_work: bool = False, late_marks: int | None = None,
 ) -> Worked:
     """What someone earned with their time in the month that starts on this day. The terms
     are in the order in which they start."""
@@ -105,12 +110,20 @@ def worked(
     day, end = max(first, joined), min(last, left_on or last)
     while day <= end:
         usual = "off" if day.weekday() == weekly_off else "holiday" if day in holidays else "unmarked"
-        status, minutes = marks.get(day, (usual, 0))
+        status, minutes, *late = marks.get(day, (usual, 0))
+        found.late += any(late)
         found.days[status] += 1
         now = next((one for one in reversed(terms) if one.starts <= day), None)
         if now:
-            halves = PAID[now.pay_type][status]
-            share = halves * (1 if now.pay_type == "monthly" else last.day)
+            halves, more = PAID[now.pay_type][status], 0
+            if usual != "unmarked" and status in ("present", "half"):
+                free = PAID[now.pay_type][usual]  # what the day off pays by itself
+                if pay_off_work:
+                    more = free
+                else:
+                    halves = max(halves, free)
+            found.extra_halves += more
+            share = (halves + more) * (1 if now.pay_type == "monthly" else last.day)
             salary += now.amount * share
             basic += (now.amount if now.basic is None else now.basic) * share
             overtime += now.overtime_rate * minutes
@@ -119,6 +132,11 @@ def worked(
         else:
             found.no_terms += 1
         day += timedelta(days=1)
+    if late_marks and terms:
+        found.late_halves, now = found.late // late_marks, terms[-1]
+        share = found.late_halves * (1 if now.pay_type == "monthly" else last.day)
+        salary = max(salary - now.amount * share, 0)
+        basic = max(basic - (now.amount if now.basic is None else now.basic) * share, 0)
     found.salary, found.basic = to_rupee(salary, whole), to_rupee(basic, whole)
     found.overtime = to_rupee(overtime, 60)
     return found
@@ -292,8 +310,10 @@ class Preview(BaseModel):
 SLIP = (
     "SELECT p.id, p.employee_id, p.number, to_char(p.month, 'YYYY-MM') AS month, p.pay_type, p.rate, p.days, "
     "  p.half_days, p.overtime_minutes, p.salary, p.overtime, p.commission, p.bonus, p.deduction, p.gross, "
-    "  p.pf, p.esi, p.ptax, p.tds, p.employer_pf, p.employer_esi, p.recovered, p.net, p.note, p.made_at, "
-    "  e.name, e.title, e.joined, s.name AS store, s.address AS store_address "
+    "  p.extra_halves, p.late, p.late_halves, p.pf, p.esi, p.ptax, p.tds, p.employer_pf, p.employer_esi, p.recovered, p.net, p.note, p.made_at, "
+    "  e.name, e.title, e.joined, s.name AS store, s.address AS store_address, "
+    "  coalesce((SELECT jsonb_agg(jsonb_build_object('note', x.note, 'amount', x.amount) ORDER BY x.day, x.id) FROM staff_extras x "
+    "    WHERE x.employee_id = p.employee_id AND x.day >= p.month AND x.day < p.month + interval '1 month'), '[]') AS extras "
     "FROM payslips p JOIN employees e ON e.id = p.employee_id JOIN stores s ON s.id = e.store_id "
     "WHERE NOT EXISTS (SELECT FROM payslip_cancels c WHERE c.payslip_id = p.id) "
 )
@@ -319,7 +339,8 @@ class Run:
             self.terms.setdefault(row.pop("employee_id"), []).append(Terms(**row))
         self.marks: dict[UUID, dict] = {}
         for row in caller.db.execute(MARKS, period):
-            self.marks.setdefault(row["employee_id"], {})[row["day"]] = (row["status"], row["overtime"])
+            self.marks.setdefault(row["employee_id"], {})[row["day"]] = (row["status"], row["overtime"], row["late"])
+        self.late_marks = caller.db.execute("SELECT late_marks FROM businesses").fetchone()["late_marks"]
         # They may have sold in any store.
         with every_store(caller):
             self.commissions = {
@@ -329,7 +350,7 @@ class Run:
             self.holidays.setdefault(row["store_id"], set()).add(row["day"])
         self.extras: dict[UUID, list] = {}  # written down during the month
         for row in caller.db.execute(
-            "SELECT id, employee_id, day, amount, note FROM staff_extras WHERE day BETWEEN %(first)s AND %(last)s ORDER BY day", period):
+            "SELECT id, employee_id, day, amount, note, kind FROM staff_extras WHERE day BETWEEN %(first)s AND %(last)s ORDER BY day", period):
             self.extras.setdefault(row.pop("employee_id"), []).append(row)
         self.advances = staff_balances(caller, "advance")
         self.due = staff_balances(caller, "salary")
@@ -340,9 +361,13 @@ class Run:
     def figures(self, person: dict, bonus: int = 0, deduction: int = 0, recover: int | None = None) -> dict:
         """One payslip. Its net is below nothing when too much is taken off."""
         terms = self.terms.get(person["id"], [])
+        if terms and self.first.month == 2 and terms[-1].ptax_feb is not None:
+            terms = [*terms[:-1], replace(terms[-1], ptax=terms[-1].ptax_feb)]
         time = worked(self.first, person["joined"], person["left_on"], person["weekly_off"], terms,
                       self.marks.get(person["id"], {}),
-                      frozenset(self.holidays.get(None, set()) | self.holidays.get(person["store_id"], set())))
+                      frozenset(self.holidays.get(None, set()) | self.holidays.get(person["store_id"], set())),
+                      person["off_work"] == "pay", self.late_marks)
+        leaving = sum(one["amount"] for one in self.extras.get(person["id"], []) if one["kind"] == "leaving")
         noted = [one["amount"] for one in self.extras.get(person["id"], [])]
         bonus += sum(one for one in noted if one > 0)
         deduction -= sum(one for one in noted if one < 0)
@@ -350,19 +375,20 @@ class Run:
         commission = max(0, to_rupee(self.commissions.get(person["salesperson_id"], 0)))
         total = time.salary + time.overtime + commission + bonus
         gross = total - deduction
-        off = taken_off(terms[-1], time, total) if terms else dict.fromkeys(
+        off = taken_off(terms[-1], time, total - max(leaving, 0)) if terms else dict.fromkeys(
             ("pf", "employer_pf", "esi", "employer_esi", "ptax", "tds", "wages"), 0)
         left = gross - off["pf"] - off["esi"] - off["ptax"] - off["tds"]
         if recover is None:
             owed = self.advances.get(person["id"], 0)
-            agreed = owed if person["advance_cut"] is None else person["advance_cut"]
+            last = person["left_on"] and person["left_on"] <= self.last  # Nothing can be taken back later.
+            agreed = owed if last or person["advance_cut"] is None else person["advance_cut"]
             recover = max(0, min(owed, agreed, left))
         return {
             "pay_type": terms[-1].pay_type if terms else None, "rate": terms[-1].amount if terms else None,
             "days": time.days, "half_days": time.half_days, "overtime_minutes": time.overtime_minutes,
             "salary": time.salary, "overtime": time.overtime, "commission": commission, "bonus": bonus,
             "deduction": deduction, "gross": gross, **off, "recovered": recover, "net": left - recover,
-            "no_terms": time.no_terms,
+            "extra_halves": time.extra_halves, "late": time.late, "late_halves": time.late_halves, "no_terms": time.no_terms,
         }
 
 
@@ -375,7 +401,7 @@ def salaries(month: Month, caller: SeeSalaries):
         "supported": run.first >= FIRST_MONTH,
         "people": [
             {
-                "id": person["id"], "name": person["name"], "title": person["title"], "store": person["store"],
+                "id": person["id"], "name": person["name"], "phone": person["phone"], "title": person["title"], "store": person["store"],
                 "left_on": person["left_on"], "ready": run.ends(person) <= today(),
                 "advance": run.advances.get(person["id"], 0), "due": run.due.get(person["id"], 0),
                 "pay_to": run.terms[person["id"]][-1].pay_to if person["id"] in run.terms else "",
@@ -397,6 +423,7 @@ class Extra(BaseModel):
     day: date
     amount: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)]  # less than nothing is taken off
     note: Annotated[Note, Field(min_length=1)]
+    kind: Literal["extra", "arrears", "leaving"] = "extra"
 
 
 def refuse_made_slip(caller: Caller, employee_id: UUID, day: date) -> None:
@@ -414,9 +441,9 @@ def add_extra(body: Extra, caller: EditSalaries):
         find_employee(caller, employee_id)
         refuse_made_slip(caller, employee_id, body.day)
         caller.db.execute(
-            "INSERT INTO staff_extras (id, business_id, employee_id, day, amount, note, user_id) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+            "INSERT INTO staff_extras (id, business_id, employee_id, day, amount, note, kind, user_id) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT DO NOTHING",
-            (uuid5(body.id, str(employee_id)), caller.business_id, employee_id, body.day, body.amount, body.note, caller.user_id))
+            (uuid5(body.id, str(employee_id)), caller.business_id, employee_id, body.day, body.amount, body.note, body.kind, caller.user_id))
 
 
 @router.delete("/api/staff-extras/{extra_id}", status_code=204)
@@ -524,6 +551,29 @@ def cancel_payslip(payslip_id: UUID, caller: EditSalaries):
                   payslip_id=payslip_id, reverses=entry["id"], at=entry["at"])
 
 
+# ---- What staff spend for the shop ----
+
+
+def spend(caller: Caller, employee_id: UUID, expense_id: UUID, amount: int) -> None:
+    """The employee paid an expense. It lowers the advance they owe, and the rest is owed to them.
+    In the money entries it comes in and goes out again, so the drawer stays as it is."""
+    person = find_employee(caller, employee_id)
+    store = caller.store or person["store_id"]
+    back = min(max(staff_balances(caller, "advance").get(employee_id, 0), 0), amount)
+    for part, account, kind, money in ((back, "advance", "repaid", "staff_advance"), (amount - back, "salary", "spent", "salary")):
+        if part:
+            entry = uuid5(expense_id, account)
+            record(caller, store, "cash", part, money, id=entry, note="Spent for the shop")
+            add_entry(caller, employee_id, account, kind, part if account == "salary" else -part, id=entry, note="Spent for the shop")
+
+
+def unspend(caller: Caller, expense_id: UUID) -> None:
+    for account in ("advance", "salary"):
+        entry = uuid5(expense_id, account)
+        if caller.db.execute("SELECT 1 FROM staff_entries WHERE id = %s", (entry,)).fetchone():
+            cancel_entry(caller, entry, account, "The shop already paid this back. Cancel that payment first.")
+
+
 # ---- Paying salaries ----
 
 
@@ -575,14 +625,20 @@ def my_pay(caller: SignedIn):
     """Only ever about the person who is signed in."""
     with every_store(caller):
         person = caller.db.execute(
-            "SELECT id, name, leave_days FROM employees WHERE user_id = %s", (caller.user_id,)
+            "SELECT id, name, leave_days, (SELECT name FROM stores s WHERE s.id = store_id) AS store FROM employees WHERE user_id = %s", (caller.user_id,)
         ).fetchone()
         if not person:
             raise HTTPException(404, "Your login is not linked to an employee")
         first = today().replace(day=1)
         marks = caller.db.execute(
-            f"SELECT day, status, overtime FROM ({MARKS}) m WHERE employee_id = %(me)s ORDER BY day DESC",
+            f"SELECT day, status, overtime, late FROM ({MARKS}) m WHERE employee_id = %(me)s ORDER BY day DESC",
             {"first": first - timedelta(days=31), "last": first + timedelta(days=31), "me": person["id"]},
         ).fetchall()
         return {"name": person["name"], "leave_days": person["leave_days"], "marks": marks,
+                "leave_left": leave_left(caller, today(), person["id"])[person["id"]],
+                "leave": caller.db.execute(
+                    "SELECT id, first, last, half, reason, approved FROM leave_requests WHERE employee_id = %s "
+                    "ORDER BY first DESC LIMIT 30", (person["id"],)).fetchall(),
+                "clock": caller.db.execute(
+                    "SELECT id, at, going FROM clockings WHERE employee_id = %s AND at >= %s ORDER BY at", (person["id"], day_start(today()))).fetchall(),
                 **pay_history(caller, person["id"])}

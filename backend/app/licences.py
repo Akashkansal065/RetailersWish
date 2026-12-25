@@ -19,9 +19,13 @@ def licences(caller: Caller) -> list[dict]:
         "  ('Drug licence', s.drug_licence_until), ('FSSAI licence', s.fssai_until)) x(what, until) "
         "WHERE x.until <= %(day)s UNION ALL "
         "SELECT p.kind, p.id, p.name, 'Drug licence', p.licence_until FROM parties p "
-        "WHERE p.active AND p.licence_until <= %(day)s ORDER BY 5", {"day": today() + timedelta(days=SOON)},
+        "WHERE p.active AND p.licence_until <= %(day)s UNION ALL "
+        "SELECT 'employee', e.id, e.name, t.name, t.until FROM staff_things t JOIN employees e ON e.id = t.employee_id "
+        "WHERE t.kind = 'paper' AND t.until <= %(day)s AND (e.left_on IS NULL OR e.left_on >= current_date) ORDER BY 5", {"day": today() + timedelta(days=SOON)},
     ).fetchall()
-    return [row for row in rows if row["of"] == "store" or caller.can(f"{row['of']}s.list.view")]
+    see = {"store": "stores.list.view", "customer": "customers.list.view", "supplier": "suppliers.list.view",
+           "employee": "staff.employees.view"}
+    return [row for row in rows if caller.can(see[row["of"]])]
 
 
 @router.get("/api/licences")

@@ -225,6 +225,8 @@ HISTORY_NEEDS = {
     "assets": {"money.accounts.view"},
     "holidays": {"staff.attendance.view"},
     "staff_extras": {"staff.salaries.view"},
+    "leave_requests": {"staff.attendance.view"},
+    "staff_things": {"staff.employees.view"},
 }
 
 _CASHIER = {

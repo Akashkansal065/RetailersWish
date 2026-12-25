@@ -93,6 +93,13 @@ STEPS: list[tuple[str, list[str]]] = [
               AND d.at < now() - make_interval(years => b.keep_bills)""",
     ]),
     ("former staff", [
+        "DELETE FROM clockings WHERE at < now() - interval '3 years'",
+        """DELETE FROM change_log c USING employees e, leave_requests r WHERE c.table_name = 'leave_requests' AND c.row_id = r.id
+             AND r.employee_id = e.id AND e.left_on < current_date - interval '3 years'""",
+        """DELETE FROM leave_requests r USING employees e WHERE r.employee_id = e.id AND e.left_on < current_date - interval '3 years'""",
+        """DELETE FROM change_log c USING employees e, staff_things t WHERE c.table_name = 'staff_things' AND c.row_id = t.id
+             AND t.employee_id = e.id AND e.left_on < current_date - interval '3 years'""",
+        """DELETE FROM staff_things t USING employees e WHERE t.employee_id = e.id AND e.left_on < current_date - interval '3 years'""",
         """UPDATE pay_terms t SET pay_to = '' FROM employees e WHERE e.id = t.employee_id AND t.pay_to <> ''
              AND e.left_on < current_date - interval '1 year'""",
         """UPDATE change_log c SET before = c.before - '{name,phone,title,uan,esi_number,pan}'::text[],

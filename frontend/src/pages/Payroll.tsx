@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { get, patch, post, remove } from '../api';
-import { day, download, downloadCsv, isoDay, METHODS, quantity, rupees } from '../format';
+import { day, download, downloadCsv, isoDay, METHODS, quantity, rupees, whatsapp } from '../format';
 import { printPayslip, type Payslip } from '../printing';
 import {
   Amount, Confirm, Dialog, Form, Loading, MethodPick, Page, Pick, Problem, storeColumn, Table, Tag, Text, Tile, useAction, useLoad, useMe,
 } from '../ui';
+import { LeaveRequests, LeavingDialog, MyLeave, ThingsDialog, type MyTime } from './StaffMore';
 
 // ---- Months ----
 
@@ -29,7 +30,7 @@ const MonthPick = ({ value, onChange }: { value: string; onChange: (month: strin
 
 interface Employee {
   id: string; name: string; phone: string; title: string; joined: string; left_on: string | null;
-  weekly_off: number | null; leave_days: number; store_id: string; store: string;
+  weekly_off: number | null; leave_days: number; leave_carry: number; leave_brought: number; off_work: string; store_id: string; store: string;
 }
 const WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const gone = (one: { left_on: string | null }) => one.left_on != null && one.left_on < isoDay();
@@ -39,6 +40,8 @@ export function EmployeesPage() {
   const { data, error, reload } = useLoad<Employee[]>('employees');
   const [open, setOpen] = useState<Employee | 'new'>();
   const [pay, setPay] = useState<Employee>();
+  const [things, setThings] = useState<Employee>();
+  const [leaving, setLeaving] = useState<Employee>();
   const edit = can('staff.employees.edit');
   return (
     <Page title="Employees" actions={edit && <button className="primary" onClick={() => setOpen('new')}>Add employee</button>}>
@@ -51,8 +54,10 @@ export function EmployeesPage() {
           ...(several ? [storeColumn] : []),
           { title: 'Joined', get: (row) => row.joined, kind: 'day' },
           { title: 'Weekly day off', get: (row) => (row.weekly_off == null ? '' : WEEK[row.weekly_off]) },
-          ...(can('staff.salaries.view') ? [{ title: ' ', get: () => '', show: (row: Employee) => (
-            <button className="plain link" onClick={(event) => { event.stopPropagation(); setPay(row); }}>Salary</button>) }] : []),
+          { title: ' ', get: () => '', show: (row: Employee) => <span className="actions">
+            {can('staff.salaries.view') && <button className="plain link" onClick={(event) => { event.stopPropagation(); setPay(row); }}>Salary</button>}
+            <button className="plain link" onClick={(event) => { event.stopPropagation(); setThings(row); }}>Papers and things</button>
+            {can('staff.salaries.view') && row.left_on && <button className="plain link" onClick={(event) => { event.stopPropagation(); setLeaving(row); }}>Final payment</button>}</span> },
         ]} />
       )}
       {open && <Dialog title={open === 'new' ? 'Add employee' : open.name} onClose={() => setOpen(undefined)}>
@@ -62,6 +67,8 @@ export function EmployeesPage() {
           if (added && can('staff.salaries.edit')) setPay(added); // The next thing anyone needs.
         }} /></Dialog>}
       {pay && <PayDialog person={pay} onClose={() => setPay(undefined)} />}
+      {things && <ThingsDialog person={things} edit={edit} onClose={() => setThings(undefined)} />}
+      {leaving && <LeavingDialog person={leaving} edit={can('staff.salaries.edit')} onClose={() => setLeaving(undefined)} />}
     </Page>
   );
 }
@@ -77,9 +84,13 @@ function EmployeeForm({ person, onClose, onSaved }: { person?: Employee; onClose
   const [left, setLeft] = useState(person?.left_on ?? '');
   const [off, setOff] = useState(person?.weekly_off == null ? '' : String(person.weekly_off));
   const [leave, setLeave] = useState<number | null>(person?.leave_days ?? 0);
+  const [carry, setCarry] = useState<number | null>(person?.leave_carry ?? 0);
+  const [brought, setBrought] = useState<number | null>(person?.leave_brought ?? 0);
+  const [offWork, setOffWork] = useState(person?.off_work ?? 'nothing');
   return (
     <Form onCancel={onClose} save={async () => {
-      const body = { name, title, phone, store_id: storeId, joined, weekly_off: off === '' ? null : Number(off), leave_days: leave ?? 0 };
+      const body = { name, title, phone, store_id: storeId, joined, weekly_off: off === '' ? null : Number(off), leave_days: leave ?? 0,
+        leave_carry: carry ?? 0, leave_brought: brought ?? 0, off_work: offWork };
       if (person) {
         await patch(`employees/${id}`, { ...body, left_on: left || null });
         onSaved();
@@ -102,6 +113,12 @@ function EmployeeForm({ person, onClose, onSaved }: { person?: Employee; onClose
         <Pick label="Weekly day off" value={off} onChange={setOff} options={[['', 'None'], ...WEEK.map((one, place): [string, string] => [String(place), one])]} />
         <Amount label="Paid leave days in a year" value={leave} onChange={setLeave} places={0} />
       </div>
+      <Pick label="For work on a day off or a holiday" value={offWork} onChange={setOffWork}
+        options={[['nothing', 'Nothing more'], ['pay', "Another day's pay"], ['leave', 'A day of leave']]} />
+      <div className="two">
+        <Amount label="Unused leave days that go into the next year" value={carry} onChange={setCarry} places={0} hint="At most this many" />
+        <Amount label="Leave days left from before this software" value={brought} onChange={setBrought} places={0} />
+      </div>
     </Form>
   );
 }
@@ -110,7 +127,7 @@ function EmployeeForm({ person, onClose, onSaved }: { person?: Employee; onClose
 
 interface PayTerms {
   id: string; starts: string; pay_type: 'monthly' | 'daily'; amount: number; basic: number | null; overtime_rate: number;
-  pf: boolean; esi: boolean; ptax: number; tds: number; pay_to: string; by: string;
+  pf: boolean; esi: boolean; ptax: number; ptax_feb: number | null; tds: number; pay_to: string; by: string;
 }
 interface PayDetails {
   user_id: string | null; salesperson_id: string | null; terms: PayTerms[]; uan: string; esi_number: string; pan: string;
@@ -164,17 +181,22 @@ function TermsForm({ person, data, now, onClose, onSaved }: {
   const [pf, setPf] = useState(now?.pf ?? false);
   const [esi, setEsi] = useState(now?.esi ?? false);
   const [ptax, setPtax] = useState<number | null>(now?.ptax || null);
+  const [ptaxFeb, setPtaxFeb] = useState<number | null>(now?.ptax_feb ?? null);
   const [tds, setTds] = useState<number | null>(now?.tds || null);
+  const [arrears, setArrears] = useState<number>();
+  if (arrears) return <ArrearsForm person={person} amount={arrears} onDone={onSaved} />;
   const [payTo, setPayTo] = useState(now?.pay_to ?? '');
   const [user, setUser] = useState(data.user_id ?? '');
   const [seller, setSeller] = useState(data.salesperson_id ?? '');
   return (
     <Form onCancel={onClose} save={async () => {
       await post(`employees/${person.id}/pay`, {
-        id, starts, pay_type: type, amount, basic, overtime_rate: overtime ?? 0, pf, esi, ptax: ptax ?? 0, tds: tds ?? 0, pay_to: payTo,
+        id, starts, pay_type: type, amount, basic, overtime_rate: overtime ?? 0, pf, esi, ptax: ptax ?? 0, ptax_feb: ptaxFeb, tds: tds ?? 0, pay_to: payTo,
         user_id: user || null, salesperson_id: seller || null,
       });
-      onSaved();
+      const back = now && starts < `${thisMonth()}-01` ? (await get<{ arrears: number }>(`employees/${person.id}/arrears?since=${starts}`)).arrears : 0;
+      if (back) setArrears(back);
+      else onSaved();
     }}>
       <div className="two">
         <Pick label="Paid" value={type} onChange={setType} options={[['monthly', 'By the month'], ['daily', 'By the day']]} />
@@ -182,7 +204,8 @@ function TermsForm({ person, data, now, onClose, onSaved }: {
       </div>
       <div className="two">
         <Text label="From this day" type="date" value={starts} onChange={setStarts} min={person.joined} required />
-        <Amount label="Overtime for an hour" value={overtime} onChange={setOvertime} />
+        <Amount label="Overtime for an hour" value={overtime} onChange={setOvertime} hint={amount ? <button type="button" className="plain link"
+          onClick={() => setOvertime(Math.round((2 * amount) / (type === 'monthly' ? 26 : 1) / 8 / 100) * 100)}>Twice the usual hour, for 8 hours a day</button> : undefined} />
       </div>
       <Text label="Pay to" value={payTo} onChange={setPayTo} maxLength={300} hint="Their UPI ID or bank account, for your own reference" />
       {data.salespeople.length > 0 && <Pick label="Add the commission of salesperson" value={seller} onChange={setSeller}
@@ -193,12 +216,26 @@ function TermsForm({ person, data, now, onClose, onSaved }: {
       <label className="check"><input type="checkbox" checked={pf} onChange={(e) => setPf(e.target.checked)} /> Take off PF (12%, and the shop pays the same)</label>
       <label className="check"><input type="checkbox" checked={esi} onChange={(e) => setEsi(e.target.checked)} /> Take off ESI (0.75%, and the shop pays 3.25%)</label>
       {(pf || esi) && <Amount label="Basic pay in the salary" value={basic} onChange={setBasic} hint="Leave empty when all of it is basic pay. At least half of what they earn counts as wages." />}
-      <Amount label="Professional tax for a month" value={ptax} onChange={setPtax} hint="Set by your state. Leave empty if there is none." />
+      <div className="two"><Amount label="Professional tax for a month" value={ptax} onChange={setPtax} hint="Set by your state. Leave empty if there is none." />
+        <Amount label="Professional tax in February" value={ptaxFeb} onChange={setPtaxFeb} hint="Only if your state asks for another amount" /></div>
       <Amount label="Income tax (TDS) for a month" value={tds} onChange={setTds} hint="Leave empty when there is none. Under the new tax rules that is usual up to ₹12.75 lakh a year." />
       {now && <TaxHelp id={person.id} onUse={setTds} />}
       <p className="quiet">Ask your accountant who needs PF, ESI, professional tax and TDS.</p>
     </Form>
   );
+}
+
+/** A raise for months that have their payslips already. */
+function ArrearsForm({ person, amount: given, onDone }: { person: Paid; amount: number; onDone: () => void }) {
+  const [id] = useState(() => crypto.randomUUID());
+  const [amount, setAmount] = useState<number | null>(given);
+  return <Form label="Add to the next payslip" onCancel={onDone} save={async () => {
+    if (amount) await post('staff-extras', { id, employee_ids: [person.id], day: isoDay(), amount, note: 'Raise for earlier months', kind: 'arrears' });
+    onDone();
+  }}>
+    <p>The new salary is saved. Payslips of earlier months were made with the old one. The difference is {rupees(given)}.</p>
+    <Amount label="Pay with this month's salary" value={amount} onChange={setAmount} />
+  </Form>;
 }
 
 interface Estimate { year: string; income: number; tax: number; taken: number; months_left: number; months_assumed: number; monthly: number; known: boolean }
@@ -264,14 +301,14 @@ export function PayReturnsPage() {
 
 // ---- Attendance ----
 
-type Status = 'present' | 'half' | 'absent' | 'leave' | 'off';
-interface Mark { employee_id: string; day: string; status: Status; overtime: number; by: string }
+type Status = 'present' | 'half' | 'half_leave' | 'absent' | 'leave' | 'off';
+interface Mark { employee_id: string; day: string; status: Status; overtime: number; late: number; by: string }
 interface MonthMarks {
-  employees: { id: string; name: string; title: string; joined: string; left_on: string | null; weekly_off: number | null; leave_days: number; leave_used: number; store: string; closed: boolean }[];
-  marks: Mark[];
+  employees: { id: string; name: string; title: string; joined: string; left_on: string | null; weekly_off: number | null; leave_days: number; leave_used: number; leave_left: number; store: string; closed: boolean }[];
+  marks: Mark[]; clock: { employee_id: string; day: string; came: string | null; went: string | null }[];
 }
-const STATUS: Record<Status, string> = { present: 'Present', half: 'Half day', absent: 'Absent', leave: 'Paid leave', off: 'Day off' };
-const LETTER: Record<Status, string> = { present: 'P', half: '½', absent: 'A', leave: 'L', off: 'O' };
+const STATUS: Record<Status, string> = { present: 'Present', half: 'Half day', half_leave: 'Half leave', absent: 'Absent', leave: 'Paid leave', off: 'Day off' };
+const LETTER: Record<Status, string> = { present: 'P', half: '½', half_leave: '½L', absent: 'A', leave: 'L', off: 'O' };
 const weekDay = (date: string) => (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7;
 
 interface Holiday { id: string; day: string; name: string; store_id: string | null; store: string }
@@ -303,18 +340,24 @@ export function AttendancePage() {
   const [extra, setExtra] = useState<{ id: string; name: string; mark: Mark }>();
   const holidays = useLoad<Holiday[]>('holidays');
   const [showing, setShowing] = useState(false);
+  const requests = useLoad<{ approved: boolean | null }[]>('leave-requests');
+  const [asked, setAsked] = useState(false);
+  const waiting = (requests.data ?? []).filter((one) => one.approved === null).length;
   const edit = can('staff.attendance.edit');
   const ahead = date > isoDay();
   const marks = new Map((data?.marks ?? []).map((one) => [`${one.employee_id} ${one.day}`, one]));
   const here = (data?.employees ?? []).filter((one) => one.joined <= date && (!one.left_on || one.left_on >= date));
   const open = here.filter((one) => !one.closed);
-  const save = (list: { employee_id: string; status: Status | null; overtime?: number }[]) => run(async () => {
+  const save = (list: { employee_id: string; status: Status | null; overtime?: number; late?: number }[]) => run(async () => {
     await post('attendance', { day: date, marks: list });
     reload();
   });
   const unmarked = open.filter((one) => !marks.has(`${one.id} ${date}`) && one.weekly_off !== weekDay(date));
   return (
-    <Page title="Attendance" actions={<button onClick={() => setShowing(true)}>Holidays</button>}>
+    <Page title="Attendance" actions={<>
+      <button onClick={() => setAsked(true)}>Requests for leave{waiting > 0 && ` (${waiting})`}</button>
+      <button onClick={() => setShowing(true)}>Holidays</button></>}>
+      {asked && <Dialog title="Requests for leave" wide onClose={() => { setAsked(false); requests.reload(); reload(); }}><LeaveRequests edit={edit} /></Dialog>}
       {showing && <Dialog title="Holidays" onClose={() => setShowing(false)}><Holidays list={holidays.data ?? []} edit={edit} onChanged={holidays.reload} /></Dialog>}
       <div className="filters">
         <div className="period">
@@ -337,43 +380,56 @@ export function AttendancePage() {
             if (row.closed || !edit) return <>{mark ? STATUS[mark.status] : usual ? STATUS.off : closed ? `Holiday: ${closed.name}` : 'Not marked'}{row.closed && <small>The salary for this month is made</small>}</>;
             return (
               <div className="segments" role="group" aria-label={row.name}>
-                {(Object.keys(STATUS) as Status[]).filter((one) => !ahead || one === 'leave' || one === 'off').map((one) => (
+                {(Object.keys(STATUS) as Status[]).filter((one) => !ahead || one === 'leave' || one === 'half_leave' || one === 'off').map((one) => (
                   <button key={one} type="button" disabled={busy} aria-pressed={(mark?.status ?? usual) === one}
-                    onClick={() => save([{ employee_id: row.id, status: mark?.status === one ? null : one, overtime: mark?.overtime ?? 0 }])}>{STATUS[one]}</button>
+                    onClick={() => save([{ employee_id: row.id, status: mark?.status === one ? null : one, overtime: mark?.overtime ?? 0, late: mark?.late ?? 0 }])}>{STATUS[one]}</button>
                 ))}{closed && <small>Holiday: {closed.name}</small>}
               </div>
             );
           } },
-          { title: 'Overtime', get: (row) => marks.get(`${row.id} ${date}`)?.overtime, show: (row) => {
+          { title: 'Overtime, late', get: (row) => marks.get(`${row.id} ${date}`)?.overtime, show: (row) => {
             const mark = marks.get(`${row.id} ${date}`);
-            const text = mark?.overtime ? hours(mark.overtime) : '';
-            if (!mark || row.closed || !edit || !['present', 'half', 'off'].includes(mark.status)) return text;
+            const text = [mark?.overtime && hours(mark.overtime), mark?.late && `${mark.late} min late`].filter(Boolean).join(', ');
+            if (!mark || row.closed || !edit || !['present', 'half', 'half_leave', 'off'].includes(mark.status)) return text;
             return <button className="plain link" onClick={() => setExtra({ id: row.id, name: row.name, mark })}>{text || 'Add'}</button>;
           } },
-          { title: 'Paid leave this year', get: (row) => row.leave_used, show: (row) => (row.leave_used || row.leave_days
-            ? <>{row.leave_used} of {row.leave_days} {row.leave_used > row.leave_days && <Tag tone="warn">Over</Tag>}</> : '') },
+          ...(data.clock.some((one) => one.day === date) ? [{ title: 'Came and went', get: (row: MonthMarks['employees'][number]) => {
+            const at = data.clock.find((one) => one.employee_id === row.id && one.day === date);
+            return at ? [at.came, at.went].map((one) => (one ? clockTime(one) : '…')).join(' to ') : '';
+          } }] : []),
+          { title: 'Paid leave left this year', get: (row) => row.leave_left / 2, show: (row) => (row.leave_used || row.leave_left
+            ? <>{row.leave_left / 2} <small>{row.leave_used} used</small> {row.leave_left < 0 && <Tag tone="warn">Over</Tag>}</> : '') },
         ]} />
         <h2>{monthName(month)}</h2>
         <MonthGrid data={data} month={month} marks={marks} chosen={date} onDay={setDate} />
-        <p className="quiet">P present, ½ half day, A absent, L paid leave, O day off. People with a monthly salary are paid for days
+        <button type="button" onClick={() => downloadCsv(`Attendance ${month}.csv`, [['Name', 'Present', 'Half days', 'Half leave', 'Absent', 'Paid leave', 'Days off', 'Overtime hours', 'Late'],
+          ...data.employees.map((one) => {
+            const mine = data.marks.filter((mark) => mark.employee_id === one.id);
+            return [one.name, ...(Object.keys(STATUS) as Status[]).map((status) => mine.filter((mark) => mark.status === status).length),
+              mine.reduce((all, mark) => all + mark.overtime, 0) / 60, mine.filter((mark) => mark.late).length];
+          })])}>Save the totals of the month</button>
+        <p className="quiet">P present, ½ half day, ½L half day on leave, A absent, L paid leave, O day off. People with a monthly salary are paid for days
           without a mark. People paid by the day are not.</p>
       </>}
-      {extra && <Dialog title={`Overtime of ${extra.name}`} onClose={() => setExtra(undefined)}>
-        <OvertimeForm minutes={extra.mark.overtime} onClose={() => setExtra(undefined)} onSave={async (overtime) => {
-          await post('attendance', { day: date, marks: [{ employee_id: extra.id, status: extra.mark.status, overtime }] });
+      {extra && <Dialog title={`Overtime and late, ${extra.name}`} onClose={() => setExtra(undefined)}>
+        <OvertimeForm minutes={extra.mark.overtime} late={extra.mark.late} onClose={() => setExtra(undefined)} onSave={async (overtime, late) => {
+          await post('attendance', { day: date, marks: [{ employee_id: extra.id, status: extra.mark.status, overtime, late }] });
           setExtra(undefined);
           reload();
         }} /></Dialog>}
     </Page>
   );
 }
+const clockTime = (at: string) => new Date(at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 const hours = (minutes: number) => `${quantity(Math.round((minutes * 1000) / 60))} h`;
 
-function OvertimeForm({ minutes, onClose, onSave }: { minutes: number; onClose: () => void; onSave: (minutes: number) => Promise<void> }) {
+function OvertimeForm({ minutes, late, onClose, onSave }: { minutes: number; late: number; onClose: () => void; onSave: (minutes: number, late: number) => Promise<void> }) {
+  const [behind, setBehind] = useState<number | null>(late || null);
   const [value, setValue] = useState<number | null>(minutes ? Math.round((minutes * 100) / 60) : null);
   return (
-    <Form onCancel={onClose} save={() => onSave(Math.round(((value ?? 0) * 60) / 100))}>
+    <Form onCancel={onClose} save={() => onSave(Math.round(((value ?? 0) * 60) / 100), behind ?? 0)}>
       <Amount label="Hours" value={value} onChange={setValue} autoFocus hint="1.5 is an hour and a half" />
+      <Amount label="Came late by minutes" value={behind} onChange={setBehind} places={0} hint="What it costs is set under “Business”" />
     </Form>
   );
 }
@@ -497,9 +553,9 @@ function AdvanceDialog({ person, onClose, onChanged }: { person: AdvanceRow; onC
 
 // ---- Salaries ----
 
-type Figures = Omit<Payslip, 'id' | 'number' | 'month' | 'note' | 'name' | 'title' | 'store' | 'store_address' | 'joined'>;
+type Figures = Omit<Payslip, 'id' | 'number' | 'month' | 'note' | 'name' | 'title' | 'store' | 'store_address' | 'joined' | 'extras'>;
 interface SalaryRow extends Figures {
-  id: string; name: string; title: string; store: string; ready: boolean; advance: number; due: number; pay_to: string; no_terms: number; payslip: Payslip | null; extras: { id: string; day: string; amount: number; note: string }[];
+  id: string; name: string; phone: string; title: string; store: string; ready: boolean; advance: number; due: number; pay_to: string; no_terms: number; payslip: Payslip | null; extras: { id: string; day: string; amount: number; note: string }[];
 }
 interface Salaries { supported: boolean; people: SalaryRow[]; left: Owed[] }
 const add = (rows: SalaryRow[], value: (row: SalaryRow) => number) => rows.reduce((all, row) => all + value(row), 0);
@@ -644,6 +700,8 @@ function SalaryDialog({ month, row, supported, onClose, onChanged }: { month: st
         {slip.note && <p>{slip.note}</p>}
         <div className="actions end">
           {edit && <button onClick={() => setCancel('slip')}>Cancel payslip</button>}
+          <button onClick={() => whatsapp(row.phone, [`${me.business}: payslip for ${monthName(month)}`, `${row.name}, ${paidDays(slip)} days paid`, `Earned: ${rupees(slip.gross)}`,
+            `Taken off: ${rupees(slip.gross - slip.net)}`, `To pay: ${rupees(slip.net)}`].join('\n'))}>WhatsApp</button>
           <button onClick={() => printPayslip(slip, me.business)}>Print</button>
           {edit && row.due > 0 && !paying && <button className="primary" onClick={() => setPaying(true)}>Pay</button>}
         </div>
@@ -721,7 +779,7 @@ function PayForm({ row, onClose, onSaved }: { row: SalaryRow; onClose: () => voi
   );
 }
 
-const DAY_NAMES: [string, string][] = [['present', 'present'], ['half', 'half days'], ['absent', 'absent'], ['leave', 'paid leave'], ['off', 'days off'], ['holiday', 'shop holidays'], ['unmarked', 'not marked']];
+const DAY_NAMES: [string, string][] = [['present', 'present'], ['half', 'half days'], ['absent', 'absent'], ['leave', 'paid leave'], ['half_leave', 'half days on leave'], ['off', 'days off'], ['holiday', 'shop holidays'], ['unmarked', 'not marked']];
 
 function Breakdown({ one }: { one: Figures }) {
   const line = (label: string, amount: number, sign = 1) => (amount ? <><dt>{label}</dt><dd>{sign < 0 ? '− ' : ''}{rupees(amount)}</dd></> : null);
@@ -730,6 +788,8 @@ function Breakdown({ one }: { one: Figures }) {
       <div>
         <p><b>{paidDays(one)} days paid</b></p>
         <p className="quiet">{DAY_NAMES.filter(([key]) => one.days[key]).map(([key, label]) => `${one.days[key]} ${label}`).join(', ')}</p>
+        {one.extra_halves > 0 && <p>{one.extra_halves / 2} more days paid for work on days off</p>}
+        {one.late > 0 && <p>Late {one.late} times{one.late_halves > 0 && `: ${one.late_halves / 2} days taken off`}</p>}
         {one.rate != null && <p>{rupees(one.rate)} {PER[one.pay_type!]}</p>}
         {one.employer_pf + one.employer_esi > 0 && <p className="quiet">The shop also pays {[one.employer_pf && `${rupees(one.employer_pf)} PF`, one.employer_esi && `${rupees(one.employer_esi)} ESI`].filter(Boolean).join(' and ')}.</p>}
       </div>
@@ -749,7 +809,7 @@ function Breakdown({ one }: { one: Figures }) {
 }
 
 interface History { due: number; advance: number; entries: Entry[]; payslips: Payslip[] }
-const SALARY: Record<string, string> = { earned: 'Earned', paid: 'Paid', recovered: 'Advance taken back' };
+const SALARY: Record<string, string> = { earned: 'Earned', paid: 'Paid', recovered: 'Advance taken back', spent: 'Spent for the shop' };
 
 const SalaryEntries = ({ entries, onCancel }: { entries: Entry[]; onCancel?: (entry: Entry) => void }) => (
   <Table rows={entries} rowKey={(row) => row.id} empty="Nothing yet." columns={[
@@ -766,14 +826,16 @@ const SalaryEntries = ({ entries, onCancel }: { entries: Entry[]; onCancel?: (en
 
 export function MyPayPage() {
   const { me } = useMe();
-  const { data, error } = useLoad<History & { name: string; leave_days: number; marks: Omit<Mark, 'employee_id' | 'by'>[] }>('me/pay');
+  const { data, error, reload } = useLoad<History & MyTime & { name: string; leave_days: number; marks: Omit<Mark, 'employee_id' | 'by'>[] }>('me/pay');
   if (!data) return <Page title="My pay"><Loading error={error} /></Page>;
   return (
     <Page title="My pay">
       <div className="tiles">
         <Tile label="The shop still has to pay you">{rupees(data.due)}</Tile>
         <Tile label="Advance you owe">{rupees(data.advance)}</Tile>
+        <Tile label="Paid leave left this year">{data.leave_left / 2}</Tile>
       </div>
+      <MyLeave data={data} onChanged={reload} />
       <h2>Payslips</h2>
       <Table rows={data.payslips} rowKey={(row) => row.id} empty="No payslips yet." columns={[
         { title: 'Month', get: (row) => monthName(row.month) },

@@ -2,8 +2,7 @@ import { useState } from 'react';
 import { post, type Business } from '../api';
 import { day, isoDay, METHODS, percent, rupees, when } from '../format';
 import {
-  Amount, Confirm, Dialog, Field, Form, Loading, MethodPick, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth, Tile, today,
-  Problem, useAction, useLoad, useMe,
+  Amount, Confirm, Dialog, Field, Form, Loading, MethodPick, Page, PeriodPick, query, storeColumn, Table, Tag, Text, thisMonth, Tile, today, Problem, useAction, useLoad, useMe, Pick,
 } from '../ui';
 
 interface Expense { id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string;
@@ -57,19 +56,24 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   const [note, setNote] = useState('');
   const { data: business } = useLoad<Business>('business');
   const [taxed, setTaxed] = useState(false);
+  const { can } = useMe();
+  const { data: staff } = useLoad<{ id: string; name: string; left_on: string | null }[]>(can('staff.employees.view') ? 'employees' : null);
+  const [who, setWho] = useState('');
   const [tax, setTax] = useState({ supplier: '', gstin: '', bill_number: '', bill_day: isoDay(), gst_bp: 1800, interstate: false, reverse: false, claim: true });
   const set = (part: Partial<typeof tax>) => setTax({ ...tax, ...part });
   const gst = amount ? (tax.reverse ? Math.round(amount * tax.gst_bp / 10000) : Math.round(amount * tax.gst_bp / (10000 + tax.gst_bp))) : 0;
   const moving = category === 'Cash taken by owner' || category === 'Cash put in the bank';
   return (
     <Form onCancel={onClose} save={async () => {
-      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null, day: method !== 'cash' && on !== isoDay() ? on : null });
+      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null, day: method !== 'cash' && on !== isoDay() ? on : null, employee_id: moving ? null : who || null });
       onSaved();
     }}>
       <Amount label="Amount" value={amount} onChange={setAmount} required autoFocus />
       <Text label="For" value={category} onChange={setCategory} list="categories" required maxLength={120} hint={category === 'Salaries' ? 'Not for people who get a payslip here. Pay them under “Salaries”, or the cost counts twice.' : 'Choose one, or type your own'} />
       <datalist id="categories">{CATEGORIES.map((one) => <option key={one} value={one} />)}</datalist>
-      <MethodPick value={method} onChange={setMethod} />
+      {!moving && !!staff?.length && <Pick label="Paid with" value={who} onChange={(value) => { setWho(value); if (value) setMethod('cash'); }}
+        options={[['', 'Money of the shop'], ...staff.filter((one) => !one.left_on || one.left_on >= isoDay()).map((one): [string, string] => [one.id, `${one.name}'s own money`])]} />}
+      {who && !moving ? <p className="quiet">It lowers the advance they owe. The rest is added to what the shop owes them, under “Salaries”.</p> : <MethodPick value={method} onChange={setMethod} />}
       {method !== 'cash' && <Text label="Paid on" type="date" value={on} onChange={setOn} max={isoDay()} required />}
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
       {business && business.gst_scheme !== 'unregistered' && !moving && (

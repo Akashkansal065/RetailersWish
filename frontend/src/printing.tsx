@@ -262,7 +262,7 @@ function Receipt({ doc, shop, narrow }: { doc: Printable; shop: Shop; narrow: bo
         ))}</tbody>
       </table>
       <Totals doc={doc} />
-      {doc.note && <p>{doc.note}</p>}
+      {doc.note && <p style={{ whiteSpace: 'pre-line' }}>{doc.note}</p>}
       {doc.points ? <p>Points earned: {doc.points}</p> : null}
       <Pharmacist doc={doc} shop={shop} />
       <Scans doc={doc} shop={shop} />
@@ -297,7 +297,7 @@ function Sheet({ doc, shop }: { doc: Printable; shop: Shop }) {
         ))}</tbody>
       </table>
       <Totals doc={doc} />
-      {doc.note && <p>{doc.note}</p>}
+      {doc.note && <p style={{ whiteSpace: 'pre-line' }}>{doc.note}</p>}
       {doc.points ? <p>Points earned: {doc.points}</p> : null}
       <Pharmacist doc={doc} shop={shop} />
       <Scans doc={doc} shop={shop} />
@@ -355,6 +355,7 @@ export function printTransfer(doc: Transfer & { lines: TransferLine[] }, busines
 export interface Payslip {
   id: string; number: string; month: string; note: string; name: string; title: string; joined: string; store: string; store_address: string;
   pay_type: 'monthly' | 'daily' | null; rate: number | null; days: Record<string, number>; half_days: number; overtime_minutes: number;
+  extra_halves: number; late: number; late_halves: number; extras: { note: string; amount: number }[];
   salary: number; overtime: number; commission: number; bonus: number; deduction: number; gross: number;
   pf: number; esi: number; ptax: number; tds: number; employer_pf: number; employer_esi: number; recovered: number; net: number;
 }
@@ -373,7 +374,8 @@ export function printPayslip(slip: Payslip, business: string) {
       <div className="details">
         <p>Name: <b>{slip.name}</b></p>{slip.title && <p>Work: {slip.title}</p>}<p>Joined: {day(slip.joined)}</p>
         <p>No. {slip.number}</p><p>Days paid: <b>{slip.half_days / 2}</b></p>
-        <p>Absent: {slip.days.absent}, half days: {slip.days.half}, paid leave: {slip.days.leave}</p>
+        <p>Absent: {slip.days.absent}, half days: {slip.days.half}, paid leave: {slip.days.leave + (slip.days.half_leave ?? 0) / 2}</p>
+        {slip.extra_halves > 0 && <p>Paid on top for work on days off: {slip.extra_halves / 2}</p>}{slip.late_halves > 0 && <p>Late {slip.late} times, days taken off: {slip.late_halves / 2}</p>}
       </div>
       <table className="lines">
         <thead><tr><th>Earned</th><th>Amount</th><th>Taken off</th><th>Amount</th></tr></thead>
@@ -386,6 +388,7 @@ export function printPayslip(slip: Payslip, business: string) {
       </table>
       <table className="sums"><tbody><tr className="grand"><td>To pay</td><td>{rupees(slip.net)}</td></tr></tbody></table>
       {slip.employer_pf + slip.employer_esi > 0 && <p>Paid by the shop on top: {[slip.employer_pf && `PF ${rupees(slip.employer_pf)}`, slip.employer_esi && `ESI ${rupees(slip.employer_esi)}`].filter(Boolean).join(', ')}</p>}
+      {slip.extras.length > 0 && <p>{slip.extras.map((one) => `${one.note}: ${rupees(one.amount)}`).join(', ')}</p>}
       {slip.note && <p>{slip.note}</p>}
       <p className="sign">Signature</p>
     </div>, 210, 297);
@@ -427,6 +430,7 @@ export function printOrder(order: WholeOrder, business: Business) {
       </table>
       {priced && <table className="sums"><tbody><tr className="grand"><td>Total before GST</td><td>{rupees(order.total ?? 0)}</td></tr></tbody></table>}
       {order.note && <p>{order.note}</p>}
+      {business.order_terms && <p style={{ whiteSpace: 'pre-line' }}>{business.order_terms}</p>}
       <p className="sign">For {business.name}<br /><br /><br />Authorised signatory</p>
     </div>, 210, 297);
 }
@@ -461,7 +465,7 @@ export function printSaleOrder(order: WholeSaleOrder, shop: Shop, paper: Printer
     kind: 'sale', heading: order.kind === 'quote' ? 'Quotation' : 'Order', number: order.number, at: order.at, made_by: order.made_by,
     party_name: order.party_name, party_gstin: null, place: '', gst_scheme: shop.business.gst_scheme, original_number: null,
     until: order.due ? `${order.kind === 'quote' ? 'Valid until' : 'Ready by'} ${day(order.due)}` : undefined, delivery_address: order.address,
-    round_off: order.total - sum(lines.map((line) => line.total)), total: order.total, note: order.note, payments: [], advance: order.advance, lines,
+    round_off: order.total - sum(lines.map((line) => line.total)), total: order.total, note: [order.note, order.kind === 'quote' && shop.business.quote_terms].filter(Boolean).join('\n'), payments: [], advance: order.advance, lines,
   }, shop, paper);
 }
 

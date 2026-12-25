@@ -93,6 +93,7 @@ class Expense(BaseModel):
     note: Note = ""
     tax: ExpenseTax | None = None
     day: date | None = None  # when it was paid, if not today
+    employee_id: UUID | None = None  # who paid it from their own pocket
 
 
 NOT_CANCELLED = "NOT EXISTS (SELECT FROM money_entries r WHERE r.reverses = m.id)"
@@ -135,10 +136,16 @@ def tax_row(caller: Caller, body: Expense) -> dict | None:
 
 @router.post("/api/expenses", status_code=204)
 def add_expense(body: Expense, caller: Annotated[Caller, needs("money.expenses.edit")]):
-    enter_expense(caller, one_store(caller), body)
+    from app.payroll import spend  # which needs this file itself
+
+    if body.employee_id and body.method != "cash":
+        raise HTTPException(422, "What an employee spent did not leave the shop's bank")
+    if enter_expense(caller, one_store(caller), body) and body.employee_id:
+        spend(caller, body.employee_id, body.id, body.amount)
 
 
-def enter_expense(caller: Caller, store: UUID, body: Expense) -> None:
+def enter_expense(caller: Caller, store: UUID, body: Expense) -> bool:
+    """Says whether it is new."""
     lock(caller, body.id)
     with every_store(caller):
         old = caller.db.execute(
@@ -151,7 +158,7 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> None:
         asked |= asked["tax"] or {}
         if any(value != asked.get(key) for key, value in old.items()):
             raise HTTPException(409, "Something different was already saved with this ID")
-        return
+        return False
     tax = tax_row(caller, body)
     record(
         caller, store, body.method, -body.amount, "expense",
@@ -163,6 +170,7 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> None:
             f"INSERT INTO expense_taxes ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
             list(values.values()),
         )
+    return True
 
 
 @router.post("/api/expenses/{expense_id}/cancel", status_code=204)
@@ -175,6 +183,9 @@ def cancel_expense(expense_id: UUID, caller: Annotated[Caller, needs("money.expe
     if not entry:
         raise HTTPException(404, "Not found")
     if not entry["cancelled"]:
+        from app.payroll import unspend
+
+        unspend(caller, expense_id)
         reverse_money(caller, entry)
 
 

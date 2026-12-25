@@ -56,6 +56,9 @@ UpiId = Annotated[str, StringConstraints(
 
 
 # In the Edit models a field may be left out. Only gstin and usual_credit may be sent as null.
+Terms = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
+
+
 class BusinessEdit(BaseModel):
     name: Name = None
     gst_scheme: Literal["regular", "composition", "unregistered"] = None
@@ -81,6 +84,9 @@ class BusinessEdit(BaseModel):
     usual_credit: Paise | None = None
     overdue_ignore: Paise = None
     stock_check: Literal["off", "warn", "stop"] = None
+    late_marks: Annotated[int, Field(ge=1, le=31)] | None = None
+    quote_terms: Terms = None
+    order_terms: Terms = None
 
 
 @router.get("/api/business")
@@ -89,7 +95,7 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
         "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, "
         "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
-        "       let_go_limit, usual_credit, overdue_ignore, stock_check, "
+        "       let_go_limit, usual_credit, overdue_ignore, stock_check, late_marks, quote_terms, order_terms, "
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
         "FROM businesses"
     ).fetchone()

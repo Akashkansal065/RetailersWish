@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from psycopg.errors import CheckViolation, UniqueViolation
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.core import Caller, every_store, lock, needs, today, update
+from app.core import Caller, between, every_store, lock, needs, today, update
 from app.fields import Name, Note, Paise, Phone
 from app.staff import refuse_other_store
 
@@ -50,6 +50,9 @@ class NewEmployee(BaseModel):
     title: Title = ""
     weekly_off: WeekDay | None = None
     leave_days: LeaveDays = 0
+    leave_carry: LeaveDays = 0
+    leave_brought: LeaveDays = 0
+    off_work: Literal["nothing", "pay", "leave"] = "nothing"
 
 
 class EmployeeEdit(BaseModel):
@@ -61,6 +64,9 @@ class EmployeeEdit(BaseModel):
     title: Title = None
     weekly_off: WeekDay | None = None
     leave_days: LeaveDays = None
+    leave_carry: LeaveDays = None
+    leave_brought: LeaveDays = None
+    off_work: Literal["nothing", "pay", "leave"] = None
 
 
 @router.get("/api/employees")
@@ -133,11 +139,12 @@ def close_logins(caller: Caller) -> int:
 
 # ---- Attendance ----
 
-Status = Literal["present", "half", "absent", "leave", "off"]
+Status = Literal["present", "half", "half_leave", "absent", "leave", "off"]
+HERE = ("present", "half", "half_leave")
 
 # The mark that counts for each day.
 MARKS = (
-    "SELECT * FROM (SELECT DISTINCT ON (employee_id, day) employee_id, day, status, overtime, user_id "
+    "SELECT * FROM (SELECT DISTINCT ON (employee_id, day) employee_id, day, status, overtime, late, user_id "
     "  FROM attendance WHERE day BETWEEN %(first)s AND %(last)s "
     "  ORDER BY employee_id, day, seq DESC) a WHERE status IS NOT NULL"
 )
@@ -147,6 +154,7 @@ class Mark(BaseModel):
     employee_id: UUID
     status: Status | None  # None takes the mark away.
     overtime: Annotated[int, Field(ge=0, le=1440)] = 0
+    late: Annotated[int, Field(ge=0, le=1440)] = 0  # minutes
 
 
 class Marks(BaseModel):
@@ -154,24 +162,65 @@ class Marks(BaseModel):
     marks: Annotated[list[Mark], Field(min_length=1, max_length=500)]
 
 
+def leave_left(caller: Caller, on: date, employee_id: UUID | None = None) -> dict[UUID, int]:
+    """Half days of paid leave left at the end of the year of this day. A year gives its share for the
+    time they work here, and what is unused goes on into the next one, up to a limit.
+
+    shortcut: today's settings count for the past as well, keep them by date when shops change them often"""
+    people = caller.db.execute(
+        "SELECT * FROM employees WHERE %(one)s::uuid IS NULL OR id = %(one)s", {"one": employee_id}).fetchall()
+    if not people:
+        return {}
+    start, end = date(min(one["leave_from"] for one in people), 1, 1), date(on.year, 12, 31)
+    closed: dict[UUID | None, set[date]] = {}
+    for row in caller.db.execute("SELECT store_id, day FROM holidays WHERE day BETWEEN %s AND %s", (start, end)):
+        closed.setdefault(row["store_id"], set()).add(row["day"])
+    marks: dict[UUID, list] = {}
+    for row in caller.db.execute(
+        MARKS + " AND status IN ('present', 'half', 'leave', 'half_leave')", {"first": start, "last": end}):
+        marks.setdefault(row["employee_id"], []).append(row)
+    found = {}
+    for one in people:
+        shut, change = closed.get(None, set()) | closed.get(one["store_id"], set()), {}
+        for mark in marks.get(one["id"], []):
+            day, status = mark["day"], mark["status"]
+            halves = {"leave": -2, "half_leave": -1}.get(status, 0)
+            if one["off_work"] == "leave" and not halves and (day.weekday() == one["weekly_off"] or day in shut):
+                halves = 2 if status == "present" else 1
+            change[day.year] = change.get(day.year, 0) + halves
+        left = 2 * one["leave_brought"]
+        for year in range(one["leave_from"], on.year + 1):
+            first, last = date(year, 1, 1), date(year, 12, 31)
+            here = (min(one["left_on"] or last, last) - max(one["joined"], first)).days + 1
+            left += 2 * one["leave_days"] * max(here, 0) // ((last - first).days + 1) + change.get(year, 0)
+            if year < on.year:
+                left = max(0, min(left, 2 * one["leave_carry"]))
+        found[one["id"]] = left
+    return found
+
+
 @router.get("/api/attendance")
 def attendance(month: Month, caller: Annotated[Caller, needs("staff.attendance.view")]):
     first, last = month_days(month)
     period = {"first": first, "last": last, "year": first.replace(month=1, day=1),
               "end": first.replace(month=12, day=31)}
+    left = leave_left(caller, last)
     return {
-        "employees": caller.db.execute(
+        "employees": [{**row, "leave_left": left[row["id"]]} for row in caller.db.execute(
             "SELECT e.id, e.name, e.title, e.joined, e.left_on, e.weekly_off, e.leave_days, s.name AS store, "
             "  EXISTS (SELECT FROM payslips p WHERE p.employee_id = e.id AND p.month = %(first)s "
             "    AND NOT EXISTS (SELECT FROM payslip_cancels c WHERE c.payslip_id = p.id)) AS closed, "
-            f"  (SELECT count(*) FROM ({MARKS.replace('%(first)s', '%(year)s').replace('%(last)s', '%(end)s')}"
-            "     AND status = 'leave') l WHERE l.employee_id = e.id) AS leave_used "
+            f"  (SELECT sum(CASE status WHEN 'leave' THEN 2 ELSE 1 END) / 2.0 FROM ({MARKS.replace('%(first)s', '%(year)s').replace('%(last)s', '%(end)s')}"
+            "     AND status IN ('leave', 'half_leave')) l WHERE l.employee_id = e.id)::float AS leave_used "
             "FROM employees e JOIN stores s ON s.id = e.store_id "
             "WHERE e.joined <= %(last)s AND (e.left_on IS NULL OR e.left_on >= %(first)s) "
-            "ORDER BY e.name, e.id", period,
-        ).fetchall(),
+            "ORDER BY e.name, e.id", period)],
+        "clock": caller.db.execute(
+            "SELECT employee_id, (at AT TIME ZONE 'Asia/Kolkata')::date AS day, min(at) FILTER (WHERE NOT going) AS came, "
+            "  max(at) FILTER (WHERE going) AS went FROM clockings WHERE at >= %s AND at < %s GROUP BY 1, 2",
+            between(first, last)).fetchall(),
         "marks": caller.db.execute(
-            "SELECT m.employee_id, m.day, m.status, m.overtime, u.name AS by "
+            "SELECT m.employee_id, m.day, m.status, m.overtime, m.late, u.name AS by "
             f"FROM ({MARKS}) m JOIN users u ON u.id = m.user_id ORDER BY m.day, m.employee_id", period,
         ).fetchall(),
     }
@@ -184,7 +233,7 @@ def mark_attendance(body: Marks, caller: EditMarks):
         person = find_employee(caller, mark.employee_id)
         if body.day < person["joined"] or (person["left_on"] and body.day > person["left_on"]):
             raise HTTPException(422, f"{person['name']} did not work here on this day")
-        if body.day > today() and mark.status not in (None, "leave", "off"):
+        if body.day > today() and mark.status not in (None, "leave", "half_leave", "off"):
             raise HTTPException(422, "Only leave and days off can be marked ahead")
         if caller.db.execute(
             "SELECT 1 FROM payslips p WHERE employee_id = %s AND month = %s "
@@ -193,10 +242,10 @@ def mark_attendance(body: Marks, caller: EditMarks):
         ).fetchone():
             raise HTTPException(409, f"{person['name']}'s salary for this month is already made")
         caller.db.execute(
-            "INSERT INTO attendance (business_id, employee_id, day, status, overtime, user_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
+            "INSERT INTO attendance (business_id, employee_id, day, status, overtime, late, user_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
             (caller.business_id, mark.employee_id, body.day, mark.status,
-             mark.overtime if mark.status in ("present", "half", "off") else 0, caller.user_id),
+             mark.overtime if mark.status in (*HERE, "off") else 0, mark.late if mark.status in HERE else 0, caller.user_id),
         )
 
 
@@ -260,6 +309,7 @@ class PayTerms(BaseModel):
     pf: bool = False
     esi: bool = False
     ptax: Paise = 0
+    ptax_feb: Paise | None = None  # Some states take more in February.
     tds: Paise = 0
     pay_to: Note = ""
     # Whoever has this login sees these payslips, so only someone who sees salaries sets it.
@@ -282,7 +332,7 @@ def pay_details(employee_id: UUID, caller: Annotated[Caller, needs("staff.salari
         "uan": person["uan"], "esi_number": person["esi_number"], "pan": person["pan"],
         "terms": caller.db.execute(
             "SELECT * FROM (SELECT DISTINCT ON (t.starts) t.id, t.starts, t.pay_type, t.amount, t.basic, "
-            "  t.overtime_rate, t.pf, t.esi, t.ptax, t.tds, t.pay_to, t.at, u.name AS by "
+            "  t.overtime_rate, t.pf, t.esi, t.ptax, t.ptax_feb, t.tds, t.pay_to, t.at, u.name AS by "
             "FROM pay_terms t JOIN users u ON u.id = t.user_id WHERE t.employee_id = %s "
             "ORDER BY t.starts, t.seq DESC) latest ORDER BY starts DESC", (employee_id,),
         ).fetchall(),

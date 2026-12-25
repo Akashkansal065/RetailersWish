@@ -334,6 +334,15 @@ SECTIONS = [
     ("Extras and deductions", "staff.salaries.view",
      ("SELECT x.day AS \"Date\", round(x.amount / 100.0, 2)::text AS \"Amount (₹)\", x.note AS \"For\" FROM staff_extras x "
      f"JOIN employees e ON e.id = x.employee_id WHERE {same('e.phone', 'e.name')} ORDER BY x.day DESC"), "Part of the salary"),
+    ("Requests for leave", "staff.attendance.view",
+     ("SELECT x.first AS \"From\", x.last AS \"To\", x.reason AS \"Reason\" FROM leave_requests x "
+     f"JOIN employees e ON e.id = x.employee_id WHERE {same('e.phone', 'e.name')} ORDER BY x.first DESC"), "For attendance"),
+    ("Papers and things of the shop", "staff.employees.view",
+     ("SELECT x.name AS \"Name\", x.number AS \"Number\", x.until AS \"Until\" FROM staff_things x "
+     f"JOIN employees e ON e.id = x.employee_id WHERE {same('e.phone', 'e.name')} ORDER BY x.name"), "For the work"),
+    ("Times of coming and going", "staff.attendance.view",
+     ("SELECT x.at AT TIME ZONE 'Asia/Kolkata' AS \"Time\", CASE WHEN x.going THEN 'Went' ELSE 'Came' END AS \"What\" FROM clockings x "
+     f"JOIN employees e ON e.id = x.employee_id WHERE {same('e.phone', 'e.name')} ORDER BY x.at DESC LIMIT 1000"), "For attendance"),
     ("Salespeople", "staff.salespeople.view",
      f"SELECT s.name AS \"Name\", s.phone AS \"Phone\" FROM salespeople s WHERE {same('s.phone', 's.name')} ORDER BY s.name",
      "For commission"),

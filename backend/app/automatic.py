@@ -5,11 +5,12 @@ import os
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
-from app import messages, statements, whatsapp
+from app import messages, orders, payroll, sale_orders, statements, whatsapp
 from app.bill_links import token_for
 from app.core import IST, Caller, day_start, held_by, today
 from app.dues import OVERDUE
 from app.licences import licences
+from app.money import NOT_CANCELLED, NOT_COSTS
 from app.reports import today_summary
 
 AT_ONCE = 40  # messages in one go, for each kind
@@ -142,6 +143,27 @@ def summary_text(caller: Caller) -> str:
         lines.append(f"The shop owes suppliers: {rupees(day['supplier_dues'])}")
     if "low_stock" in day:
         lines.append(f"Items running low: {day['low_stock']}")
+    day_now = today()
+    if caller.can("money.expenses.view"):
+        spent = caller.db.execute(
+            "SELECT -coalesce(sum(amount), 0)::bigint AS n FROM money_entries m WHERE at >= %s AND kind = 'expense' "
+            f"AND category <> ALL(%s) AND {NOT_CANCELLED}", (day_start(day_now), list(NOT_COSTS))).fetchone()["n"]
+        lines.append(f"Expenses: {rupees(spent)}")
+    if caller.can("purchases.orders.view"):
+        late = caller.db.execute(
+            f"SELECT count(*) AS n FROM ({orders.LISTING}) o WHERE state IN ('open', 'partly') AND expected < %s", (day_now,)).fetchone()["n"]
+        if late:
+            lines.append(f"Orders that suppliers have not delivered in time: {late}")
+    if caller.can("billing.orders.view"):
+        due = caller.db.execute(
+            f"SELECT count(*) AS n FROM ({sale_orders.LISTING}) o WHERE kind = 'order' AND state IN ('open', 'partly') AND due <= %s",
+            (day_now + timedelta(days=1),)).fetchone()["n"]
+        if due:
+            lines.append(f"Customer orders due by tomorrow: {due}")
+    if caller.can("staff.salaries.view"):
+        owed = sum(max(one, 0) for one in payroll.staff_balances(caller, "salary").values())
+        if owed:
+            lines.append(f"Salaries still to pay: {rupees(owed)}")
     if day["to_check"]:
         lines.append(f"Bills to look at: {day['to_check']}")
     for one in licences(caller) if caller.can("stores.list.view") else []:
