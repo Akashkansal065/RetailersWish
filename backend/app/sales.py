@@ -42,6 +42,7 @@ from app.notes import approve_refund, give_back, late_flags
 from app.offers import for_counter, free_for, offers_problem, price_for
 from app.parties import add_entry
 from app.price_lists import price_lists
+from app.registrations import of_store
 from app.serials import Serials
 from app.stock import AVERAGE, HELD, batches_in_stock
 from app.taxes import inside, round_off, rupees, times
@@ -106,13 +107,13 @@ def counter_data(caller: Counter, code: str):
     ).fetchone()["number"]
     return {
         "business": caller.db.execute(
-            "SELECT code, name, gst_scheme, gstin, state_code, phone, bill_footer, stock_check, "
+            "SELECT code, name, gst_scheme, gstin, state_code, phone, bill_footer, stock_check, cleaned_at, "
             "  coalesce((SELECT r.discount_limit FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = %s), discount_limit) AS discount_limit, "
             "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy, "
             "       point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, "
             "  EXISTS (SELECT FROM shop_keys k WHERE k.name = 'razorpay.key_secret') AS pays "
             "FROM businesses", (caller.user_id,)
-        ).fetchone(),
+        ).fetchone() | of_store(caller, caller.store),
         "store": caller.db.execute(
             "SELECT id, name, address, drug_licence, pharmacist, fssai FROM stores WHERE id = %s", (caller.store,)
         ).fetchone(),
@@ -130,7 +131,7 @@ def counter_data(caller: Counter, code: str):
             "WHERE p.kind = 'customer' AND p.active ORDER BY p.name"
         ).fetchall(),
         "offers": for_counter(caller),
-        "levels": caller.db.execute("SELECT id, name FROM member_levels ORDER BY name").fetchall(),
+        "levels": caller.db.execute("SELECT id, name, points_percent FROM member_levels ORDER BY name").fetchall(),
         "price_lists": price_lists(caller, active_only=True),
         "doctors": medical.doctors(caller),
         "salespeople": caller.db.execute(
@@ -410,7 +411,8 @@ def things_to_check(
     if any(row["item"]["ask_price"] and row["item"]["mrp"] is not None and row["price"] > row["item"]["mrp"] for row in rows):
         flags.append("Sold above the MRP")
     business = caller.db.execute(
-        "SELECT gst_scheme, state_code, discount_limit, locked_until FROM businesses"
+        "SELECT b.gst_scheme, t.state_code, b.discount_limit, b.locked_until FROM businesses b, store_tax t "
+        "WHERE b.id = t.business_id AND t.id = (SELECT store_id FROM counters WHERE code = %s)", (bill.counter,)
     ).fetchone()
     if bill.gst_scheme != business["gst_scheme"] or (
         bill.gst_scheme == "regular"
@@ -484,6 +486,9 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     request_hash = fingerprint(bill)
     if documents.saved_before(caller, bill.id, request_hash):
         return "already_saved"
+    cleaned = caller.db.execute("SELECT cleaned_at FROM businesses").fetchone()["cleaned_at"]
+    if cleaned and bill.at < cleaned:
+        raise Refused("it is from before the shop started clean, when it was practising")
     # Bills that a counter made without internet, before the end, are still welcome.
     if caller.closed_from and bill.at >= caller.closed_from:
         raise Refused("the subscription has ended. Renew it, then press “Try again”")
@@ -750,7 +755,7 @@ def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.ed
     now = datetime.now(UTC)
     saved = documents.save(caller, {
         "id": body.id, "store_id": original["store_id"], "kind": "sale_return",
-        "number": documents.next_number(caller, "CN", now), "at": now,
+        "number": documents.next_number(caller, "CN", now, original["store_id"]), "at": now,
         "party_id": original["party_id"], "party_name": original["party_name"],
         "party_gstin": original["party_gstin"], "place": original["place"],
         "gst_scheme": original["gst_scheme"], "original_id": original["id"],

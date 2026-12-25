@@ -121,7 +121,7 @@ def save_note(caller: Caller, body: ValueNote, side: Literal["sale", "purchase"]
     now = datetime.now(UTC)
     saved = documents.save(caller, {
         "id": body.id, "store_id": original["store_id"], "kind": kind,
-        "number": documents.next_number(caller, NUMBERS[kind], now), "at": now,
+        "number": documents.next_number(caller, NUMBERS[kind], now, original["store_id"]), "at": now,
         "party_id": original["party_id"], "party_name": original["party_name"],
         "party_gstin": original["party_gstin"], "place": original["place"],
         "gst_scheme": original["gst_scheme"], "original_id": original["id"],

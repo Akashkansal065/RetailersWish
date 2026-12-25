@@ -18,6 +18,7 @@ from app import (
     bill_links,
     breaches,
     cheques,
+    clean_start,
     connections,
     contracts,
     counts,
@@ -28,6 +29,7 @@ from app import (
     field,
     follow_up,
     forecast,
+    gst_portal,
     gstr1,
     gstr2b,
     help,
@@ -52,6 +54,7 @@ from app import (
     price_asks,
     price_lists,
     privacy,
+    punches,
     purchases,
     rebates,
     receipts,
@@ -103,7 +106,7 @@ ROUTERS = [m.router for m in (
     medical, price_lists, dues, field, trips, privacy, breaches,
     insights, repacks, members, instalments, workshop, rounds, follow_up, licences,
     connections, pay, bill_links, photos, pay_returns, assistant,
-    recipes, receipts, stock_requests, shifts, assets, statements, leave, contracts, rebates, cheques, tds, price_asks,
+    recipes, receipts, stock_requests, shifts, assets, statements, leave, contracts, rebates, cheques, tds, price_asks, clean_start, punches, gst_portal,
     approvals, unusual, forecast, restock,
 )] + [approvals.router_for_asking()]
 for router in ROUTERS:

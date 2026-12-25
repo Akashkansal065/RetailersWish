@@ -12,6 +12,8 @@ details. How long things are kept:
 - Customers who asked to be erased: a year after their last bill or payment, because rule
   8(3) of 2025 asks everyone to keep personal data and logs for one year.
 - Online orders and logs: one year.
+
+It also carries out the clean starts that owners asked for, see app/clean_start.py.
 """
 
 import os
@@ -19,6 +21,8 @@ import sys
 
 import psycopg
 from psycopg import sql
+
+from app import clean_start
 
 GONE = "Erased"
 
@@ -151,13 +155,8 @@ STEPS: list[tuple[str, list[str]]] = [
 KEPT = {"businesses", "subscriptions", "plan_payments", "agreements"}
 
 
-def erase_shop(db: psycopg.Connection, shop) -> None:
-    tables = {name for (name,) in db.execute(
-        "SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid "
-        "WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace AND a.attname = 'business_id' "
-        "AND NOT a.attisdropped"
-    )} - KEPT
-    # Tables point to each other, so go around until each one is free to go.
+def empty(db: psycopg.Connection, tables: set[str], shop) -> None:
+    """Take a shop's rows out of these tables. They point to each other, so go around until each one is free to go."""
     while tables:
         held = set()
         for table in sorted(tables):
@@ -169,6 +168,28 @@ def erase_shop(db: psycopg.Connection, shop) -> None:
         if held == tables:
             raise RuntimeError(f"Could not erase a shop. These still point to each other: {', '.join(sorted(held))}")
         tables = held
+
+
+def start_clean(db: psycopg.Connection, request, shop) -> bool:
+    """Take away what a shop entered while it practised, unless it came into real use since it asked."""
+    if why := db.execute(clean_start.REAL, (shop,)).fetchone()[0]:
+        db.execute("UPDATE clean_starts SET cancelled_at = now(), problem = %s WHERE id = %s", (why, request))
+        return False
+    empty(db, set(clean_start.GOES), shop)
+    db.execute("UPDATE items SET avg_cost = NULL WHERE business_id = %s", (shop,))
+    db.execute("UPDATE parties SET member_until = NULL WHERE business_id = %s", (shop,))
+    db.execute("UPDATE clean_starts SET done_at = now() WHERE id = %s", (request,))
+    db.execute("UPDATE businesses SET cleaned_at = now() WHERE id = %s", (shop,))
+    return True
+
+
+def erase_shop(db: psycopg.Connection, shop) -> None:
+    tables = {name for (name,) in db.execute(
+        "SELECT c.relname FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid "
+        "WHERE c.relkind = 'r' AND c.relnamespace = 'public'::regnamespace AND a.attname = 'business_id' "
+        "AND NOT a.attisdropped"
+    )} - KEPT
+    empty(db, tables, shop)
     db.execute(
         f"UPDATE businesses SET name = '{GONE} shop', gstin = NULL, gst_scheme = 'unregistered', phone = '', "
         "  code = 'erased-' || left(replace(id::text, '-', ''), 30), bill_footer = '', upi_id = '', online = 'off', "
@@ -194,6 +215,11 @@ def run(url: str) -> dict[str, int]:
                 db.execute("SELECT set_config('app.forgetting', 'on', true)")
                 erase_shop(db, shop)
         done["closed shops"] = len(shops)
+        for request, shop in db.execute(
+            "SELECT id, business_id FROM clean_starts WHERE cancelled_at IS NULL AND done_at IS NULL").fetchall():
+            with db.transaction():
+                db.execute("SELECT set_config('app.forgetting', 'on', true)")
+                done["clean starts"] = done.get("clean starts", 0) + start_clean(db, request, shop)
     return {name: count for name, count in done.items() if count > 0}
 
 

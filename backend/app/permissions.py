@@ -201,12 +201,14 @@ KEPT_AFTER_END = frozenset({
 # they are never edited, so they have no history.
 HISTORY_NEEDS = {
     "businesses": {"business.details.view"},
+    "clean_starts": {"business.details.view"},
     "stores": {"stores.list.view"},
     "users": {"staff.people.view"},
     "roles": {"staff.roles.view"},
     "items": {"items.list.view"},  # The cost is removed without items.cost.view.
     "store_levels": {"stock.levels.view"},
     "repeating_expenses": {"money.expenses.view"},
+    "repeating_journals": {"money.accounts.view"},
     "salespeople": {"staff.salespeople.view"},
     "employees": {"staff.employees.view", "staff.advances.view"},
     "batches": {"stock.batches.view"},

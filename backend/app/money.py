@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
 from fastapi import APIRouter, HTTPException
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.core import (
@@ -105,6 +106,16 @@ class Taken(BaseModel):
     tds: Annotated[int, Field(ge=0, le=1_000_000_000_000)]
 
 
+class Share(BaseModel):
+    """What one store bears of a cost that several share, such as the rent of a common godown."""
+
+    store_id: UUID
+    amount: Annotated[Paise, Field(gt=0)]
+
+
+Shares = Annotated[list[Share], Field(max_length=200)]
+
+
 class Expense(BaseModel):
     id: UUID
     method: Method
@@ -116,6 +127,7 @@ class Expense(BaseModel):
     account: UUID | None = None  # another bank account than the main one
     tds: Taken | None = None  # income tax taken off, so that less is paid out
     employee_id: UUID | None = None  # who paid it from their own pocket
+    shares: Shares = []  # of the stores, when more than the one that paid bears it
 
 
 NOT_CANCELLED = "NOT EXISTS (SELECT FROM money_entries r WHERE r.reverses = m.id)"
@@ -125,10 +137,12 @@ NOT_CANCELLED = "NOT EXISTS (SELECT FROM money_entries r WHERE r.reverses = m.id
 def expenses(start: date, end: date, caller: Annotated[Caller, needs("money.expenses.view")]):
     return caller.db.execute(
         "SELECT m.id, m.at, m.method, -m.amount AS amount, m.category, m.note, u.name AS by, "
-        f"      s.name AS store, NOT {NOT_CANCELLED} AS cancelled, t.supplier, t.gstin, t.bill_number, "
+        f"      s.name AS store, x.gstin AS own_gstin, NOT {NOT_CANCELLED} AS cancelled, t.supplier, t.gstin, t.bill_number, "
         "       t.bill_day, t.gst_bp, t.cgst + t.sgst + t.igst AS gst, t.claimed, t.reverse, t.own_number, t.taxable, "
-        "       t.cgst, t.sgst, t.igst, w.tds, w.payee "
-        "FROM money_entries m JOIN users u ON u.id = m.user_id JOIN stores s ON s.id = m.store_id "
+        "       t.cgst, t.sgst, t.igst, w.tds, w.payee, "
+        "       (SELECT jsonb_agg(jsonb_build_object('store', o.name, 'amount', h.amount) ORDER BY o.name) "
+        "        FROM expense_shares h JOIN stores o ON o.id = h.store_id WHERE h.entry_id = m.id) AS shares "
+        "FROM money_entries m JOIN users u ON u.id = m.user_id JOIN stores s ON s.id = m.store_id JOIN store_tax x ON x.id = s.id "
         "LEFT JOIN expense_taxes t ON t.entry_id = m.id LEFT JOIN tds_payments w ON w.id = m.id "
         "WHERE m.kind = 'expense' AND m.at >= %s AND m.at < %s ORDER BY m.seq DESC",
         between(start, end),
@@ -167,6 +181,21 @@ def add_expense(body: Expense, caller: Annotated[Caller, needs("money.expenses.e
         spend(caller, body.employee_id, body.id, body.amount)
 
 
+def check_shares(caller: Caller, shares: list[Share], amount: int, category: str) -> None:
+    if not shares:
+        return
+    if caller.home:
+        raise HTTPException(403, "Your account is for one store, so you cannot share a cost with others")
+    if category in (*NOT_COSTS, EQUIPMENT):
+        raise HTTPException(422, "Only a cost can be shared")
+    if sum(one.amount for one in shares) != amount:
+        raise HTTPException(422, "The shares of the stores must add up to the amount")
+    ids = {one.store_id for one in shares}
+    found = caller.db.execute("SELECT count(*) AS n FROM stores WHERE id = ANY(%s)", (list(ids),)).fetchone()["n"]
+    if found < len(shares):
+        raise HTTPException(422, "A store is unknown or listed twice")
+
+
 def enter_expense(caller: Caller, store: UUID, body: Expense) -> bool:
     """Says whether it is new."""
     lock(caller, body.id)
@@ -183,6 +212,7 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> bool:
             raise HTTPException(409, "Something different was already saved with this ID")
         return False
     another_bank(caller, body.account, body.method)
+    check_shares(caller, body.shares, body.amount, body.category)
     tax = tax_row(caller, body)
     if body.tds and (body.tds.tds >= body.amount or body.category in NOT_COSTS or body.employee_id):
         raise HTTPException(422, "No tax can be taken off this")
@@ -190,6 +220,9 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> bool:
         caller, store, body.method, -body.amount + (body.tds.tds if body.tds else 0), "expense",
         id=body.id, category=body.category, note=body.note, account=body.account, **moment(caller, body.day, body.method),
     )
+    for one in body.shares:
+        caller.db.execute("INSERT INTO expense_shares (entry_id, business_id, store_id, amount) VALUES (%s, %s, %s, %s)",
+                          (body.id, caller.business_id, one.store_id, one.amount))
     if body.tds:
         from app.tds import take_off  # which needs this file itself
 
@@ -198,7 +231,7 @@ def enter_expense(caller: Caller, store: UUID, body: Expense) -> bool:
     if tax:
         if tax["reverse"] and not tax["gstin"]:
             # The supplier cannot make a GST bill, so the shop makes one to itself (section 31(3)(f) of the CGST Act).
-            tax["own_number"] = next_number(caller, "SI", day_start(tax["tax_day"]))
+            tax["own_number"] = next_number(caller, "SI", day_start(tax["tax_day"]), store)
         values = {"entry_id": body.id, "business_id": caller.business_id, **tax}
         caller.db.execute(
             f"INSERT INTO expense_taxes ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
@@ -266,6 +299,7 @@ class Repeating(BaseModel):
     method: Method
     note: Note = ""
     day: Annotated[int, Field(ge=1, le=31)]
+    shares: Shares = []
 
 
 def next_time(day: int, after: date) -> date:
@@ -281,7 +315,7 @@ def next_time(day: int, after: date) -> date:
 @router.get("/api/repeating-expenses")
 def repeating(caller: Annotated[Caller, needs("money.expenses.view")]):
     return caller.db.execute(
-        "SELECT r.id, r.category, r.amount, r.method, r.note, r.day, r.next_on, s.name AS store "
+        "SELECT r.id, r.category, r.amount, r.method, r.note, r.day, r.next_on, s.name AS store, jsonb_array_length(r.shares) AS shared "
         "FROM repeating_expenses r JOIN stores s ON s.id = r.store_id WHERE r.active ORDER BY r.next_on, r.category"
     ).fetchall()
 
@@ -289,11 +323,13 @@ def repeating(caller: Annotated[Caller, needs("money.expenses.view")]):
 @router.post("/api/repeating-expenses", status_code=204)
 def add_repeating(body: Repeating, caller: Annotated[Caller, needs("money.expenses.edit")]):
     """The first one enters itself on the next such day, today included."""
+    check_shares(caller, body.shares, body.amount, body.category)
     caller.db.execute(
-        "INSERT INTO repeating_expenses (id, business_id, store_id, category, amount, method, note, day, next_on, user_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+        "INSERT INTO repeating_expenses (id, business_id, store_id, category, amount, method, note, day, next_on, user_id, shares) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
         (body.id, caller.business_id, one_store(caller), body.category, body.amount, body.method, body.note,
-         body.day, next_time(body.day, today() - timedelta(days=1)), caller.user_id),
+         body.day, next_time(body.day, today() - timedelta(days=1)), caller.user_id,
+         Jsonb([one.model_dump(mode="json") for one in body.shares])),
     )
 
 
@@ -314,7 +350,7 @@ def enter_repeating(caller: Caller) -> int:
         day = one["next_on"]
         while day <= today():  # After a pause every month that was missed is entered.
             enter_expense(caller, one["store_id"], Expense(
-                id=uuid5(one["id"], str(day)), method=one["method"], amount=one["amount"], category=one["category"],
+                id=uuid5(one["id"], str(day)), method=one["method"], amount=one["amount"], category=one["category"], shares=one["shares"],
                 note=f"{one['note']} (monthly, due {day:%d-%m-%Y})".strip()[:300]))
             day = next_time(one["day"], day)
         caller.db.execute("UPDATE repeating_expenses SET next_on = %s WHERE id = %s", (day, one["id"]))

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { get, patch, post, remove } from '../api';
+import { get, patch, post, remove, request } from '../api';
 import { day, download, downloadCsv, isoDay, METHODS, quantity, rupees, whatsapp } from '../format';
 import { printPayslip, type Payslip } from '../printing';
 import {
@@ -30,7 +30,7 @@ const MonthPick = ({ value, onChange }: { value: string; onChange: (month: strin
 
 interface Employee {
   id: string; name: string; phone: string; title: string; joined: string; left_on: string | null;
-  weekly_off: number | null; leave_days: number; leave_carry: number; leave_brought: number; off_work: string; store_id: string; store: string;
+  device_number: string; weekly_off: number | null; leave_days: number; leave_carry: number; leave_brought: number; off_work: string; store_id: string; store: string;
 }
 const WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const gone = (one: { left_on: string | null }) => one.left_on != null && one.left_on < isoDay();
@@ -83,13 +83,14 @@ function EmployeeForm({ person, onClose, onSaved }: { person?: Employee; onClose
   const [joined, setJoined] = useState(person?.joined ?? isoDay());
   const [left, setLeft] = useState(person?.left_on ?? '');
   const [off, setOff] = useState(person?.weekly_off == null ? '' : String(person.weekly_off));
+  const [device, setDevice] = useState(person?.device_number ?? '');
   const [leave, setLeave] = useState<number | null>(person?.leave_days ?? 0);
   const [carry, setCarry] = useState<number | null>(person?.leave_carry ?? 0);
   const [brought, setBrought] = useState<number | null>(person?.leave_brought ?? 0);
   const [offWork, setOffWork] = useState(person?.off_work ?? 'nothing');
   return (
     <Form onCancel={onClose} save={async () => {
-      const body = { name, title, phone, store_id: storeId, joined, weekly_off: off === '' ? null : Number(off), leave_days: leave ?? 0,
+      const body = { name, title, phone, store_id: storeId, joined, weekly_off: off === '' ? null : Number(off), device_number: device, leave_days: leave ?? 0,
         leave_carry: carry ?? 0, leave_brought: brought ?? 0, off_work: offWork };
       if (person) {
         await patch(`employees/${id}`, { ...body, left_on: left || null });
@@ -111,6 +112,7 @@ function EmployeeForm({ person, onClose, onSaved }: { person?: Employee; onClose
       </div>
       <div className="two">
         <Pick label="Weekly day off" value={off} onChange={setOff} options={[['', 'None'], ...WEEK.map((one, place): [string, string] => [String(place), one])]} />
+        <Text label="Number on the fingerprint device" value={device} onChange={setDevice} pattern="[A-Za-z0-9]{0,20}" maxLength={20} hint="Only if the shop has such a device for attendance" />
         <Amount label="Paid leave days in a year" value={leave} onChange={setLeave} places={0} />
       </div>
       <Pick label="For work on a day off or a holiday" value={offWork} onChange={setOffWork}
@@ -331,6 +333,24 @@ function Holidays({ list, edit, onChanged }: { list: Holiday[]; edit: boolean; o
   </>;
 }
 
+interface Punched { days: number; marked: number; unknown: string[]; first: string | null; last: string | null }
+
+/** The log that a fingerprint or face device saves on a USB stick. */
+function DeviceFile({ onDone }: { onDone: () => void }) {
+  const [file, setFile] = useState<File>();
+  const [done, setDone] = useState<Punched>();
+  const { busy, error, run } = useAction();
+  return <>
+    <p>Save the attendance log on the device to a USB stick (attlog.dat), or as Excel or CSV from its software, and choose it here. Give each person their number on the device under “Employees” first.</p>
+    <p className="quiet">The first time of a day is when they came, the last one when they went. Days without a mark become present. Days off and holidays stay as they are, so mark work on those yourself. The same file twice changes nothing.</p>
+    <input type="file" accept=".dat,.txt,.csv,.xlsx" aria-label="File" onChange={(event) => { setFile(event.target.files?.[0]); setDone(undefined); }} />
+    <Problem text={error} />
+    {done && <div className={done.unknown.length ? 'warning' : 'done'} role="status"><div>{done.days ? `Times for ${done.days} days of work, from ${day(done.first!)} to ${day(done.last!)}. ${done.marked} days were marked present.` : 'Nobody in this file is known here.'}
+      {done.unknown.length > 0 && <p>These numbers belong to nobody here: {done.unknown.join(', ')}</p>}</div></div>}
+    <div className="actions end"><button className="primary" disabled={busy || !file} onClick={() => void run(async () => { setDone(await request<Punched>('POST', 'attendance/device-file', file)); onDone(); })}>{busy ? 'Reading…' : 'Add the times'}</button></div>
+  </>;
+}
+
 export function AttendancePage() {
   const { can } = useMe();
   const [date, setDate] = useState(isoDay());
@@ -340,6 +360,7 @@ export function AttendancePage() {
   const [extra, setExtra] = useState<{ id: string; name: string; mark: Mark }>();
   const holidays = useLoad<Holiday[]>('holidays');
   const [showing, setShowing] = useState(false);
+  const [reading, setReading] = useState(false);
   const requests = useLoad<{ approved: boolean | null }[]>('leave-requests');
   const [asked, setAsked] = useState(false);
   const waiting = (requests.data ?? []).filter((one) => one.approved === null).length;
@@ -356,7 +377,9 @@ export function AttendancePage() {
   return (
     <Page title="Attendance" actions={<>
       <button onClick={() => setAsked(true)}>Requests for leave{waiting > 0 && ` (${waiting})`}</button>
-      <button onClick={() => setShowing(true)}>Holidays</button></>}>
+      <button onClick={() => setShowing(true)}>Holidays</button>
+      {edit && <button onClick={() => setReading(true)}>Fingerprint device</button>}</>}>
+      {reading && <Dialog title="Times from the fingerprint device" onClose={() => setReading(false)}><DeviceFile onDone={reload} /></Dialog>}
       {asked && <Dialog title="Requests for leave" wide onClose={() => { setAsked(false); requests.reload(); reload(); }}><LeaveRequests edit={edit} /></Dialog>}
       {showing && <Dialog title="Holidays" onClose={() => setShowing(false)}><Holidays list={holidays.data ?? []} edit={edit} onChanged={holidays.reload} /></Dialog>}
       <div className="filters">

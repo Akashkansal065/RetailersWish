@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { post, request } from '../api';
+import { forGstin, GstinPick, type Gstins } from '../gstins';
 import { day, rupees, whatsapp, when } from '../format';
-import { Dialog, Field, Form, Loading, Page, Pick, Problem, Table, Tag, Text, Tile, useAction, useLoad, useMe, type Column } from '../ui';
+import { Dialog, Field, Form, lastMonth, Loading, Page, Pick, Problem, Table, Tag, Text, Tile, useAction, useLoad, useMe, type Column } from '../ui';
 
 type Kind = 'bill' | 'credit' | 'debit';
 type Choice = 'open' | 'accept' | 'wait' | 'reject';
@@ -14,7 +15,7 @@ interface Row extends Sums {
   ours: Ours | null; matched_by: 'person' | 'number' | 'amount' | 'pan' | null; choice: { choice: Choice; note: string; by?: string; at?: string };
   state: 'matched' | 'likely' | 'differs' | 'other_gstin' | 'not_entered'; place: Place;
 }
-interface Match {
+interface Match extends Gstins {
   months: string[]; month: string | null; rows: Row[]; sums: Record<Place, number>; missing: Ours[]; missing_tax: number; last_chance: { bills: number; tax: number; until: string } | null;
   files: { made_on: string; at: string; by: string }[]; unmatched: Ours[];
 }
@@ -35,21 +36,28 @@ const monthName = (month: string) => new Date(`${month}T00:00:00Z`).toLocaleDate
 export function GstMatchPage() {
   const { me, can } = useMe();
   const [month, setMonth] = useState<string>();
+  const [gstin, setGstin] = useState('');
   const [place, setPlace] = useState<Place | 'missing'>('check');
-  const [open, setOpen] = useState<Row | 'file'>();
-  const { data, error, reload } = useLoad<Match>(`gst-match${month ? `?month=${month}` : ''}`);
+  const [open, setOpen] = useState<Row | 'file' | 'portal'>();
+  const { data, error, reload } = useLoad<Match>(`gst-match?${month ? `month=${month}` : ''}${forGstin(gstin)}`);
   const edit = can('purchases.gst.edit');
-  const add = edit && <button className="primary" onClick={() => setOpen('file')}>Add the portal's file</button>;
-  const file = open === 'file' && <AddFile onClose={() => setOpen(undefined)} onSaved={(added) => { setOpen(undefined); setMonth(added); reload(); }} />;
+  const own = data?.gstin ?? data?.gstins[0]?.gstin;
+  const direct = useLoad<Portal>(edit && own ? `gst-portal?gstin=${own}` : null);
+  const add = edit && <>{direct.data?.ready && <button onClick={() => setOpen('portal')}>Fetch from the GST portal</button>}
+    <button className="primary" onClick={() => setOpen('file')}>Add the portal's file</button></>;
+  const file = open === 'file' && <AddFile onClose={() => setOpen(undefined)} onSaved={(added) => { setOpen(undefined); setMonth(added.month); if (data!.gstins.length > 1) setGstin(added.gstin); reload(); }} />;
+  const fetching = open === 'portal' && direct.data && <FetchList gstin={own!} now={direct.data} onClose={() => setOpen(undefined)} onSignedIn={direct.reload}
+    onSaved={(added) => { setOpen(undefined); setMonth(added.month); reload(); }} />;
   if (!data) return <Page title="Match with GST portal"><Loading error={error} /></Page>;
   if (!data.month) {
     return (
       <Page title="Match with GST portal" actions={add}>
+        <div className="filters"><GstinPick data={data} onChange={setGstin} /></div>
         <div className="card narrow">
           <p>GST on a supplier's bill can be claimed only when the supplier has reported that bill. Here you compare your purchases with GSTR-2B, the portal's list of reported bills.</p>
           <HowTo />
         </div>
-        {file}
+        {file}{fetching}
       </Page>
     );
   }
@@ -59,6 +67,7 @@ export function GstMatchPage() {
     <Page title="Match with GST portal" actions={add}>
       <div className="filters">
         <Pick label="Month" value={data.month} onChange={setMonth} options={data.months.map((one) => [one, monthName(one)])} />
+        <GstinPick data={data} onChange={(one) => { setGstin(one); setMonth(undefined); }} />
       </div>
       <div className="tiles">
         <Tile label="GST that can be claimed">{rupees(data.sums.claim)}</Tile>
@@ -90,8 +99,8 @@ export function GstMatchPage() {
           { title: 'Decision', get: (row) => (row.choice.choice === 'open' ? '' : CHOICES.find(([one]) => one === row.choice.choice)![1]) },
         ]} />
       )}
-      {file}
-      {open && open !== 'file' && <Compare row={open} edit={edit} unmatched={data.unmatched} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} />}
+      {file}{fetching}
+      {open && open !== 'file' && open !== 'portal' && <Compare gstin={data.gstin} row={open} edit={edit} unmatched={data.unmatched} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} />}
     </Page>
   );
 }
@@ -114,7 +123,7 @@ const HowTo = () => (
   </ol>
 );
 
-function AddFile({ onSaved, onClose }: { onSaved: (month: string) => void; onClose: () => void }) {
+function AddFile({ onSaved, onClose }: { onSaved: (added: { month: string; gstin: string }) => void; onClose: () => void }) {
   const [file, setFile] = useState<File>();
   const [more, setMore] = useState(false);
   const { busy, error, run } = useAction();
@@ -128,15 +137,43 @@ function AddFile({ onSaved, onClose }: { onSaved: (month: string) => void; onClo
       <div className="actions end">
         <button onClick={onClose}>Cancel</button>
         <button className="primary" disabled={busy || !file} onClick={() => void run(async () => {
-          onSaved((await request<{ month: string }>('POST', `gst-match/files?add=${more}`, file)).month);
+          onSaved(await request<{ month: string; gstin: string }>('POST', `gst-match/files?add=${more}`, file));
         })}>{busy ? 'Comparing…' : 'Compare'}</button>
       </div>
     </Dialog>
   );
 }
 
+interface Portal { ready: boolean; username: string; open_until: string | null }
+
+/** Takes the list from the portal. It wants a code from the registered phone every few hours. */
+function FetchList({ gstin, now, onSignedIn, onSaved, onClose }: { gstin: string; now: Portal; onSignedIn: () => void; onSaved: (added: { month: string }) => void; onClose: () => void }) {
+  const [step, setStep] = useState<'ask' | 'code' | 'fetch'>(now.open_until ? 'fetch' : 'ask');
+  const [username, setUsername] = useState(now.username);
+  const [code, setCode] = useState('');
+  const [month, setMonth] = useState(lastMonth().start.slice(0, 7));
+  return (
+    <Dialog title="Fetch from the GST portal" onClose={onClose}>
+      {step === 'ask' && <Form label="Send me a code" onCancel={onClose} save={async () => { await post('gst-portal/code', { gstin, username }); setStep('code'); }}>
+        <p>The portal sends a code to the phone and email that are registered for {gstin}. This only reads the list of your purchases. Nothing is filed.</p>
+        <p className="quiet">The first time, allow it on the portal: My Profile, Manage API Access, Enable.</p>
+        <Text label="Your username on the GST portal" value={username} onChange={setUsername} required maxLength={80} autoComplete="off" />
+      </Form>}
+      {step === 'code' && <Form label="Connect" onCancel={onClose} save={async () => { await post('gst-portal/sign-in', { gstin, code }); setCode(''); onSignedIn(); setStep('fetch'); }}>
+        <Text label="Code from the portal" value={code} onChange={setCode} required pattern="[0-9]{4,8}" inputMode="numeric" autoComplete="one-time-code" autoFocus />
+        <button type="button" className="plain link" onClick={() => setStep('ask')}>Send another code</button>
+      </Form>}
+      {step === 'fetch' && <Form label="Fetch the list" onCancel={onClose} save={async () => onSaved(await post<{ month: string }>('gst-portal/fetch', { gstin, month }))}>
+        <Text label="Month" type="month" value={month} onChange={setMonth} max={lastMonth().start.slice(0, 7)} required hint="A month's list is ready on the 14th of the next month" />
+        <p className="quiet">It replaces an earlier list of the same month. Your decisions stay.</p>
+        <button type="button" className="plain link" onClick={() => setStep('ask')}>Ask for a new code</button>
+      </Form>}
+    </Dialog>
+  );
+}
+
 /** One bill of the portal next to the shop's own, and what to do with it. */
-function Compare({ row, edit, unmatched, onSaved, onClose }: { row: Row; edit: boolean; unmatched: Ours[]; onSaved: () => void; onClose: () => void }) {
+function Compare({ gstin, row, edit, unmatched, onSaved, onClose }: { gstin: string | null; row: Row; edit: boolean; unmatched: Ours[]; onSaved: () => void; onClose: () => void }) {
   const [choice, setChoice] = useState<Choice>(row.choice.choice);
   const [note, setNote] = useState(row.choice.note);
   const fits = [...(row.ours ? [row.ours] : []), ...unmatched.filter((one) => one.party_gstin === row.gstin && FITS[row.kind].includes(one.kind))];
@@ -163,7 +200,7 @@ function Compare({ row, edit, unmatched, onSaved, onClose }: { row: Row; edit: b
       <Form onCancel={onClose} save={async () => {
         // A match the computer found stays its own finding until someone accepts it.
         const own = chosen && (choice === 'accept' || row.matched_by === 'person' || chosen !== row.ours?.id) ? chosen : null;
-        await post('gst-match/choices', [{ key: row.key, choice, document_id: own, note }]);
+        await post(`gst-match/choices?${forGstin(gstin)}`, [{ key: row.key, choice, document_id: own, note }]);
         onSaved();
       }}>
         {table}

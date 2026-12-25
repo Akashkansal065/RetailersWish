@@ -107,6 +107,17 @@ def test_expenses_that_enter_themselves_are_not_counted_twice(shop):
     assert [week["expenses"] for week in weeks] == [-40_000, 0, 0, 0]
 
 
+def test_journals_that_repeat_are_planned_money(shop):
+    due = today() + timedelta(days=9)
+    for note, account, amount in (("Loan of the bank", "bank", -40000), ("Wear of the fridge", "equipment", -5000)):
+        shop.ok("POST", "/api/repeating-journals", json={
+            "id": str(uuid4()), "note": note, "day": due.day,
+            "lines": [{"account": "interest", "amount": -amount}, {"account": account, "amount": amount}]})
+    seen = shop.ok("GET", "/api/forecast?weeks=4")
+    assert [(one["day"], one["name"], one["amount"]) for one in seen["dated"]] == [(str(due), "Loan of the bank", -40000)]
+    assert [week["planned"] for week in seen["weeks"]] == [0, -40000, 0, 0]
+
+
 def test_instalments_come_on_their_days(shop):
     ram = shop.party("customer", "Ram", opening=90_000)
     plan = {"id": str(uuid4()), "party_id": ram, "total": 90_000, "count": 3, "first_due": day(3)}

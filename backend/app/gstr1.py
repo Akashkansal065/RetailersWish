@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException
 
 from app.core import IST, Caller, every_store, needs
+from app.registrations import chosen
 from app.reports import gst_figures
 
 router = APIRouter()
@@ -23,7 +24,7 @@ OTHER_NAMES = {
     "PKT": "PAC", "PACK": "PAC", "PAIR": "PRS", "PR": "PRS", "DOZEN": "DOZ", "DZ": "DOZ", "NO": "NOS",
     "BOTTLE": "BTL", "ROLL": "ROL", "UNIT": "UNT", "SQFT": "SQF", "CM": "CMS",
 }
-DOCUMENTS = {"sale": 1, "self": 2, "sale_debit": 4, "sale_return": 5, "sale_credit": 5}
+DOCUMENTS = {"sale": 1, "transfer": 1, "self": 2, "sale_debit": 4, "sale_return": 5, "sale_credit": 5}
 
 
 def unit_code(unit: str) -> str:
@@ -168,7 +169,7 @@ def look_at(figures: dict, start: date, end: date, digits: int = 4) -> list[str]
     odd = sorted({row["hsn"] for row in figures["hsn"] if len(row["hsn"]) in (5, 7) or 4 <= len(row["hsn"]) < digits})
     if odd:
         problems.append(f"HSN codes have 4, 6 or 8 digits, and yours need at least {digits}. Look at {', '.join(odd[:10])}.")
-    missing = sum(row["missing"] for row in figures["documents"] if row["kind"] != "self")
+    missing = sum(row["missing"] for row in figures["documents"] if row["kind"] not in ("self", "transfer"))
     if missing:
         problems.append(f"{missing} bill numbers are missing from the series. The file calls them cancelled. "
                         "Check that every counter has sent its bills.")
@@ -184,11 +185,12 @@ def quarter_end(start: date) -> tuple[int, int]:
 
 
 @router.get("/api/reports/gstr1")
-def gstr1(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")]):
+def gstr1(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")], gstin: str | None = None):
     business = caller.db.execute("SELECT gstin, state_code, gst_scheme, hsn_digits FROM businesses").fetchone()
     if business["gst_scheme"] != "regular" or not business["gstin"]:
         raise HTTPException(409, "GSTR-1 is for a shop under the regular GST scheme with its GSTIN filled in")
+    own = chosen(caller, gstin) or business
     with every_store(caller):
-        figures = gst_figures(caller, start, end)
-    state = business["state_code"] or business["gstin"][:2]
-    return {"file": make(figures, business["gstin"], state, end), "problems": look_at(figures, start, end, business["hsn_digits"])}
+        figures = gst_figures(caller, start, end, own if own is not business else None)
+    state = own["state_code"] or own["gstin"][:2]
+    return {"file": make(figures, own["gstin"], state, end), "problems": look_at(figures, start, end, business["hsn_digits"])}

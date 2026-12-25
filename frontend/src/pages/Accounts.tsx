@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { patch, post } from '../api';
 import { isoDay, rupees } from '../format';
 import {
-  Amount, Confirm, Dialog, Field, Form, Loading, NumberInput, Page, PeriodPick, Pick, query, Table, Tag, Text, thisMonth, useLoad, useMe,
+  Amount, Confirm, Dialog, Field, Form, Loading, NumberInput, Page, PeriodPick, Pick, Problem, query, Table, Tag, Text, thisMonth, useAction, useLoad, useMe,
   type Period,
 } from '../ui';
 
@@ -110,12 +110,14 @@ export function JournalsPage() {
   const [making, setMaking] = useState<'move' | 'entry'>();
   const [cancel, setCancel] = useState<Journal>();
   const [copy, setCopy] = useState<Journal>();
+  const [monthly, setMonthly] = useState(false);
   const { data, error, reload } = useLoad<Journal[]>(`journals?${query(period)}`);
   const accounts = useLoad<All>('accounts');
   const edit = can('money.accounts.edit');
   const done = () => { setMaking(undefined); setCopy(undefined); reload(); accounts.reload(); };
   return (
     <Page title="Journal entries" actions={edit && accounts.data && <>
+      <button onClick={() => setMonthly(true)}>Every month</button>
       <button onClick={() => setMaking('entry')}>Journal entry</button>
       <button className="primary" onClick={() => setMaking('move')}>Move money</button></>}>
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
@@ -134,6 +136,7 @@ export function JournalsPage() {
             {!row.cancelled && <button className="plain link" onClick={() => setCancel(row)}>Cancel</button>}</span> },
         ]} />
       )}
+      {monthly && <Dialog title="Entries that repeat every month" wide onClose={() => { setMonthly(false); done(); }}><RepeatingEntries /></Dialog>}
       {copy && accounts.data && <Dialog title="Journal entry" wide onClose={() => setCopy(undefined)}><EntryForm all={accounts.data} from={copy} onClose={() => setCopy(undefined)} onSaved={done} /></Dialog>}
       {making && accounts.data && <Dialog title={making === 'move' ? 'Move money' : 'Journal entry'} wide={making === 'entry'} onClose={() => setMaking(undefined)}>
         {making === 'move' ? <MoveForm all={accounts.data} onClose={() => setMaking(undefined)} onSaved={done} />
@@ -144,7 +147,24 @@ export function JournalsPage() {
     </Page>
   );
 }
-const side = (row: Journal, sign: 1 | -1) => row.lines.filter((line) => line.amount * sign > 0).map((line) => line.name).join(', ');
+interface Monthly { id: string; note: string; day: number; next_on: string; active: boolean; problem: string; lines: Journal['lines'] }
+
+function RepeatingEntries() {
+  const { data, error, reload } = useLoad<Monthly[]>('repeating-journals');
+  const { error: problem, run } = useAction();
+  if (!data) return <Loading error={error} />;
+  return <>
+    <p className="quiet">These enter themselves on their day, such as a loan that the bank takes every month. To add one, make a journal entry and tick “Repeat every month”.</p>
+    <Problem text={problem} />
+    <Table rows={data} rowKey={(row) => row.id} empty="Nothing repeats yet." columns={[
+      { title: 'Note', get: (row) => row.note, show: (row) => <>{row.note} {!row.active && <Tag tone="warn">Stopped</Tag>}{row.problem && <small>{row.problem}</small>}</> },
+      { title: 'To (debit)', get: (row) => side(row, 1) }, { title: 'From (credit)', get: (row) => side(row, -1) }, { title: 'Next on', get: (row) => (row.active ? row.next_on : null), kind: 'day' },
+      { title: 'Amount', get: (row) => row.lines.reduce((all, line) => all + Math.max(0, line.amount), 0), kind: 'money' },
+      { title: ' ', get: () => '', show: (row) => <button className="plain link" onClick={() => void run(async () => { await post(`repeating-journals/${row.id}/stop`); reload(); })}>{row.active ? 'Stop' : 'Remove'}</button> },
+    ]} /></>;
+}
+
+const side = (row: { lines: Journal['lines'] }, sign: 1 | -1) => row.lines.filter((line) => line.amount * sign > 0).map((line) => line.name).join(', ');
 
 /** The accounts that a person may choose, under their headings. */
 export function AccountPick({ label, value, onChange, accounts, groups, bare }: {
@@ -194,6 +214,7 @@ function EntryForm({ all, from, onClose, onSaved }: { all: All; from?: Journal; 
   const [rows, setRows] = useState<Row[]>(() => from?.lines.map((line) => ({ ...BLANK, account: line.account, debit: line.amount > 0 ? line.amount : null, credit: line.amount < 0 ? -line.amount : null })) ?? [BLANK, BLANK]);
   const [day, setDay] = useState(isoDay);
   const [note, setNote] = useState(from?.note ?? '');
+  const [repeat, setRepeat] = useState(false);
   const accounts = all.accounts.filter((one) => one.manual && one.active);
   const change = (place: number, part: Partial<Row>) => setRows(rows.map((row, i) => (i === place ? { ...row, ...part } : row)));
   const total = (key: 'debit' | 'credit') => rows.reduce((sum, row) => sum + (row[key] ?? 0), 0);
@@ -201,7 +222,9 @@ function EntryForm({ all, from, onClose, onSaved }: { all: All; from?: Journal; 
   return (
     <Form onCancel={onClose} save={async () => {
       if (apart) throw new Error('The debits and credits must be the same');
-      await post('journals', { id, day, note, lines: rows.filter((row) => row.account).map((row) => ({ account: row.account, amount: (row.debit ?? 0) - (row.credit ?? 0) })) });
+      const lines = rows.filter((row) => row.account).map((row) => ({ account: row.account, amount: (row.debit ?? 0) - (row.credit ?? 0) }));
+      await post('journals', { id, day, note, lines });
+      if (repeat) await post('repeating-journals', { id, note, lines, day: Number(day.slice(8)), after: day });
       onSaved();
     }}>
       <Text label="Date" type="date" value={day} onChange={setDay} max={isoDay()} required />
@@ -219,7 +242,8 @@ function EntryForm({ all, from, onClose, onSaved }: { all: All; from?: Journal; 
       </table></div>
       {apart !== 0 && <p className="quiet">{rupees(Math.abs(apart))} more {apart > 0 ? 'credit' : 'debit'} is needed.</p>}
       <div><button type="button" onClick={() => setRows([...rows, BLANK])}>Add line</button></div>
-      <Text label="Note" value={note} onChange={setNote} maxLength={300} />
+      <Text label="Note" value={note} onChange={setNote} maxLength={300} required={repeat} />
+      <label className="check"><input type="checkbox" checked={repeat} onChange={(event) => setRepeat(event.target.checked)} /> Repeat every month on this day</label>
     </Form>
   );
 }

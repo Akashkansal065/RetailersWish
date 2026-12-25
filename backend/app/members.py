@@ -30,6 +30,7 @@ class NewLevel(BaseModel):
     months: Months = 12  # 0 never ends
     item_id: UUID | None = None
     spend: Spend | None = None
+    points_percent: Annotated[int, Field(ge=0, le=1000)] = 100  # 200 is two points where others get one
 
 
 class LevelEdit(BaseModel):
@@ -37,13 +38,14 @@ class LevelEdit(BaseModel):
     months: Months = None
     item_id: UUID | None = None
     spend: Spend | None = None
+    points_percent: Annotated[int, Field(ge=0, le=1000)] = None
     active: bool = None
 
 
 @router.get("/api/member-levels")
 def levels(caller: Annotated[Caller, needs("billing.offers.view", "customers.list.view")]):
     return caller.db.execute(
-        "SELECT l.id, l.name, l.months, l.item_id, l.spend, l.active, i.name AS item, i.price, "
+        "SELECT l.id, l.name, l.months, l.item_id, l.spend, l.points_percent, l.active, i.name AS item, i.price, "
         "  (SELECT count(*) FROM parties p WHERE p.level_id = l.id AND p.active "
         "    AND (p.member_until IS NULL OR p.member_until >= %s)) AS members "
         "FROM member_levels l LEFT JOIN items i ON i.id = l.item_id ORDER BY l.name", (today(),)
@@ -65,8 +67,8 @@ def add_level(body: NewLevel, caller: Annotated[Caller, needs("billing.offers.ed
     check_item(caller, body.item_id)
     try:
         caller.db.execute(
-            "INSERT INTO member_levels (id, business_id, name, months, item_id, spend) VALUES (%s, %s, %s, %s, %s, %s)",
-            (body.id, caller.business_id, body.name, body.months, body.item_id, body.spend),
+            "INSERT INTO member_levels (id, business_id, name, months, item_id, spend, points_percent) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (body.id, caller.business_id, body.name, body.months, body.item_id, body.spend, body.points_percent),
         )
     except UniqueViolation:
         raise HTTPException(409, "There is already a level with this name") from None

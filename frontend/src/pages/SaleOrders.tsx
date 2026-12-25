@@ -47,7 +47,7 @@ async function billOrders(me: Me, ids: string[], mayExceed: boolean): Promise<{ 
       lines: bill, customer, place, payments: [], credits: [], points: null, offers: [], note: order.note, order: { id }, advance: 0,
       salesperson: order.salesperson_id ?? '', delivery: order.address ? { address: order.address, phone: order.phone, due: order.due } : null,
       goods: lines.map(({ item }) => ({ brand: item.brand, pack: item.pack, schedule: item.schedule })),
-    }, counter, data.business, me);
+    }, counter, data, me);
     if (customer.credit_left != null) customer.credit_left -= total;
     for (const line of lines) if (stock.get(line.item.id) != null) stock.set(line.item.id, stock.get(line.item.id)! - line.qty! - freeOf(line));
     made.push(order.number);

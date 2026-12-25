@@ -5,7 +5,7 @@ import type { Offer } from './offers';
 import { inside, roundOff, sum, taxOf, times } from './taxes';
 
 export interface CounterData {
-  business: Business; store: { id: string; name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string }; items: Item[]; customers: Customer[]; levels?: { id: string; name: string }[];
+  business: Business; store: { id: string; name: string; address: string; drug_licence?: string; pharmacist?: string; fssai?: string }; items: Item[]; customers: Customer[]; levels?: { id: string; name: string; points_percent?: number }[];
   salespeople?: { id: string; name: string }[]; offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
   price_lists?: PriceList[]; doctors?: Doctor[];
   last_seq: { year: string; seq: number };
@@ -93,17 +93,23 @@ export async function takeCounter(name: string, me: Me): Promise<Counter> {
   return counter;
 }
 
+/** After a clean start the numbers begin at 1 again. */
+const seriesOf = (counter: Counter, year: string, { cleaned_at }: Business) => `${counter.business_id}/${counter.code}/${year}${cleaned_at ? `/${cleaned_at}` : ''}`;
+
 export async function refreshData(counter: Counter): Promise<CounterData> {
   const data = await fetchFrom<CounterData>(`counter-data?code=${counter.code}`);
   await write(`data:${counter.business_id}`, data);
   // Never number below what the server already has, for example after the browser
   // was restored from an old backup.
-  const key = `${counter.business_id}/${counter.code}/${data.last_seq.year}`;
+  const key = seriesOf(counter, data.last_seq.year, data.business);
+  const waiting = (await billsIn('waiting')).filter((one) => one.business_id === counter.business_id && one.bill.counter === counter.code
+    && one.bill.number.split('/')[1] === data.last_seq.year && one.bill.at > (data.business.cleaned_at ?? '')).map((one) => one.bill.seq);
+  const last = Math.max(data.last_seq.seq, ...waiting);
   await transact<void>('sequences', 'readwrite', (tx) => {
     const store = tx.objectStore('sequences');
     const request = store.get(key);
     request.onsuccess = () => {
-      if ((request.result ?? 0) < data.last_seq.seq) store.put(data.last_seq.seq, key);
+      if ((request.result ?? 0) < last) store.put(last, key);
     };
   });
   return data;
@@ -135,7 +141,7 @@ export function totals(lines: Line[], interstate: boolean) {
  * Takes the next number and stores the bill in one step. Either both happen or
  * neither does, even with two tabs open or a power cut in the middle.
  */
-export function storeBill(draft: Draft, counter: Counter, business: Business, me: Me): Promise<StoredBill> {
+export function storeBill(draft: Draft, counter: Counter, { business, levels }: Pick<CounterData, 'business' | 'levels'>, me: Me): Promise<StoredBill> {
   const now = new Date();
   const year = financialYear(now);
   const interstate = Boolean(draft.place && draft.place !== business.state_code);
@@ -143,15 +149,18 @@ export function storeBill(draft: Draft, counter: Counter, business: Business, me
   const { customer } = draft;
   const paid = sum([...draft.payments, ...draft.credits].map((one) => one.amount)) + (draft.points?.amount ?? 0) + draft.advance;
   const due = customer?.credit_days != null && paid < total ? isoDay(customer.credit_days) : null;
+  // The server works out the same number in app/loyalty.py.
+  const level = customer?.level_id && (!customer.member_until || customer.member_until >= isoDay()) ? levels?.find((one) => one.id === customer.level_id) : undefined;
+  const earned = customer && business.point_spend ? Math.floor(((total - (draft.points?.amount ?? 0)) * (level?.points_percent ?? 100)) / (business.point_spend * 100)) : 0;
   return transact(['sequences', 'bills'], 'readwrite', (tx, done) => {
     const sequences = tx.objectStore('sequences');
-    const key = `${counter.business_id}/${counter.code}/${year}`;
+    const key = seriesOf(counter, year, business);
     const request = sequences.get(key);
     request.onsuccess = () => {
       const seq = (request.result ?? 0) + 1;
       const stored: StoredBill = {
         id: crypto.randomUUID(), business_id: counter.business_id, cashier: me.name, state: 'waiting',
-        earned: draft.customer && business.point_spend ? Math.floor((total - (draft.points?.amount ?? 0)) / business.point_spend) : 0,
+        earned,
         print: { address: customer?.address, licence: customer?.drug_licence, due, goods: draft.goods ?? [] },
         bill: {
           id: '', counter: counter.code, seq, number: `${counter.code}/${year}/${String(seq).padStart(6, '0')}`,

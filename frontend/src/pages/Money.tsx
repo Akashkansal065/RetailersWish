@@ -9,7 +9,7 @@ import { printOwnInvoice } from '../printing';
 import { gstinProblem } from '../gst';
 import { TdsDialog, TdsFields, type TdsKind, type TdsTaken } from './Tds';
 
-interface Expense { own_number: string | null; taxable: number | null; cgst: number | null; sgst: number | null; igst: number | null; tds: number | null; payee: string | null; id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string;
+interface Expense { shares: { store: string; amount: number }[] | null; own_number: string | null; taxable: number | null; cgst: number | null; sgst: number | null; igst: number | null; tds: number | null; payee: string | null; id: string; at: string; method: string; amount: number; category: string; note: string; by: string; cancelled: boolean; store: string;
   supplier: string | null; gstin: string | null; bill_number: string | null; bill_day: string | null; gst_bp: number | null; gst: number | null; claimed: boolean | null; reverse: boolean | null }
 const CATEGORIES = ['Rent', 'Salaries', 'Electricity', 'Transport', 'Packing', 'Repairs', 'Tea and snacks', 'Phone and internet', 'Cash taken by owner', 'Cash put in the bank'];
 
@@ -35,7 +35,7 @@ export function ExpensesPage() {
         <Table rows={data} rowKey={(row) => row.id} name="Expenses" total empty="No expenses in this period." columns={[
           { title: 'Date', get: (row) => row.at, kind: 'time' },
           { title: 'For', get: (row) => row.category, show: (row) => <>{row.category} {row.cancelled && <Tag tone="warn">Cancelled</Tag>}</> },
-          { title: 'Note', get: (row) => row.note, show: (row) => <>{row.note}{Boolean(row.tds) && <small>{rupees(row.tds)} income tax taken off, {row.payee}</small>}</> },
+          { title: 'Note', get: (row) => row.note, show: (row) => <>{row.note}{Boolean(row.tds) && <small>{rupees(row.tds)} income tax taken off, {row.payee}</small>}{row.shares && <small>Shared: {row.shares.map((one) => `${one.store} ${rupees(one.amount)}`).join(', ')}</small>}</> },
           ...(data.some((row) => row.supplier) ? [
             { title: 'Supplier bill', get: (row: Expense) => row.supplier && `${row.supplier}, ${row.bill_number}`, show: (row: Expense) => row.supplier && <>{row.supplier}<small>{row.bill_number}, {day(row.bill_day!)}</small></> },
             { title: 'GST', get: (row: Expense) => (row.cancelled ? 0 : row.gst), kind: 'money' as const, show: (row: Expense) => row.gst != null && <>{rupees(row.gst)}<small>{row.reverse ? 'You pay it to the government' : row.claimed ? 'Claimed back' : 'Not claimed'}</small></> },
@@ -73,6 +73,7 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   const [who, setWho] = useState('');
   const [account, setAccount] = useState('');
   const [tds, setTds] = useState<TdsTaken | null>(null);
+  const [shares, setShares] = useState<Share[] | null>(null);
   const { data: kinds } = useLoad<TdsKind[]>('tds-kinds');
   const { data: limits } = useLoad<ExpenseLimit[]>('expense-limits');
   const limit = limits?.find((one) => one.category.toLowerCase() === category.trim().toLowerCase());
@@ -82,7 +83,7 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   const moving = category === 'Cash taken by owner' || category === 'Cash put in the bank';
   return (
     <Form onCancel={onClose} save={async () => {
-      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null, day: method !== 'cash' && on !== isoDay() ? on : null, employee_id: moving ? null : who || null, account: method === 'cash' || moving ? null : account || null, tds: moving || who ? null : tds });
+      await post('expenses', { id, amount, category, method, note, tax: taxed && !moving ? { ...tax, gstin: tax.gstin || null } : null, day: method !== 'cash' && on !== isoDay() ? on : null, employee_id: moving ? null : who || null, account: method === 'cash' || moving ? null : account || null, tds: moving || who ? null : tds, shares: moving ? [] : sharesOf(shares, amount) });
       onSaved();
     }}>
       <Amount label="Amount" value={amount} onChange={setAmount} required autoFocus />
@@ -96,6 +97,7 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
       {limit && amount && limit.spent + amount > limit.amount && <div className="warning">With this, {limit.category} comes to {rupees(limit.spent + amount)} this month. You set a limit of {rupees(limit.amount)}.</div>}
       {method !== 'cash' && <Text label="Paid on" type="date" value={on} onChange={setOn} max={isoDay()} required />}
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
+      {!moving && <SharePick amount={amount} value={shares} onChange={setShares} />}
       {business && business.gst_scheme !== 'unregistered' && !moving && (
         <label className="check"><input type="checkbox" checked={taxed} onChange={(event) => setTaxed(event.target.checked)} />There is a GST bill for this</label>)}
       {taxed && !moving && <>
@@ -116,7 +118,32 @@ function ExpenseForm({ onSaved, onClose }: { onSaved: () => void; onClose: () =>
   );
 }
 
-interface Monthly { id: string; category: string; amount: number; method: string; note: string; day: number; next_on: string; store: string }
+interface Share { store_id: string; amount: number | null }
+
+function sharesOf(shares: Share[] | null, amount: number | null) {
+  const found = (shares ?? []).filter((one) => one.amount);
+  if (found.length && found.reduce((all, one) => all + one.amount!, 0) !== amount) throw new Error('The shares of the stores must add up to the amount');
+  return found;
+}
+
+/** Which stores bear a cost, such as the rent of a common godown. It starts with equal parts. */
+function SharePick({ amount, value, onChange }: { amount: number | null; value: Share[] | null; onChange: (shares: Share[] | null) => void }) {
+  const { me } = useMe();
+  if (me.stores.length < 2 || me.store_id) return null;
+  const equal = () => me.stores.map((one, place) => {
+    const part = Math.floor((amount ?? 0) / me.stores.length);
+    return { store_id: one.id, amount: place ? part : (amount ?? 0) - part * (me.stores.length - 1) };
+  });
+  const left = (amount ?? 0) - (value ?? []).reduce((all, one) => all + (one.amount ?? 0), 0);
+  return <>
+    <label className="check"><input type="checkbox" checked={Boolean(value)} disabled={!amount && !value} onChange={(event) => onChange(event.target.checked ? equal() : null)} />Several stores share this cost</label>
+    {value && <div className="grid">{me.stores.map((store, place) => <Amount key={store.id} label={store.name} value={value[place].amount} onChange={(part) => onChange(value.map((one, at) => (at === place ? { ...one, amount: part } : one)))} />)}</div>}
+    {value && left !== 0 && <p className="quiet">{left > 0 ? `${rupees(left)} is not shared out yet.` : `The shares are ${rupees(-left)} more than the amount.`} <button type="button" className="plain link" onClick={() => onChange(equal())}>Share it equally</button></p>}
+    {value && <p className="quiet">The money leaves the store that pays. “Profit by store” counts the shares.</p>}
+  </>;
+}
+
+interface Monthly { shared: number; id: string; category: string; amount: number; method: string; note: string; day: number; next_on: string; store: string }
 
 function Repeating({ edit }: { edit: boolean }) {
   const { several } = useMe();
@@ -128,7 +155,7 @@ function Repeating({ edit }: { edit: boolean }) {
     <p className="quiet">These enter themselves on their day. Only put things here that are always the same and always paid.</p>
     <Problem text={problem} />
     <Table rows={data} rowKey={(row) => row.id} empty="Nothing repeats yet." columns={[
-      { title: 'For', get: (row) => row.category, show: (row) => <>{row.category}<small>{row.note}</small></> }, { title: 'Next on', get: (row) => row.next_on, kind: 'day' },
+      { title: 'For', get: (row) => row.category, show: (row) => <>{row.category}<small>{row.note}</small>{row.shared > 0 && <small>Shared by {row.shared} stores</small>}</> }, { title: 'Next on', get: (row) => row.next_on, kind: 'day' },
       { title: 'Paid by', get: (row) => METHODS[row.method] }, ...(several ? [storeColumn] : []), { title: 'Amount', get: (row) => row.amount, kind: 'money' },
       { title: ' ', get: () => '', show: (row) => edit && <button className="plain link" onClick={() => void run(async () => { await post(`repeating-expenses/${row.id}/stop`); reload(); })}>Stop</button> },
     ]} />
@@ -143,8 +170,9 @@ function MonthlyForm({ onSaved }: { onSaved: () => void }) {
   const [method, setMethod] = useState('bank');
   const [note, setNote] = useState('');
   const [on, setOn] = useState<number | null>(1);
+  const [shares, setShares] = useState<Share[] | null>(null);
   return (
-    <Form label="Add" save={async () => { await post('repeating-expenses', { id, amount, category, method, note, day: on }); onSaved(); }}>
+    <Form label="Add" save={async () => { await post('repeating-expenses', { id, amount, category, method, note, day: on, shares: sharesOf(shares, amount) }); onSaved(); }}>
       <h3>Add one</h3>
       <Text label="For" value={category} onChange={setCategory} list="monthly" required maxLength={120} />
       <datalist id="monthly">{CATEGORIES.map((one) => <option key={one} value={one} />)}</datalist>
@@ -152,6 +180,7 @@ function MonthlyForm({ onSaved }: { onSaved: () => void }) {
       <Amount label="Day of the month" places={0} value={on} onChange={setOn} required hint="1 to 31. In a shorter month it is the last day." />
       <MethodPick value={method} onChange={setMethod} />
       <Text label="Note" value={note} onChange={setNote} maxLength={300} />
+      <SharePick amount={amount} value={shares} onChange={setShares} />
     </Form>
   );
 }

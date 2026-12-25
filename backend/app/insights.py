@@ -10,8 +10,9 @@ from pydantic import BaseModel, Field
 
 from app.core import Caller, between, day_start, every_store, needs, refuse_locked, today
 from app.documents import SALE_KINDS
-from app.fields import Note, Paise
+from app.fields import Gstin, Note, Paise
 from app.gstr2b import gst_match
+from app.registrations import chosen, registrations
 from app.reports import DAY, SALES, SIGN, dates, gst_figures
 
 router = APIRouter()
@@ -136,13 +137,14 @@ def signed(row: dict, sign: int = 1) -> dict:
 
 
 @router.get("/api/reports/gstr3b")
-def gstr3b(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")], by_portal: bool = False):
+def gstr3b(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")], by_portal: bool = False, gstin: str | None = None):
     """GSTR-3B by its own table numbers. Only a worksheet: the portal's figures decide."""
     if caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()["gst_scheme"] != "regular":
         raise HTTPException(409, "GSTR-3B is for a shop under the regular GST scheme")
+    own = chosen(caller, gstin)
     with every_store(caller):
-        figures = gst_figures(caller, start, end)
-        state = caller.db.execute("SELECT state_code FROM businesses").fetchone()["state_code"]
+        figures = gst_figures(caller, start, end, own)
+        state = (own or caller.db.execute("SELECT state_code FROM businesses").fetchone())["state_code"]
     signs = {"b2b": 1, "b2b_debits": 1, "b2b_returns": -1, "b2c_large": 1, "b2c_large_debits": 1,
              "b2c_large_returns": -1, "b2c": 1}
     out = [(row, signed(row, sign)) for part, sign in signs.items() for row in figures[part]]
@@ -163,12 +165,15 @@ def gstr3b(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.
     sales = sum(sums["taxable"] for _, sums in out)
     without = add(*(sums for row, sums in out if not row["gst_bp"]))["taxable"]
     back = caller.db.execute(
-        "SELECT id, day, cgst, sgst, igst, note FROM credit_reversals WHERE day BETWEEN %s AND %s ORDER BY day, id", (start, end)).fetchall()
+        "SELECT id, day, cgst, sgst, igst, note FROM credit_reversals WHERE day BETWEEN %(start)s AND %(end)s "
+        "AND (%(own)s::text IS NULL OR gstin = %(own)s OR (gstin IS NULL AND %(main)s)) ORDER BY day, id",
+        {"start": start, "end": end, "own": own and own["gstin"], "main": own and own["main"]}).fetchall()
     given_back = {"taxable": 0, **{tax: sum(row[tax] for row in back) for tax in TAXES}}
-    portal = on_portal(caller, start, end)
+    portal = on_portal(caller, start, end, own)
     if by_portal and portal:
         credit["other"] = {"taxable": credit["other"]["taxable"], **{tax: portal["claim"][tax] for tax in TAXES}}
     return {
+        "gstins": registrations(caller), "gstin": own and own["gstin"],
         "portal": portal, "given_back": given_back, "reversals": back,
         # Rule 42 in its simplest form: the share of the sales that had no GST.
         "share_without_gst": round(without * 10000 / sales) if sales > 0 and without > 0 else 0,
@@ -179,11 +184,11 @@ def gstr3b(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.
     }
 
 
-def on_portal(caller: Caller, start: date, end: date) -> dict | None:
+def on_portal(caller: Caller, start: date, end: date, own: dict | None) -> dict | None:
     """What GSTR-2B allows for a month whose file was added, by the shop's own decisions."""
     if start.day != 1 or (end + timedelta(days=1)).day != 1 or (start.year, start.month) != (end.year, end.month):
         return None
-    found = gst_match(caller, start)
+    found = gst_match(caller, start, own and own["gstin"])
     if start not in found["months"]:
         return None
     parts = {place: {tax: sum((-1 if row["kind"] == "credit" else 1) * row[tax] for row in found["rows"] if row["place"] == place)
@@ -198,6 +203,7 @@ class Reversal(BaseModel):
     sgst: Paise = 0
     igst: Paise = 0
     note: Annotated[Note, Field(min_length=1)]
+    gstin: Gstin | None = None  # whose return, when the business has several
 
 
 @router.post("/api/credit-reversals", status_code=204)
@@ -207,7 +213,8 @@ def give_back_credit(body: Reversal, caller: Annotated[Caller, needs("money.acco
         raise HTTPException(422, "Enter an amount")
     last = (body.day.replace(day=1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)
     refuse_locked(caller, last)
-    values = body.model_dump() | {"day": last, "business_id": caller.business_id, "user_id": caller.user_id}
+    own = chosen(caller, body.gstin)
+    values = body.model_dump() | {"day": last, "gstin": own and own["gstin"], "business_id": caller.business_id, "user_id": caller.user_id}
     caller.db.execute(
         f"INSERT INTO credit_reversals ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))}) ON CONFLICT (id) DO NOTHING",
         list(values.values()))
@@ -243,7 +250,7 @@ def settle(outward: dict, reverse: dict, credit: dict) -> dict:
 @router.get("/api/reports/cmp08")
 def cmp08(
     start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")],
-    rate_bp: Annotated[int, Query(ge=0, le=1000)] = 100, without_exempt: bool = False,
+    rate_bp: Annotated[int, Query(ge=0, le=1000)] = 100, without_exempt: bool = False, gstin: str | None = None,
 ):
     """The quarterly statement of a composition shop. Traders pay 1%, half CGST and half SGST, and
     not on exempt goods (rule 7 of the CGST Rules, as changed from 1 January 2018). Many such shops
@@ -251,14 +258,16 @@ def cmp08(
     if caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()["gst_scheme"] != "composition":
         raise HTTPException(409, "CMP-08 is for a shop under the composition scheme")
     first, last = between(start, end)
+    own = chosen(caller, gstin)
     with every_store(caller):
         found = caller.db.execute(
             f"SELECT coalesce(sum({SIGN} * l.total), 0)::bigint AS sales, "
             f"  coalesce(sum({SIGN} * l.total) FILTER (WHERE i.gst_bp > 0), 0)::bigint AS taxed "
             "FROM documents d JOIN document_lines l ON l.document_id = d.id JOIN items i ON i.id = l.item_id "
-            f"WHERE d.kind IN {SALE_KINDS} AND d.at >= %s AND d.at < %s", (first, last),
+            f"WHERE d.kind IN {SALE_KINDS} AND d.at >= %s AND d.at < %s AND (%s::uuid[] IS NULL OR d.store_id = ANY(%s::uuid[]))",
+            (first, last, own and own["stores"], own and own["stores"]),
         ).fetchone()
-        reverse = add(*(signed(row) for row in gst_figures(caller, start, end)["expenses"] if row["reverse"]))
+        reverse = add(*(signed(row) for row in gst_figures(caller, start, end, own)["expenses"] if row["reverse"]))
     half = max(found["taxed" if without_exempt else "sales"], 0) * rate_bp // 20000
-    return {**found, "cgst": half, "sgst": half, "reverse": reverse,
+    return {"gstins": registrations(caller), "gstin": own and own["gstin"], **found, "cgst": half, "sgst": half, "reverse": reverse,
             "to_pay": 2 * half + sum(reverse[tax] for tax in TAXES)}

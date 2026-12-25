@@ -347,7 +347,7 @@ def add_purchase_return(body: PurchaseReturn, caller: Edit):
     now = datetime.now(UTC)
     saved = documents.save(caller, {
         "id": body.id, "store_id": original["store_id"], "kind": "purchase_return",
-        "number": documents.next_number(caller, "DN", now), "at": now,
+        "number": documents.next_number(caller, "DN", now, original["store_id"]), "at": now,
         "party_id": original["party_id"], "party_name": original["party_name"],
         "party_gstin": original["party_gstin"], "gst_scheme": original["gst_scheme"],
         "original_id": original["id"], "supplier_ref": original["supplier_ref"],

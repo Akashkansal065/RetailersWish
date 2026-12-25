@@ -61,7 +61,13 @@ def saved_before(caller: Caller, document_id: UUID, request_hash: bytes) -> dict
     return row
 
 
-def next_number(caller: Caller, prefix: str, at: datetime) -> str:
+def next_number(caller: Caller, prefix: str, at: datetime, store: UUID | None = None) -> str:
+    """With a store it is a paper for the GST returns, and each state's GSTIN has a series of its own.
+    shortcut: two GSTINs in one state share a series, until a shop needs that."""
+    if store:
+        prefix += caller.db.execute(
+            "SELECT CASE WHEN t.gstin <> b.gstin AND t.state_code <> b.state_code THEN t.state_code ELSE '' END AS more "
+            "FROM store_tax t JOIN businesses b ON b.id = t.business_id WHERE t.id = %s", (store,)).fetchone()["more"] or ""
     year = financial_year(at)
     last = caller.db.execute(
         "INSERT INTO number_series (business_id, prefix, year, last) VALUES (%s, %s, %s, 1) "
@@ -128,11 +134,11 @@ def load(caller: Caller, document_id: UUID, *kinds: str) -> dict:
     document = caller.db.execute(
         "SELECT d.*, u.name AS made_by, o.number AS original_number, "
         "       q.name AS salesperson, w.number AS order_number, y.address AS delivery_address, "
-        "       s.name AS store, s.address AS store_address, coalesce(p.phone, '') AS party_phone, "
+        "       s.name AS store, coalesce(s.gstin, b.gstin) AS own_gstin, s.address AS store_address, coalesce(p.phone, '') AS party_phone, "
         "       s.drug_licence, s.pharmacist, s.fssai, coalesce(p.address, '') AS party_address, "
         "       coalesce(p.drug_licence, '') AS party_licence "
         "FROM documents d JOIN users u ON u.id = d.user_id JOIN stores s ON s.id = d.store_id "
-        "LEFT JOIN documents o ON o.id = d.original_id "
+        "JOIN businesses b ON b.id = d.business_id LEFT JOIN documents o ON o.id = d.original_id "
         "LEFT JOIN salespeople q ON q.id = d.salesperson_id "
         "LEFT JOIN sale_orders w ON w.id = d.sale_order_id "
         "LEFT JOIN deliveries y ON y.document_id = d.id LEFT JOIN parties p ON p.id = d.party_id "

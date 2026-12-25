@@ -11,6 +11,7 @@ a provider's sandbox before anything real.
 import base64
 import json
 import os
+import re
 from datetime import date
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -72,13 +73,18 @@ def problem(answer: dict) -> Refused:
                    or "it gave no reason")
 
 
-def sign_in(caller: Caller) -> tuple[str, dict, bytes]:
-    """The address, the headers for the next calls, and the key that seals them."""
+def login_names(caller: Caller, gstin: str | None) -> tuple[str, str]:
+    main = caller.db.execute("SELECT gstin FROM businesses").fetchone()["gstin"]
+    more = "" if gstin == main else f":{gstin}"
+    return f"einvoice.username{more}", f"einvoice.password{more}"
+
+
+def sign_in(caller: Caller, gstin: str | None) -> tuple[str, dict, bytes]:
+    """The address, the headers for the next calls, and the key that seals them. Each GSTIN has its own login."""
     service = vault.load(caller.db, *SERVICE)
     if not service:
         raise HTTPException(409, "Sending straight to the government is not set up in this service yet")
-    login = vault.load_shop(caller.db, caller.business_id, "einvoice.username", "einvoice.password")
-    gstin = caller.db.execute("SELECT gstin FROM businesses").fetchone()["gstin"]
+    login = vault.load_shop(caller.db, caller.business_id, *login_names(caller, gstin))
     if not login or not gstin:
         raise HTTPException(409, "First enter the GSTIN, and the e-invoice login under Business, Connections")
     address, client_id, client_secret, public_key = service
@@ -104,13 +110,34 @@ def result(answer: dict, key: bytes) -> dict:
     return json.loads(open_up(key, answer["Data"]))
 
 
+STATUS = {"ACT": "Active", "CNL": "Cancelled", "INA": "Not active", "PRO": "Provisional", "SUS": "Suspended"}
+
+
+def look_up(caller: Caller, gstin: str) -> dict:
+    """Who a GSTIN belongs to, as the government has it. Any of the shop's own logins will do."""
+    ours = caller.db.execute("SELECT gstin FROM businesses").fetchone()["gstin"]
+    address, headers, key = sign_in(caller, ours)
+    found = result(call(address, f"eivital/v1.04/Master/gstin/{gstin}", headers), key)
+
+    def text(name: str) -> str:
+        return " ".join(str(found.get(name) or "").split())
+    return {
+        "name": (text("TradeName") or text("LegalName"))[:120], "legal_name": text("LegalName")[:120],
+        "address": ", ".join(one for one in map(text, ("AddrBno", "AddrFlno", "AddrBnm", "AddrSt")) if one)[:500],
+        "city": text("AddrLoc")[:50], "pincode": code if re.fullmatch(r"[1-9]\d{5}", code := text("AddrPncd")) else "",
+        "status": STATUS.get(text("Status"), text("Status")), "active": text("Status") == "ACT",
+        # A shop under the composition scheme charges no GST, so there is none to claim.
+        "composition": text("TxpType") == "COM",
+    }
+
+
 def as_day(text: str) -> date:
     return date.fromisoformat(str(text)[:10])
 
 
 def register(caller: Caller, invoice: dict) -> dict:
     """The number and the signed QR code of an e-invoice."""
-    address, headers, key = sign_in(caller)
+    address, headers, key = sign_in(caller, invoice["SellerDtls"]["Gstin"])
     answer = call(address, "eicore/v1.03/Invoice", headers, {"Data": seal(key, json.dumps(invoice).encode())})
     already = next((
         one["Desc"]["Irn"] for one in answer.get("InfoDtls") or []
@@ -123,8 +150,8 @@ def register(caller: Caller, invoice: dict) -> dict:
             "qr": found["SignedQRCode"]}
 
 
-def eway(caller: Caller, irn: str, trip: dict) -> dict:
-    address, headers, key = sign_in(caller)
+def eway(caller: Caller, gstin: str, irn: str, trip: dict) -> dict:
+    address, headers, key = sign_in(caller, gstin)
     found = result(call(address, "eiewb/v1.03/ewaybill", headers, {
         "Data": seal(key, json.dumps({"Irn": irn, **trip}).encode())}), key)
     till = found.get("EwbValidTill")

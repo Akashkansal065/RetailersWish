@@ -334,7 +334,7 @@ SECTIONS = [
      f"WHERE {same('r.phone', 'r.patient')} ORDER BY d.at DESC LIMIT 1000"),
      "The Drugs Rules ask for a record of prescription medicines"),
     ("Employee record", "staff.employees.view",
-     ("SELECT e.name AS \"Name\", e.phone AS \"Phone\", e.title AS \"Work\", e.joined AS \"Joined\", e.left_on AS \"Left\" "
+     ("SELECT e.name AS \"Name\", e.phone AS \"Phone\", e.title AS \"Work\", e.joined AS \"Joined\", e.left_on AS \"Left\", e.device_number AS \"Number on the fingerprint device\" "
      f"FROM employees e WHERE e.erased_at IS NULL AND {same('e.phone', 'e.name')} ORDER BY e.name"),
      "For attendance, wages, PF and ESI"),
     ("Salaries", "staff.salaries.view",

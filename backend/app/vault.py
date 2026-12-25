@@ -117,6 +117,19 @@ KEYS = {
             "gsp.public_key": "The government's public key (PEM)",
         },
     },
+    "gst": {
+        "label": "GST returns (GSP)",
+        "about": "Fetches GSTR-2B for the shops, after a code from the portal. The addresses hold the provider's version "
+                 "numbers, such as https://gsp.example/taxpayerapi/v1.0 and https://gsp.example/taxpayerapi/v4.1/returns. "
+                 "Try it with the provider's sandbox first.",
+        "keys": {
+            "gst.sign_in_address": "Address for signing in",
+            "gst.returns_address": "Address for returns",
+            "gst.client_id": "Client ID",
+            "gst.client_secret": "Client secret",
+            "gst.public_key": "The GST portal's public key or certificate (PEM)",
+        },
+    },
 }
 # The keys of a shop's own accounts. The shop sets these itself.
 SHOP_KEYS = {
@@ -143,7 +156,7 @@ NAMES = frozenset(name for group in KEYS.values() for name in group["keys"])
 # Not secret, so the panel may show them in full.
 PUBLIC = frozenset({
     "razorpay.key_id", "smtp.host", "smtp.port", "smtp.username", "smtp.from", "msg91.template_id",
-    "google.client_id",
+    "google.client_id", "gst.sign_in_address", "gst.returns_address",
 })
 
 
@@ -163,7 +176,7 @@ def of_shop(business: UUID, name: str) -> str:
 
 def load_shop(db: Connection, business: UUID, *names: str) -> list[str] | None:
     """These keys of the shop in plain text, or None when one is missing."""
-    assert SHOP_NAMES.issuperset(names)
+    assert SHOP_NAMES.issuperset(name.partition(":")[0] for name in names)  # a login of one GSTIN has it behind a colon
     sealed = {row["name"]: row["value"] for row in db.execute(
         "SELECT name, value FROM shop_keys WHERE business_id = %s AND name = ANY(%s)", (business, list(names)),
     )}

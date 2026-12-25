@@ -172,6 +172,18 @@ def planned(caller: Caller, now: date, end: date) -> list[dict]:
     return found
 
 
+def repeating(caller: Caller, now: date, end: date, money: set[str]) -> list[dict]:
+    """Journal entries that enter themselves every month and move money, such as a loan instalment."""
+    found = []
+    for row in caller.db.execute("SELECT note, lines, day, next_on FROM repeating_journals WHERE active"):
+        amount = sum(line["amount"] for line in row["lines"] if line["account"] in money)
+        day = row["next_on"]
+        while amount and day <= end:
+            found.append({"day": max(day, now), "kind": "plan", "name": row["note"], "amount": amount})
+            day = next_time(row["day"], day)
+    return found
+
+
 @router.get("/api/forecast")
 def forecast(caller: Annotated[Caller, needs("money.forecast.view")], weeks: Annotated[int, Query(ge=4, le=13)] = 8):
     now = today()
@@ -179,10 +191,8 @@ def forecast(caller: Annotated[Caller, needs("money.forecast.view")], weeks: Ann
     with every_store(caller):
         known = all_accounts(caller)
         amounts = balances(caller, day_start(now + timedelta(days=1)))
-        money = [
-            {"name": known[code]["name"], "amount": amount} for code, amount in amounts.items()
-            if known[code]["group"] == "bank" or code in ("upi", "card")
-        ]
+        ours = {code for code, one in known.items() if one["group"] == "bank" or code in ("upi", "card")}
+        money = [{"name": known[code]["name"], "amount": amount} for code, amount in amounts.items() if code in ours]
         cheques = caller.db.execute(CHEQUES).fetchall()
         promised: dict[UUID, int] = {}
         dated = []
@@ -194,7 +204,7 @@ def forecast(caller: Annotated[Caller, needs("money.forecast.view")], weeks: Ann
         parts, late_parts = instalments(caller, now, promised)
         dues, late, undated = expected_dues(caller, now, promised)
         late += late_parts
-        dated += parts + dues + gst_due(caller, now, end) + planned(caller, now, end)
+        dated += parts + dues + gst_due(caller, now, end) + planned(caller, now, end) + repeating(caller, now, end, ours)
         pace = usual_pace(caller, now)
         expenses = usual_expenses(caller, now, end)
     balance = start = sum(one["amount"] for one in money)

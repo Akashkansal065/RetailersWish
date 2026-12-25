@@ -6,7 +6,7 @@ import { Amount, Confirm, Form, Loading, Page, Problem, Table, Tag, Text, useAct
 interface Key { name: string; label: string; hint: string | null }
 interface Settings { wa_language: string; wa_bill: string; wa_due: string; wa_due_days: number; wa_refill: string; wa_statement: string }
 interface Data {
-  services: { id: 'razorpay' | 'whatsapp' | 'einvoice'; label: string; about: string; keys: Key[] }[]; messages: Settings;
+  services: { id: 'razorpay' | 'whatsapp' | 'einvoice'; gstin?: string; label: string; about: string; keys: Key[] }[]; messages: Settings;
   texts: Record<'bill' | 'due' | 'refill' | 'statement', string>; einvoice_ready: boolean; sent: { kind: string; sent: number; failed: number; problem: string | null }[];
 }
 const KINDS: Record<string, string> = { bill: 'Bills', due: 'Overdue dues', refill: 'Refill reminders', summary: 'Evening emails', statement: 'Monthly accounts' };
@@ -22,10 +22,10 @@ export function ConnectionsPage() {
       {!data ? <Loading error={error} /> : <>
         {data.services.map((service) => {
           const whole = service.keys.every((key) => key.hint);
-          return <div className="card narrow" key={service.id}><h2>{service.label} {whole && <Tag tone="good">Set up</Tag>}</h2><p>{service.about}</p>
+          return <div className="card narrow" key={service.id + (service.gstin ?? '')}><h2>{service.label} {whole && <Tag tone="good">Set up</Tag>}</h2><p>{service.about}</p>
             {service.id === 'einvoice' && !data.einvoice_ready && <p className="quiet">This service has no link to the government yet, so for now save the file under “E-invoices” and upload it. You can enter the login already.</p>}
             {service.keys.map((key) => <KeyRow key={key.name} one={key} edit={edit} onSaved={reload} onDelete={() => setGone(key)} />)}
-            {edit && whole && (service.id !== 'einvoice' || data.einvoice_ready) && <Check id={service.id} />}
+            {edit && whole && (service.id !== 'einvoice' || data.einvoice_ready) && <Check id={`${service.id}${service.gstin ? `?gstin=${service.gstin}` : ''}`} />}
             {service.id === 'whatsapp' && whole && <Messages key={JSON.stringify(data.messages)} now={data.messages} texts={data.texts} medical={me.medical} edit={edit} onSaved={reload} />}
           </div>;
         })}

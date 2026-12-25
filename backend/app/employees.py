@@ -21,6 +21,7 @@ EditPay = Annotated[Caller, needs("staff.salaries.edit")]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)]
 WeekDay = Annotated[int, Field(ge=0, le=6)]
 LeaveDays = Annotated[int, Field(ge=0, le=366)]
+DeviceNumber = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9]{0,20}$")]  # on the fingerprint device
 Month = Annotated[str, StringConstraints(pattern=r"^20[0-9]{2}-(0[1-9]|1[0-2])$")]
 
 
@@ -40,6 +41,8 @@ def find_employee(caller: Caller, employee_id: UUID) -> dict:
 
 # ---- The list ----
 
+SAME_NUMBER = "Someone else already has this number on the fingerprint device"
+
 
 class NewEmployee(BaseModel):
     id: UUID
@@ -53,6 +56,7 @@ class NewEmployee(BaseModel):
     leave_carry: LeaveDays = 0
     leave_brought: LeaveDays = 0
     off_work: Literal["nothing", "pay", "leave"] = "nothing"
+    device_number: DeviceNumber = ""
 
 
 class EmployeeEdit(BaseModel):
@@ -67,6 +71,7 @@ class EmployeeEdit(BaseModel):
     leave_carry: LeaveDays = None
     leave_brought: LeaveDays = None
     off_work: Literal["nothing", "pay", "leave"] = None
+    device_number: DeviceNumber = None
 
 
 @router.get("/api/employees")
@@ -74,7 +79,7 @@ def employees(caller: Annotated[Caller, needs(
     "staff.employees.view", "staff.attendance.view", "staff.advances.view", "staff.salaries.view",
 )]):
     return caller.db.execute(
-        "SELECT e.id, e.name, e.phone, e.title, e.joined, e.left_on, e.weekly_off, e.leave_days, "
+        "SELECT e.id, e.name, e.phone, e.title, e.joined, e.left_on, e.weekly_off, e.leave_days, e.device_number, "
         "       e.store_id, s.name AS store "
         "FROM employees e JOIN stores s ON s.id = e.store_id "
         "ORDER BY e.left_on IS NOT NULL, e.name, e.id"
@@ -88,10 +93,13 @@ def add_employee(body: NewEmployee, caller: EditPeople):
         return
     refuse_other_store(caller, body.store_id)
     values = {"business_id": caller.business_id, **body.model_dump()}
-    caller.db.execute(
-        f"INSERT INTO employees ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
-        list(values.values()),
-    )
+    try:
+        caller.db.execute(
+            f"INSERT INTO employees ({', '.join(values)}) VALUES ({', '.join(['%s'] * len(values))})",
+            list(values.values()),
+        )
+    except UniqueViolation:
+        raise HTTPException(409, SAME_NUMBER) from None
 
 
 @router.patch("/api/employees/{employee_id}", status_code=204)
@@ -104,6 +112,8 @@ def edit_employee(employee_id: UUID, body: EmployeeEdit, caller: EditPeople):
         update(caller, "employees", employee_id, body)
     except CheckViolation:
         raise HTTPException(422, "The last day cannot be before the first day") from None
+    except UniqueViolation:
+        raise HTTPException(409, SAME_NUMBER) from None
     close_logins(caller)
 
 

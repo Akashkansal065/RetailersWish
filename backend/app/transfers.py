@@ -1,7 +1,9 @@
 """Moving stock from one store to another.
 
 Sending takes the stock out of the first store. Receiving puts what arrived into
-the second. Both belong to one GSTIN, so no tax is charged.
+the second. Between stores of one GSTIN no tax is charged. Between two GSTINs the law sees a
+sale (Schedule I of the CGST Act), so the transfer is an invoice with GST on the cost of the goods.
+The receiving store can claim that GST in full, which is why the cost will do as the value (rule 28).
 """
 
 from datetime import UTC, date, datetime
@@ -12,9 +14,22 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app import stock
-from app.core import Caller, between, every_store, fingerprint, lock, needs, one_store
+from app.core import (
+    IST,
+    Caller,
+    between,
+    every_store,
+    fingerprint,
+    lock,
+    needs,
+    one_store,
+    refuse_locked,
+    today,
+)
 from app.documents import next_number
 from app.fields import Note, Qty
+from app.registrations import of_store
+from app.taxes import Tax, on_top, times
 
 router = APIRouter()
 
@@ -37,7 +52,7 @@ class Transfer(BaseModel):
 
 LISTING = (
     "SELECT t.id, t.number, t.at, t.note, t.from_store, t.to_store, f.name AS from_name, "
-    "       o.name AS to_name, u.name AS sent_by, r.at AS ended_at, r.note AS ended_note, "
+    "       o.name AS to_name, t.gstin, t.to_gstin, u.name AS sent_by, r.at AS ended_at, r.note AS ended_note, "
     "       e.name AS ended_by, "
     "       CASE WHEN r.transfer_id IS NULL THEN 'on_the_way' "
     "            WHEN r.cancelled THEN 'cancelled' ELSE 'received' END AS state, "
@@ -65,13 +80,18 @@ def transfer(transfer_id: UUID, caller: See):
     if not found:
         raise HTTPException(404, "Not found")
     found["lines"] = caller.db.execute(
-        "SELECT l.line, l.item_id, l.name, l.hsn, l.unit, l.qty, l.cost, g.qty AS received "
+        "SELECT l.line, l.item_id, l.name, l.hsn, l.unit, l.qty, l.cost, g.qty AS received, "
+        "  l.gst_bp, l.taxable, l.cgst, l.sgst, l.igst "
         "FROM transfer_lines l LEFT JOIN transfer_receipt_lines g USING (transfer_id, line) "
         "WHERE l.transfer_id = %s ORDER BY l.line", (transfer_id,),
     ).fetchall()
     if not caller.can("items.cost.view"):
         for line in found["lines"]:
-            del line["cost"]
+            for part in ("cost", "gst_bp", *Tax._fields):
+                del line[part]
+    found["codes"] = caller.db.execute(
+        "SELECT * FROM (SELECT DISTINCT ON (kind) kind, number, ack, day, qr FROM document_codes "
+        "  WHERE transfer_id = %s ORDER BY kind, seq DESC) c WHERE number <> ''", (transfer_id,)).fetchall()
     return found
 
 
@@ -101,7 +121,7 @@ def send(body: Transfer, caller: Edit):
         raise HTTPException(404, "No such store")
     items = {
         row["id"]: row for row in caller.db.execute(
-            f"SELECT i.id, i.name, i.hsn, i.unit, {stock.AVERAGE} AS cost FROM items i WHERE NOT i.is_service AND id = ANY(%s)",
+            f"SELECT i.id, i.name, i.hsn, i.unit, i.gst_bp, {stock.AVERAGE} AS cost FROM items i WHERE NOT i.is_service AND id = ANY(%s)",
             ([line.item_id for line in body.lines],),
         )
     }
@@ -112,26 +132,45 @@ def send(body: Transfer, caller: Edit):
         (body.request_id, store, body.to_store),
     ).fetchone():
         raise HTTPException(404, "These stores have no such request")
-    number = next_number(caller, "T", datetime.now(UTC))
+    taxed, taxes = gst_between(caller, store, body, items)
+    number = next_number(caller, "TI", datetime.now(UTC), store) if taxed else next_number(caller, "T", datetime.now(UTC))
     caller.db.execute(
         "INSERT INTO transfers "
-        "(id, business_id, number, from_store, to_store, note, user_id, request_hash, request_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "(id, business_id, number, from_store, to_store, note, user_id, request_hash, request_id, gstin, to_gstin) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (body.id, caller.business_id, number, store, body.to_store, body.note, caller.user_id,
-         request_hash, body.request_id),
+         request_hash, body.request_id, *(taxed or (None, None))),
     )
     with caller.db.cursor() as cursor:
         cursor.executemany(
-            "INSERT INTO transfer_lines VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            "INSERT INTO transfer_lines VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             [
                 (caller.business_id, body.id, place, line.item_id, item["name"], item["hsn"],
-                 item["unit"], line.qty, item["cost"])
+                 item["unit"], line.qty, item["cost"], item["gst_bp"] if taxed else 0, *taxes[place - 1])
                 for place, line in enumerate(body.lines, start=1)
                 for item in [items[line.item_id]]
             ],
         )
     move_all(caller, store, body.id, "transfer_out", [(one.item_id, -one.qty) for one in body.lines])
     return {"id": body.id, "number": number}
+
+
+def gst_between(caller: Caller, store: UUID, body: Transfer, items: dict) -> tuple[tuple[str, str] | None, list[Tax]]:
+    """The two GSTINs when they differ, and the GST of each line."""
+    here, there = of_store(caller, store), of_store(caller, body.to_store)
+    none = [Tax(0, 0, 0, 0)] * len(body.lines)
+    if here["gstin"] == there["gstin"]:
+        return None, none
+    away = here["state_code"] != there["state_code"]
+    if caller.db.execute("SELECT gst_scheme FROM businesses").fetchone()["gst_scheme"] != "regular":
+        if away:
+            raise HTTPException(422, "Under the composition scheme goods may not be sold or sent to another state")
+        return None, none
+    refuse_locked(caller, today())
+    if unknown := [items[line.item_id]["name"] for line in body.lines if items[line.item_id]["cost"] is None]:
+        raise HTTPException(422, f"The two stores have different GSTINs, so this needs a tax invoice. Enter the cost first of {', '.join(unknown[:5])}")
+    return (here["gstin"], there["gstin"]), [
+        on_top(times(items[line.item_id]["cost"], line.qty), items[line.item_id]["gst_bp"], away) for line in body.lines]
 
 
 class ReceivedLine(BaseModel):
@@ -191,6 +230,13 @@ def cancel(transfer_id: UUID, caller: Edit):
     found = open_transfer(caller, transfer_id)
     if caller.store and caller.store != found["from_store"]:
         raise HTTPException(403, f"Only {found['from_name']} can cancel this transfer")
+    if found["gstin"]:
+        sent = found["at"].astimezone(IST).date()
+        if (sent.year, sent.month) != (today().year, today().month):
+            raise HTTPException(409, "This invoice belongs to an earlier month, whose GST return may be filed. Receive the goods, and then send them back.")
+        refuse_locked(caller, sent)
+        if any(code["kind"] == "einvoice" for code in found["codes"]):
+            raise HTTPException(409, "It has an e-invoice. Cancel that on the portal and take its number out here first, or receive the goods and send them back.")
     finish(caller, transfer_id, True, "")
     move_all(caller, found["from_store"], transfer_id, "transfer_in",
              [(line["item_id"], line["qty"]) for line in found["lines"]])

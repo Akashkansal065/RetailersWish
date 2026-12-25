@@ -8,7 +8,7 @@ import { LateInterest } from './SellingMore';
 
 // ---- Member levels, shown on the Offers page ----
 
-export interface Level { id: string; name: string; months: number; item_id: string | null; item: string | null; price: number | null; active: boolean; members: number; spend: number | null }
+export interface Level { id: string; name: string; months: number; item_id: string | null; item: string | null; price: number | null; active: boolean; members: number; spend: number | null; points_percent: number }
 
 export function LevelsDialog({ items, onClose }: { items: Item[]; onClose: () => void }) {
   const { can } = useMe();
@@ -23,6 +23,7 @@ export function LevelsDialog({ items, onClose }: { items: Item[]; onClose: () =>
         { title: 'Lasts', get: (row) => (row.months ? `${row.months} months` : 'Always') },
         { title: 'Sold as', get: (row) => row.item, show: (row) => (row.item ? <>{row.item}<small>{rupees(row.price)}</small></> : 'Not sold') },
         { title: 'Comes by itself from', get: (row) => row.spend, kind: 'money' },
+        { title: 'Points', get: (row) => `${row.points_percent / 100} ×` },
         { title: 'Members', get: (row) => row.members, kind: 'count' },
       ]} />}
       {edit && <button className="primary" onClick={() => setOpen('new')}>Add level</button>}
@@ -39,16 +40,18 @@ function LevelForm({ level, items, onClose, onSaved }: { level?: Level; items: I
   const [item, setItem] = useState(level?.item_id ?? '');
   const [active, setActive] = useState(level?.active ?? true);
   const [spend, setSpend] = useState<number | null>(level?.spend ?? null);
+  const [points, setPoints] = useState<number | null>(level?.points_percent ?? 100);
   const services = items.filter((one) => one.is_service);
   return (
     <Form onCancel={onClose} save={async () => {
-      const body = { name, months: months ?? 0, item_id: item || null, spend };
+      const body = { name, months: months ?? 0, item_id: item || null, spend, points_percent: points ?? 100 };
       await (level ? patch(`member-levels/${id}`, { ...body, active }) : post('member-levels', { ...body, id }));
       onSaved();
     }}>
       <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus placeholder="Gold" />
       <Amount label="Lasts (months)" places={0} value={months} onChange={setMonths} max={120} hint="0 never ends" />
       <Amount label="Comes by itself when they buy for" value={spend} onChange={setSpend} hint="In 12 months, with GST. Empty means it does not. A level that was paid for is never replaced." />
+      <Amount label="Loyalty points, times the usual" value={points} onChange={setPoints} max={10} hint="2 gives two points where others get one. 0 gives none." />
       <Pick label="Sold as this service" value={item} onChange={setItem} options={[['', 'It is not sold'], ...services.map((one): [string, string] => [one.id, `${one.name}, ${rupees(one.price)}`])]} />
       <p className="quiet">For a paid membership, first add an item such as “Gold card” and tick that it is a service. A bill with it, for a chosen customer, starts the membership or makes it longer. If you take a membership back, change the customer’s level yourself.</p>
       {level && <label className="check"><input type="checkbox" checked={active} onChange={(event) => setActive(event.target.checked)} /> New members can join</label>}
