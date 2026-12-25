@@ -21,9 +21,10 @@ from fastapi import APIRouter, HTTPException
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, StringConstraints
 
+from app import approvals
 from app.core import Caller, every_store, lock, needs, today, update
 from app.fields import Paise
-from app.taxes import divide
+from app.taxes import divide, rupees
 
 router = APIRouter()
 
@@ -277,6 +278,39 @@ def own_batch(item: dict, batch: "NewBatch | None", never_after: date | None = N
     return batch
 
 
+def limits(caller: Caller) -> dict:
+    return caller.db.execute("SELECT correction_limit, price_cut_limit FROM businesses").fetchone()
+
+
+def approve_loss(caller: Caller, kind: str, body: BaseModel, worth: int, text: str, store: UUID,
+                 reason: str = "", target: UUID | None = None) -> None:
+    """Goods that just disappear need a second person from the owner's limit on. They are
+    counted at the selling price, which everyone in the shop knows."""
+    limit = limits(caller)["correction_limit"]
+    if limit is not None and worth > limit:
+        text = f"{text}, worth {rupees(worth)}" + (f". Reason: {reason}" if reason else "")
+        approvals.require(caller, kind, body, text, worth, target, store)
+
+
+def approve_cuts(caller: Caller, kind: str | None, body: BaseModel | None, changes: list[tuple[str, int, int]],
+                 target: UUID | None = None) -> None:
+    """The same for prices, given as name, old and new. An import (no kind) is a file, which
+    cannot wait for an approval."""
+    limit = limits(caller)["price_cut_limit"]
+    if limit is None or caller.can(approvals.SAY_YES):
+        return
+    deep = [(name, old, new) for name, old, new in changes if new * 100 < old * (100 - limit)]
+    if not deep:
+        return
+    if not kind:
+        raise HTTPException(403, f"This cuts {len(deep)} prices by more than {limit}%, the first is {deep[0][0]}. "
+                                 "Someone who may approve that has to import the file.")
+    shown = "; ".join(f"{name} from {rupees(old)} to {rupees(new)}" for name, old, new in deep[:5])
+    more = f"; and {len(deep) - 5} more" if len(deep) > 5 else ""
+    approvals.require(caller, kind, body, f"Lower the price of {shown}{more}",
+                      sum(old - new for _, old, new in deep), target)
+
+
 class NewBatch(BaseModel):
     number: BatchNumber
     expires: date | None = None
@@ -367,9 +401,16 @@ class BatchEdit(BaseModel):
 
 
 @router.patch("/api/batches/{batch_id}", status_code=204)
+@approvals.guarded("batch", "stock.batches.edit", "batch_id")
 def edit_batch(
     batch_id: UUID, body: BatchEdit, caller: Annotated[Caller, needs("stock.batches.edit")]
 ):
+    row = caller.db.execute(
+        "SELECT i.name, b.number, i.price AS usual, coalesce(b.price, i.price) AS price "
+        "FROM batches b JOIN items i ON i.id = b.item_id WHERE b.id = %s", (batch_id,)).fetchone()
+    if row and "price" in body.model_fields_set:
+        new = row["usual"] if body.price is None else body.price
+        approve_cuts(caller, "batch", body, [(f"{row['name']}, batch {row['number']}", row["price"], new)], batch_id)
     try:
         update(caller, "batches", batch_id, body)
     except UniqueViolation:

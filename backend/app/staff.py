@@ -55,7 +55,7 @@ UpiId = Annotated[str, StringConstraints(
 )]
 
 
-# In the Edit models a field may be left out. Only gstin and usual_credit may be sent as null.
+# In the Edit models a field may be left out, but only gstin, usual_credit and the approval limits may be sent as null.
 Terms = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 
 
@@ -68,6 +68,10 @@ class BusinessEdit(BaseModel):
     bill_footer: Note = None
     discount_limit: Annotated[int, Field(ge=0, le=100)] = None
     credit_days: Annotated[int, Field(ge=0, le=3650)] = None
+    # From here on a second person has to approve. Null is never.
+    return_limit: Paise | None = None
+    correction_limit: Paise | None = None
+    price_cut_limit: Annotated[int, Field(ge=0, le=100)] | None = None
     point_spend: Annotated[int, Field(ge=0, le=10_000_000)] = None
     point_value: Annotated[int, Field(gt=0, le=1_000_000)] = None
     upi_id: UpiId = None
@@ -99,6 +103,7 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
         "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, "
         "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
+        "       return_limit, correction_limit, price_cut_limit, "
         "       let_go_limit, usual_credit, overdue_ignore, stock_check, hsn_digits, point_days, late_bp, late_free, late_marks, quote_terms, order_terms, "
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
         "FROM businesses"

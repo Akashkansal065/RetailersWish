@@ -10,10 +10,22 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg.errors import CheckViolation, UniqueViolation
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError
 
+from app import approvals
 from app.core import Caller, every_store, lock, needs, one_store, update
 from app.fields import Name, Note, Paise, Qty
 from app.sheets import MAX_ROWS, cell, read_file, read_rows
-from app.stock import AVERAGE, HELD, KIT_PARTS, Move, NewBatch, batch_for, enter
+from app.stock import (
+    AVERAGE,
+    HELD,
+    KIT_PARTS,
+    Move,
+    NewBatch,
+    approve_cuts,
+    approve_loss,
+    batch_for,
+    enter,
+)
+from app.taxes import times
 
 router = APIRouter()
 
@@ -270,10 +282,18 @@ class StyleEdit(BaseModel):
 
 
 @router.patch("/api/styles", status_code=204)
+@approvals.guarded("style", "items.list.edit")
 def edit_style(body: StyleEdit, caller: EditItems):
     values = body.model_dump(exclude_unset=True, exclude={"style"})
     if not values:
         return
+    if body.price is not None:
+        approve_cuts(caller, "style", body, [
+            (row["name"], row["price"], body.price) for row in caller.db.execute(
+                "SELECT name, price FROM items WHERE style <> '' AND lower(style) = lower(%s) ORDER BY name",
+                (body.style,),
+            )
+        ])
     done = caller.db.execute(
         f"UPDATE items SET {', '.join(f'{name} = %s' for name in values)} "
         "WHERE style <> '' AND lower(style) = lower(%s)", (*values.values(), body.style),
@@ -282,9 +302,29 @@ def edit_style(body: StyleEdit, caller: EditItems):
         raise HTTPException(404, "No such style")
 
 
+def cuts(item: dict, body: BaseModel) -> list[tuple[str, int, int]]:
+    """Which prices of an item get lower: name, old and new."""
+    name, new = item["name"], {**item, **body.model_dump(include={"price", "wholesale_price", "wholesale_qty"}, exclude_unset=True)}
+    found = [(name, item["price"], new["price"])]
+    cheap, before = new["wholesale_price"], item["wholesale_price"]
+    if cheap is not None and cheap != before:
+        found.append((f"{name}, wholesale", before if before is not None else item["price"], cheap))
+    if cheap is not None and new["wholesale_qty"] and new["wholesale_qty"] < (item["wholesale_qty"] or MANY):
+        # From now on more people get the wholesale price.
+        found.append((f"{name}, from {new['wholesale_qty'] / 1000:g} {item['unit']}", item["price"], cheap))
+    return found
+
+
+MANY = 10**12
+PRICED = "SELECT id, name, unit, price, wholesale_price, wholesale_qty FROM items WHERE id = ANY(%s)"
+
+
 @router.patch("/api/items/{item_id}", status_code=204)
+@approvals.guarded("price", "items.list.edit", "item_id")
 def edit_item(item_id: UUID, body: ItemEdit, caller: EditItems):
     refuse_cost(caller, body)
+    if item := caller.db.execute(PRICED, ([item_id],)).fetchone():
+        approve_cuts(caller, "price", body, cuts(item, body), item_id)
     try:
         edit_one(caller, item_id, body)
     except UniqueViolation:
@@ -479,6 +519,8 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
                 if batches:
                     enter(caller, one_store(caller), "opening", [
                         Move(item.id, qty, batch_for(caller, item.id, batch, price, mrp)) for batch, qty, price, mrp in batches if qty])
+            before = {row["id"]: row for row in caller.db.execute(PRICED, ([one for one, _ in changed],))}
+            approve_cuts(caller, None, None, [cut for one, item in changed for cut in cuts(before[one], item)])
             for item_id, item in changed:
                 # Opening stock is only for new items. Existing stock needs a correction.
                 sent = item.model_dump(include=item.model_fields_set - {"opening", "id"})
@@ -567,6 +609,7 @@ class Correction(BaseModel):
 
 
 @router.post("/api/stock/corrections", status_code=204)
+@approvals.guarded("correction", "stock.adjustments.edit")
 def correct_stock(
     body: Correction, caller: Annotated[Caller, needs("stock.adjustments.edit")]
 ):
@@ -579,7 +622,8 @@ def correct_stock(
     if done:
         return
     store = one_store(caller)
-    if not caller.db.execute("SELECT 1 FROM items WHERE id = %s", (body.item_id,)).fetchone():
+    item = caller.db.execute("SELECT name, unit, price FROM items WHERE id = %s", (body.item_id,)).fetchone()
+    if not item:
         raise HTTPException(404, "No such item")
     if body.batch_id and not caller.db.execute(
         "SELECT 1 FROM batches WHERE id = %s AND item_id = %s", (body.batch_id, body.item_id)
@@ -592,6 +636,9 @@ def correct_stock(
             "AND store_id = %s AND (%s::uuid IS NULL OR batch_id = %s)",
             (body.item_id, store, body.batch_id, body.batch_id),
         ).fetchone()["n"]
+    if change < 0:
+        approve_loss(caller, "correction", body, times(item["price"], -change),
+                     f"Take {-change / 1000:g} {item['unit']} of {item['name']} off the stock", store, body.reason)
     if change:
         enter(caller, store, "adjustment", [Move(body.item_id, change, body.batch_id, body.id)],
               note=body.reason)

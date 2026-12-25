@@ -287,6 +287,9 @@ SECTIONS = [
      ("SELECT (e.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", e.kind AS \"Entry\", "
      f"  round(e.amount / 100.0, 2)::text AS \"Amount (₹)\", e.note AS \"Note\" FROM party_entries e WHERE e.party_id IN ({FOUND}) "
      "ORDER BY e.at DESC LIMIT 2000"), "Part of the shop's accounts"),
+    ("Requests for an approval", "approvals.requests.view",
+     ("SELECT (a.at AT TIME ZONE 'Asia/Kolkata')::date AS \"Date\", a.text AS \"What\", a.note AS \"Note\" FROM approvals a "
+     f"WHERE a.party_id IN ({FOUND}) ORDER BY a.at DESC LIMIT 1000"), "To let a second person decide about credit and refunds"),
     ("Instalments", "customers.instalments.view",
      ("SELECT i.number AS \"Number\", s.due AS \"Due\", round(s.amount / 100.0, 2)::text AS \"Amount (₹)\" "
      "FROM instalment_plans i JOIN instalments s ON s.plan_id = i.id "

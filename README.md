@@ -22,6 +22,9 @@ With accounts of its own a shop can let customers pay through Razorpay, send bil
 WhatsApp by itself, and send e-invoices without a file. An assistant (Claude) can read photos of supplier
 bills and answer questions about the shop. It is off until the owner turns it on.
 
+Large discounts, returns, stock corrections and price cuts can wait for a second person's
+approval, and the owner sees unusual activity by person.
+
 Medical stores get prescriptions, loose tablets, the Schedule H1 register and refill
 reminders. Distributors get beats, field orders on a phone, free goods, price lists,
 collections, loading sheets, visit places, sales targets, and crates that come back with their deposits.

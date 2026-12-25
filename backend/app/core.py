@@ -165,6 +165,16 @@ def every_store(caller: Caller) -> Iterator[None]:
     limit_to_store(caller.db, before)
 
 
+@contextmanager
+def in_store(caller: Caller, store: UUID) -> Iterator[None]:
+    """Makes a change for this store, when one action touches several."""
+    before, caller.store = caller.store, store
+    limit_to_store(caller.db, store)
+    yield
+    caller.store = before
+    limit_to_store(caller.db, before)
+
+
 def fingerprint(body: BaseModel) -> bytes:
     """Tells a repeat of the same request from a different one with the same ID.
 

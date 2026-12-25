@@ -8,6 +8,7 @@ import {
 import { day, isoDay, monthOf, packs, quantity, rupees, STATES, whatsapp, when } from '../format';
 import { forMember, nearly, runningOn, withCoupon } from '../offers';
 import { billMessage, billText, fromCounter, printDocument, shopDetails, usePrinters } from '../printing';
+import { AskApproval, askingFor, type Asking } from '../approval';
 import { sum } from '../taxes';
 import { Amount, byCode, Dialog, Finder, Form, NumberInput, Page, Pick, Problem, QtyInput, Tag, Text, useAction, useMe, useTyping } from '../ui';
 import { Qr, upiLink } from '../qr';
@@ -24,6 +25,7 @@ interface Cart {
   credits: Credit[]; exchange: Exchange | null; points: number | null;
   from: string | null; // The repair or online order whose agreed prices these are.
   order: { id: string; number: string; advance: number } | null; ref: string; salesperson: string; delivery: Delivery | null; rx: Prescription | null;
+  approval?: { id: string; plan: string; unpaid: number }; // Someone agreed to exactly these goods.
 }
 /** Old goods coming back while this bill sells their replacement. */
 interface Exchange { id: string; code: string; bill_id: string; number: string; lines: { line: number; qty: number }[]; total: number; dues: boolean; how: string }
@@ -133,6 +135,7 @@ function Billing({ counter, data, problem, onRefresh }: {
   const [choosing, setChoosing] = useState<{ item: Item; batches: Batch[]; line?: string }>();
   const [swapping, setSwapping] = useState<CartLine>();
   const [asking, setAsking] = useState<{ item: Item; qty: number }>();
+  const [approving, setApproving] = useState<{ asking: Asking; approved: (id: string) => Promise<unknown> | void }>();
   const [printers] = usePrinters();
   const scan = useRef<HTMLInputElement>(null);
   const saving = useRef(false);
@@ -226,16 +229,21 @@ function Billing({ counter, data, problem, onRefresh }: {
   const placeOf = ({ gstin }: Customer) => (business.gst_scheme === 'regular' && business.state_code && gstin && gstin.slice(0, 2) !== business.state_code ? gstin.slice(0, 2) : '');
   const withFree = business.distributor || lines.some((line) => line.item.scheme_buy || line.free);
 
+  // Above a limit someone can agree, to these goods for this customer and to this much credit.
+  const owed = settled.due + advance;
+  const plan = { lines: bill ?? [], offers: given, party_id: customer?.id ?? null, advance };
+  const agreed = Boolean(cart.approval && cart.approval.plan === JSON.stringify(plan) && owed <= cart.approval.unpaid);
+  const tooMuch = customer && settled.due > 0 && !can('customers.limits.edit')
+    ? customer.credit_left != null && owed > customer.credit_left ? `${customer.name} may only take ${rupees(Math.max(0, customer.credit_left))} more on credit.`
+      : (customer.overdue ?? 0) > 0 ? `${customer.name} has ${rupees(customer.overdue)} overdue. Take a payment first.` : '' : '';
+  const limit = agreed ? '' : overLimit ? (lines.some((line) => line.item.discount_limit != null) ? 'The discount is above the limit for these items.' : `Your discount limit is ${business.discount_limit}%.`) : settled.error ? '' : tooMuch;
+
   const stop = !lines.length ? 'Scan an item to start a bill.'
     : !bill ? 'Check the quantities and discounts.'
       : lines.some((line) => line.item.tracks_serials && (line.serials?.length ?? 0) * 1000 !== line.qty) ? 'Scan the serial number of each piece.'
       : controlled && !cart.rx ? 'Enter the doctor and patient for the prescription medicines.'
       : business.stock_check === 'stop' && !can('stock.adjustments.edit') && lines.some((line) => lacking(line.item)) ? `There is not enough ${lines.find((line) => lacking(line.item))!.item.name} in stock.`
-      : overLimit ? (lines.some((line) => line.item.discount_limit != null) ? 'The discount is above the limit for these items.' : `Your discount limit is ${business.discount_limit}%.`)
-        : settled.error ?? (settled.due <= 0 ? '' : !customer ? 'Choose a customer to give credit.'
-          : customer.credit_left != null && settled.due + advance > customer.credit_left && !can('customers.limits.edit')
-            ? `${customer.name} may only take ${rupees(Math.max(0, customer.credit_left))} more on credit.`
-            : (customer.overdue ?? 0) > 0 && !can('customers.limits.edit') ? `${customer.name} has ${rupees(customer.overdue)} overdue. Take a payment first.` : '');
+      : settled.error ?? (settled.due > 0 && !customer ? 'Choose a customer to give credit.' : limit);
 
   /** Goods with several MRPs need a choice, and expired goods are stopped here. */
   function add(item: Item, qty = 1000) {
@@ -308,7 +316,7 @@ function Billing({ counter, data, problem, onRefresh }: {
     else if (!addOther(code)) setError(`Nothing found for “${code}”`);
   }
 
-  async function finish() {
+  async function finish(): Promise<void> {
     if (stop || saving.current) { setError(stop); return; }
     saving.current = true;
     try {
@@ -325,7 +333,7 @@ function Billing({ counter, data, problem, onRefresh }: {
       const stored = await storeBill(
         { lines: bill!, coupon: couponWorks ? coupon : '', from: cart.from, order: cart.order, advance, salesperson: cart.salesperson, delivery: cart.delivery, rx: cart.rx, ref: (cart.ref ?? '').trim(),
           goods: lines.map(({ item, batch, qty }) => ({ brand: item.brand, pack: item.pack, schedule: item.schedule,
-            batches: batch ? [{ number: batch.number, expires: batch.expires, mrp: batch.mrp, qty: qty! }] : [] })), offers: given, points: points ? { points, amount: points * worth } : null, customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
+            batches: batch ? [{ number: batch.number, expires: batch.expires, mrp: batch.mrp, qty: qty! }] : [] })), offers: given, points: points ? { points, amount: points * worth } : null, customer, approval: agreed ? cart.approval!.id : undefined, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
         counter, business, me,
       );
       setLast({ stored, returned: cart.exchange?.id, kept: cart.exchange?.how === 'credit' ? spare : 0, change: settled.change + (cart.exchange && !['dues', 'credit'].includes(cart.exchange.how) ? spare : 0) });
@@ -335,6 +343,8 @@ function Billing({ counter, data, problem, onRefresh }: {
       scan.current?.focus();
       void send().then(() => customer && onRefresh()); // Their points and dues are different now.
     } catch (reason) {
+      const back = askingFor(reason);
+      if (back) return setApproving({ asking: back, approved: () => finish() }); // The old goods are worth more than the limit.
       // Nothing was saved, so the bill stays on the screen.
       setError(`The bill was not saved: ${(reason as Error).message}`);
     } finally {
@@ -358,7 +368,7 @@ function Billing({ counter, data, problem, onRefresh }: {
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
-    if (dialog || choosing || swapping || asking) return;
+    if (dialog || choosing || swapping || asking || approving) return;
     const action = { F2: () => scan.current?.focus(), F4: hold, F9: () => void finish() }[event.key];
     if (action) {
       event.preventDefault();
@@ -540,6 +550,11 @@ function Billing({ counter, data, problem, onRefresh }: {
         {settled.due > 0 && !settled.error && <div className="change">On credit {rupees(settled.due)}</div>}
         <Problem text={error} />
         {stop && !error && <p className="quiet">{stop}</p>}
+        {agreed && <div className="pay-line off"><span>Approved</span></div>}
+        {limit && stop === limit && <button disabled={!online} title={online ? undefined : 'This needs the internet'} onClick={() => {
+          const asked = { plan: JSON.stringify(plan), unpaid: owed };
+          setApproving({ asking: { kind: 'bill', target: null, body: { ...plan, unpaid: owed } }, approved: (id) => setCart((old) => ({ ...old, approval: { id, ...asked } })) });
+        }}>Ask for an approval</button>}
         <button className="primary big" onClick={() => void finish()}>Save {printers.auto ? 'and print ' : ''}(F9)</button>
         <div className="actions">
           <button onClick={hold} disabled={!lines.length}>Hold (F4)</button>
@@ -555,6 +570,8 @@ function Billing({ counter, data, problem, onRefresh }: {
         </div>
       </aside>
 
+      {approving && <AskApproval asking={approving.asking} onClose={() => setApproving(undefined)}
+        onApproved={(id) => { setApproving(undefined); return approving.approved(id); }} />}
       {dialog === 'last' && customer && <LastBills customer={customer} onClose={() => setDialog(null)} onAgain={(again) => {
         for (const one of again) { const item = items.get(one.item_id); if (item) add(item, one.qty); }
         setDialog(null);

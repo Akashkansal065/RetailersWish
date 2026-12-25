@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { get, type Me, type StoreName } from './api';
 import { CameraButton } from './camera';
+import { AskApproval, askingFor, type Asking } from './approval';
 import { day, downloadCsv, isoDay, METHODS, ofTablets, parseDecimal, percent, plain, quantity, rupees, tablets, when } from './format';
 
 // ---- Who is signed in ----
@@ -35,6 +36,7 @@ export function useLoad<T>(path: string | null) {
 export function useAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [stopped, setStopped] = useState<{ asking: Asking; again: () => Promise<unknown> }>();
   const running = useRef(false);
   async function run(work: () => Promise<unknown>) {
     if (running.current) return; // A double click must not save twice.
@@ -44,13 +46,18 @@ export function useAction() {
     try {
       await work();
     } catch (problem) {
+      const asking = askingFor(problem);
+      if (asking) setStopped({ asking, again: work });
       setError((problem as Error).message);
     } finally {
       running.current = false;
       setBusy(false);
     }
   }
-  return { busy, error, run };
+  /** Shown when the work needs a second person's yes. After that it runs again, unchanged. */
+  const approval = stopped && <AskApproval asking={stopped.asking} onClose={() => setStopped(undefined)}
+    onApproved={() => { setStopped(undefined); return run(stopped.again); }} />;
+  return { busy, error, run, approval };
 }
 
 export const Problem = ({ text }: { text?: string }) =>
@@ -93,21 +100,24 @@ export function Dialog({ title, onClose, wide, children }: {
 export function Form({ save, label = 'Save', children, onCancel, danger, disabled = false }: {
   save: () => Promise<unknown>; label?: string; children: ReactNode; onCancel?: () => void; danger?: boolean; disabled?: boolean;
 }) {
-  const { busy, error, run } = useAction();
+  const { busy, error, run, approval } = useAction();
   const submit = (event: FormEvent) => {
     event.preventDefault();
     event.stopPropagation();
     void run(save);
   };
   return (
-    <form onSubmit={submit} className="form">
-      {children}
-      <Problem text={error} />
-      <div className="actions end">
-        {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
-        <button className={danger ? 'danger' : 'primary'} disabled={busy || disabled}>{busy ? 'Saving…' : label}</button>
-      </div>
-    </form>
+    <>
+      <form onSubmit={submit} className="form">
+        {children}
+        <Problem text={error} />
+        <div className="actions end">
+          {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}
+          <button className={danger ? 'danger' : 'primary'} disabled={busy || disabled}>{busy ? 'Saving…' : label}</button>
+        </div>
+      </form>
+      {approval}
+    </>
   );
 }
 

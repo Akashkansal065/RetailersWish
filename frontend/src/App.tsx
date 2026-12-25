@@ -6,6 +6,7 @@ import { AccountPage } from './pages/Account';
 import { ConnectionsPage } from './pages/Connections';
 import { AssistantPage } from './pages/Assistant';
 import { AdminPage, HelpPage, SignInsPage } from './pages/Admin';
+import { ApprovalsPage } from './pages/Approvals';
 import { BatchesPage } from './pages/Batches';
 import { BillsPage, ReturnsPage } from './pages/Bills';
 import { CounterPage } from './pages/Counter';
@@ -55,7 +56,10 @@ import { EquipmentPage } from './pages/Equipment';
 import { CashFlowPage, StockDaysPage } from './pages/MoreReports';
 import { StoreProfitPage } from './pages/StoreProfit';
 import { TransfersPage } from './pages/Transfers';
+import { UnusualPage } from './pages/Unusual';
 import { Dialog, Form, MeContext } from './ui';
+import { RestockPage } from './pages/Restock';
+import { ForecastPage } from './pages/Forecast';
 
 interface Tab {
   path: string; label: string; group: string; page: (props: { onStores: () => void }) => ReactNode; needs?: string[];
@@ -66,6 +70,7 @@ interface Tab {
 const TABS: Tab[] = [
   { path: 'home', label: 'Today', group: '', page: HomePage, needs: ['reports.sales.view'] },
   { path: 'assistant', label: 'Ask about your shop', group: '', page: AssistantPage, needs: ['reports.assistant.view'] },
+  { path: 'approvals', label: 'Approvals', group: '', page: ApprovalsPage, needs: ['approvals.requests.view'] },
   { path: 'counter', label: 'Make bills', group: 'Billing', page: CounterPage, needs: ['billing.counter.edit'] },
   { path: 'bills', label: 'Bills', group: 'Billing', page: BillsPage, needs: ['billing.bills.view', 'billing.counter.edit'] },
   { path: 'sale-orders', label: 'Quotations and orders', group: 'Billing', page: SaleOrdersPage, needs: ['billing.orders.view'] },
@@ -93,6 +98,7 @@ const TABS: Tab[] = [
   { path: 'counts', label: 'Stock counts', group: 'Goods', page: CountsPage, needs: ['stock.counts.view'] },
   { path: 'batches', label: 'Batches and expiry', group: 'Goods', page: BatchesPage, needs: ['stock.batches.view'] },
   { path: 'serials', label: 'Serials and warranty', group: 'Goods', page: SerialsPage, needs: ['stock.serials.view'] },
+  { path: 'restock', label: 'Restock all stores', group: 'Goods', page: RestockPage, needs: ['stock.restock.view'], severalStores: true },
   { path: 'transfers', label: 'Transfers', group: 'Goods', page: TransfersPage, needs: ['stock.transfers.view'], severalStores: true },
   { path: 'requests', label: 'Requests between stores', group: 'Goods', page: StockRequestsPage, needs: ['stock.transfers.view'], severalStores: true },
   { path: 'orders', label: 'Purchase orders', group: 'Goods', page: OrdersPage, needs: ['purchases.orders.view'] },
@@ -113,6 +119,7 @@ const TABS: Tab[] = [
   { path: 'my-pay', label: 'My pay', group: 'Payroll', page: MyPayPage, onPayroll: true },
   { path: 'expenses', label: 'Expenses', group: 'Money', page: ExpensesPage, needs: ['money.expenses.view'] },
   { path: 'shifts', label: 'Shifts', group: 'Money', page: ShiftsPage, needs: ['billing.counter.edit', 'money.closing.view'] },
+  { path: 'forecast', label: 'Cash forecast', group: 'Money', page: ForecastPage, needs: ['money.forecast.view'] },
   { path: 'closing', label: 'Cash closing', group: 'Money', page: ClosingPage, needs: ['money.closing.view'] },
   { path: 'daybook', label: 'Day book', group: 'Money', page: DaybookPage, needs: ['money.daybook.view'] },
   { path: 'accounts', label: 'Accounts', group: 'Money', page: AccountsPage, needs: ['money.accounts.view'] },
@@ -136,6 +143,7 @@ const TABS: Tab[] = [
   { path: 'einvoices', label: 'E-invoices', group: 'Reports', page: EinvoicesPage, needs: ['billing.einvoices.view'] },
   { path: 'commission', label: 'Commission', group: 'Reports', page: CommissionPage, needs: ['reports.commission.view'] },
   { path: 'targets', label: 'Sales targets', group: 'Reports', page: TargetsPage, needs: ['reports.commission.view'] },
+  { path: 'unusual', label: 'Unusual activity', group: 'Reports', page: UnusualPage, needs: ['reports.unusual.view'] },
   { path: 'admin', label: 'Overview', group: 'Admin', page: AdminPage, needs: ['subscription.plan.view', 'staff.people.edit'] },
   { path: 'business', label: 'Business details', group: 'Admin', page: BusinessPage, needs: ['business.details.view'] },
   { path: 'connections', label: 'Connections', group: 'Admin', page: ConnectionsPage, needs: ['business.connections.view'] },
@@ -252,6 +260,15 @@ function Shell({ me, store, onStore, onStores, onOut }: {
     window.addEventListener('hashchange', move);
     return () => window.removeEventListener('hashchange', move);
   }, []);
+  const approver = me.permissions.includes('approvals.requests.edit');
+  const [asked, setAsked] = useState(0);
+  useEffect(() => {
+    if (!approver) return;
+    const look = () => { if (!document.hidden) void get<unknown[]>('approvals?waiting=true').then((rows) => setAsked(rows.length), () => {}); };
+    look();
+    const timer = setInterval(look, 30_000);
+    return () => clearInterval(timer);
+  }, [approver, path]);
   const tab = tabs.find((one) => one.path === path) ?? tabs[0];
   useEffect(() => { document.title = `${tab.label} · ${me.business}`; }, [tab, me.business]);
   const groups = [...new Set(tabs.map((one) => one.group))];
@@ -271,7 +288,7 @@ function Shell({ me, store, onStore, onStores, onOut }: {
           <div key={group} className="group">
             {group && <h2>{group}</h2>}
             {tabs.filter((one) => one.group === group && !one.hidden).map((one) => (
-              <a key={one.path} href={`#/${one.path}`} aria-current={one === tab ? 'page' : undefined}>{one.label}</a>
+              <a key={one.path} href={`#/${one.path}`} aria-current={one === tab ? 'page' : undefined}>{one.label}{one.path === 'approvals' && asked > 0 && <b className="badge" aria-label={`${asked} waiting`}>{asked}</b>}</a>
             ))}
           </div>
         ))}

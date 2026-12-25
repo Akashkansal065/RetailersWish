@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from app import documents, receipts, serials, stock
+from app import approvals, documents, receipts, serials, stock
 from app.core import (
     IST,
     Caller,
@@ -28,7 +28,7 @@ from app.money import Payment, record
 from app.parties import add_entry, find_party
 from app.sales import ReturnLine
 from app.serials import Serials
-from app.stock import NewBatch, batch_for
+from app.stock import NewBatch, approve_cuts, batch_for
 from app.taxes import divide, on_top, times
 
 router = APIRouter()
@@ -99,6 +99,7 @@ def purchase_return(return_id: UUID, caller: See):
 
 
 @router.post("/api/purchases", status_code=201)
+@approvals.guarded("purchase", "purchases.bills.edit")
 def add_purchase(body: Purchase, caller: Edit):
     request_hash = fingerprint(body)
     if done := documents.saved_before(caller, body.id, request_hash):
@@ -293,6 +294,10 @@ def refuse_second_entry(caller: Caller, body: Purchase) -> None:
 
 
 def update_items(caller: Caller, body: Purchase, lines: list[Line], items: dict) -> None:
+    approve_cuts(caller, "purchase", body, [
+        (items[line.item_id]["name"], items[line.item_id]["price"], line.new_price)
+        for line in body.lines if line.new_price is not None
+    ])
     for asked, line in zip(body.lines, lines, strict=True):
         item = items[line.item_id]
         new = {"cost": line.cost, "price": item["price"], "mrp": item["mrp"]}

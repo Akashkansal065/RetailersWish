@@ -15,7 +15,7 @@ import psycopg
 from fastapi import APIRouter, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
-from app import documents, medical, recipes, serials
+from app import approvals, documents, medical, recipes, serials
 from app.core import (
     IST,
     Caller,
@@ -38,13 +38,13 @@ from app.items import list_items
 from app.loyalty import Points, enter, points_part, points_problem, settle_points, take_back_points
 from app.members import join, leave
 from app.money import Payment, record
-from app.notes import give_back, late_flags
+from app.notes import approve_refund, give_back, late_flags
 from app.offers import for_counter, free_for, offers_problem, price_for
 from app.parties import add_entry
 from app.price_lists import price_lists
 from app.serials import Serials
 from app.stock import AVERAGE, HELD, batches_in_stock
-from app.taxes import inside, round_off, times
+from app.taxes import inside, round_off, rupees, times
 from app.vouchers import Credit, problem_with, spend
 
 router = APIRouter()
@@ -205,6 +205,7 @@ class Bill(BaseModel):
     delivery: Delivery | None = None
     rx: medical.Prescription | None = None
     note: Note = ""
+    approval_id: UUID | None = None  # what someone agreed to before the bill was made
 
     @property
     def paid(self) -> int:
@@ -259,6 +260,102 @@ def below_cost(line: Line) -> bool:
     return line.cost is not None and (
         line.tax.taxable < times(max(line.cost - 1, 0), line.qty + line.free)
     )
+
+
+DISCOUNT, FREE = "Discount above the limit", "More free goods than the scheme gives"
+CREDIT, OLD_DUES = "Above the customer's credit limit", "The customer had overdue bills"
+
+
+class Goods(BaseModel):
+    """The part of a bill that a manager can agree to before it is made."""
+
+    lines: Annotated[list[BillLine], Field(min_length=1, max_length=500)]
+    offers: Annotated[list[OfferUsed], Field(max_length=100)] = []
+    party_id: UUID | None = None
+    advance: Annotated[int, Field(ge=0, le=MAX_AMOUNT)] = 0
+
+
+def typed_discount(goods: Goods | Bill) -> int:
+    """What the cashier took off, without the shop's own offers."""
+    return sum(line.discount for line in goods.lines) - sum(offer.amount for offer in goods.offers)
+
+
+def may_give(goods: Goods | Bill, items: dict[UUID, dict], usual: int) -> int:
+    """The discount within the limit, in hundredths of a paisa. An item can have its own limit."""
+    return sum(times(line.price, line.qty) * (usual if (own := items[line.item_id]["discount_limit"]) is None else own)
+               for line in goods.lines)
+
+
+def exceptions(goods: Goods | Bill, unpaid: int, items: dict[UUID, dict], customer: dict | None,
+               discount_limit: int, allowed: frozenset[str]) -> list[str]:
+    """What a cashier may only do when someone agrees."""
+    found = []
+    if "billing.discounts.edit" not in allowed:
+        if typed_discount(goods) * 100 > may_give(goods, items, discount_limit):
+            found.append(DISCOUNT)
+        if any(line.free > free_for(items[line.item_id], line.qty) for line in goods.lines):
+            found.append(FREE)
+    if customer and unpaid > 0 and "customers.limits.edit" not in allowed:
+        if customer["credit_limit"] is not None and customer["balance"] + unpaid > customer["credit_limit"]:
+            found.append(CREDIT)
+        if unpaid > goods.advance and customer["overdue"] > 0:
+            found.append(OLD_DUES)
+    return found
+
+
+def bill_mark(goods: Goods | Bill) -> bytes:
+    """The goods, their prices and the customer. How the money is paid may still change."""
+    return approvals.mark("bill", goods.party_id, [
+        [[str(line.item_id), line.qty, line.free, line.price, line.discount] for line in goods.lines],
+        sorted([str(offer.id), offer.amount] for offer in goods.offers), goods.advance,
+    ])
+
+
+class BillPlan(Goods):
+    unpaid: Annotated[int, Field(ge=0, le=MAX_AMOUNT)]
+
+
+@approvals.guarded("bill", "billing.counter.edit")
+def plan_bill(body: BillPlan, caller: Caller) -> None:
+    """Not a route: a bill is made on the counter's device, so only its plan comes here first."""
+    items = {
+        row["id"]: row for row in caller.db.execute(
+            "SELECT id, scheme_buy, scheme_free, discount_limit FROM items WHERE id = ANY(%s)", ([line.item_id for line in body.lines],))
+    }
+    if any(line.item_id not in items for line in body.lines):
+        raise HTTPException(404, "No such item")
+    customer = find_customer(caller, body.party_id) if body.party_id else None
+    limit = caller.db.execute(
+        "SELECT coalesce(r.discount_limit, b.discount_limit) AS n FROM users u JOIN roles r ON r.id = u.role_id "
+        "CROSS JOIN businesses b WHERE u.id = %s", (caller.user_id,)).fetchone()["n"]
+    found = exceptions(body, body.unpaid, items, customer, limit, caller.permissions)
+    if not found:
+        return
+    gross = sum(times(line.price, line.qty) for line in body.lines)
+    typed, off = typed_discount(body), sum(line.discount for line in body.lines)
+    parts = [f"Bill of {rupees(gross - off)}" + (f" for {customer['name']}" if customer else "")]
+    if DISCOUNT in found:
+        parts.append(f"discount {rupees(typed)} ({typed * 100 / gross:.3g}%, the limit is {may_give(body, items, limit) / gross:.3g}%)")
+    if FREE in found:
+        extra = [line for line in body.lines if line.free > free_for(items[line.item_id], line.qty)]
+        parts.append("free goods: " + ", ".join(f"{line.free / 1000:g} {line.name}" for line in extra[:5])
+                     + (f" and {len(extra) - 5} more" if len(extra) > 5 else ""))
+    if CREDIT in found:
+        parts.append(f"{rupees(body.unpaid)} on credit, owes {rupees(customer['balance'])} already, "
+                     f"the limit is {rupees(customer['credit_limit'])}")
+    if OLD_DUES in found:
+        parts.append(f"{rupees(customer['overdue'])} is overdue"
+                     + ("" if CREDIT in found else f", and {rupees(body.unpaid)} more goes on credit"))
+    raise approvals.Needed("bill", None, "; ".join(parts), bill_mark(body), body.unpaid, one_store(caller), found, body.party_id)
+
+
+def find_customer(caller: Caller, party_id: UUID) -> dict | None:
+    return caller.db.execute(
+        "SELECT p.name, p.wholesale, p.level_id, p.member_until, p.credit_days, p.price_list_id, p.drug_licence, "
+        f"  {LIMIT} AS credit_limit, {COUNTS_AS_OVERDUE} AS overdue, coalesce((SELECT sum(amount) FROM party_entries e "
+        "  WHERE e.party_id = p.id), 0)::bigint AS balance "
+        "FROM parties p WHERE p.id = %s AND p.kind = 'customer'", (party_id,)
+    ).fetchone()
 
 
 def things_to_check(
@@ -322,38 +419,24 @@ def things_to_check(
         flags.append("GST rate or scheme differs from the current settings")
     if bill.interstate != bool(bill.place and bill.place != business["state_code"]):
         flags.append("Check whether IGST applies")
-    usual_limit = business["discount_limit"] if role["discount_limit"] is None else role["discount_limit"]
-    may_give = sum(times(line.price, line.qty) * (usual_limit if (own := items[line.item_id]["discount_limit"]) is None else own)
-                   for line in bill.lines)
-    claimed = {offer.id: offer.amount for offer in bill.offers}
-    typed = sum(line.discount for line in bill.lines) - sum(claimed.values())
-    if typed * 100 > may_give and "billing.discounts.edit" not in allowed:
-        flags.append("Discount above the limit")
-    if "billing.discounts.edit" not in allowed and any(
-        line.free > free_for(items[line.item_id], line.qty) for line in bill.lines
-    ):
-        flags.append("More free goods than the scheme gives")
+    limit = business["discount_limit"] if role["discount_limit"] is None else role["discount_limit"]
+    unusual = exceptions(bill, bill.total - bill.paid, items, customer, limit, allowed)
+    flags += unusual
+    if unusual:
+        agreed_to = approvals.covered(
+            caller, bill.approval_id, bill.user_id, bill.at, bill_mark(bill), bill.total - bill.paid)
+        flags = [flag for flag in flags if flag not in agreed_to]
     if bill.party_id and bill.party_ref and caller.db.execute(
         "SELECT 1 FROM documents WHERE party_id = %s AND kind = 'sale' AND lower(party_ref) = lower(%s)",
         (bill.party_id, bill.party_ref)).fetchone():
         flags.append("The customer's order number is on an earlier bill")
+    claimed = {offer.id: offer.amount for offer in bill.offers}
     if any(below_cost(line) for line in lines):
         flags.append(documents.BELOW_COST)
     flags += medical.problems(caller, bill, items, customer)
     flags.append(offers_problem(caller, claimed, rows, bill.at, customer, bill.coupon))
     flags.append(points_problem(caller, bill))
     flags.append(held_problem(caller, bill, lines))
-    if (
-        customer and bill.paid < bill.total and customer["credit_limit"] is not None
-        and customer["balance"] + bill.total - bill.paid > customer["credit_limit"]
-        and "customers.limits.edit" not in allowed
-    ):
-        flags.append("Above the customer's credit limit")
-    if (
-        customer and bill.paid + bill.advance < bill.total and customer["overdue"] > 0
-        and "customers.limits.edit" not in allowed
-    ):
-        flags.append("The customer had overdue bills")
     # The goods are already sold, so the bill is kept. The return for that month may need a change.
     if business["locked_until"] and bill.at.astimezone(IST).date() <= business["locked_until"]:
         flags.append("Dated in a locked month")
@@ -434,12 +517,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
     paid = bill.paid
     customer = None
     if bill.party_id:
-        customer = caller.db.execute(
-            "SELECT p.wholesale, p.level_id, p.member_until, p.credit_days, p.price_list_id, p.drug_licence, "
-            f"  {LIMIT} AS credit_limit, {COUNTS_AS_OVERDUE} AS overdue, coalesce((SELECT sum(amount) FROM party_entries e "
-            "  WHERE e.party_id = p.id), 0)::bigint AS balance "
-            "FROM parties p WHERE p.id = %s AND p.kind = 'customer'", (bill.party_id,)
-        ).fetchone()
+        customer = find_customer(caller, bill.party_id)
         if not customer:
             raise Refused("the customer is not in this shop's list")
     elif paid < bill.total:
@@ -656,6 +734,7 @@ def find_bill(caller: Caller, bill_id: UUID) -> dict:
 
 
 @router.post("/api/returns", status_code=201)
+@approvals.guarded("return", "billing.returns.edit")
 def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.edit")]):
     """Take goods back. What is not refunded now comes off the customer's dues."""
     request_hash = fingerprint(body)
@@ -666,6 +745,7 @@ def add_return(body: Return, caller: Annotated[Caller, needs("billing.returns.ed
     lines, rounding = documents.lines_to_return(
         caller, original, {one.line: one.qty for one in body.lines}
     )
+    approve_refund(caller, "return", body, original, sum(line.tax.total for line in lines) + rounding)
     points, count = points_part(caller, original, sum(line.tax.total for line in lines) + rounding)
     now = datetime.now(UTC)
     saved = documents.save(caller, {

@@ -1,4 +1,7 @@
 export class ApiError extends Error {
+  /** Set when a second person has to agree first, together with the request that was stopped. */
+  approval?: { kind: string; target: string | null; text: string };
+  body?: unknown;
   constructor(readonly status: number, message: string) { super(message); }
 }
 /** The server could not be reached. */
@@ -64,7 +67,7 @@ export async function request<T>(method: string, path: string, body?: unknown, w
   if (response.status === 401 && path !== 'login') signedOut();
   // The web server in front answers these itself while the app restarts.
   if ([502, 503, 504].includes(response.status)) throw new Offline();
-  throw new ApiError(response.status, problem(response.status, json));
+  throw Object.assign(new ApiError(response.status, problem(response.status, json)), { approval: json?.approval, body });
 }
 
 export const get = <T>(path: string) => request<T>('GET', path);
@@ -96,6 +99,7 @@ export interface Business {
   let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop'; hsn_digits: 4 | 6; late_marks: number | null; point_days: number | null; late_bp: number; late_free: number; quote_terms: string; order_terms: string;
   pays?: boolean; // Razorpay can tell a counter that the money came.
   rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
+  return_limit: number | null; correction_limit: number | null; price_cut_limit: number | null; // From here on someone has to approve.
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
 }
 export interface Customer { id: string; name: string; phone: string; gstin: string | null; wholesale?: boolean; credit_left?: number | null; points?: number;

@@ -140,7 +140,7 @@ def test_everything_about_one_person(shop, other_shop):
     assert [(r["id"], r["balance"]) for r in found["records"]] == [(meena, 0)]
     helper = staff_with(shop, "privacy.requests.edit")
     seen = helper.post("/api/privacy-person", json={"name": "meena"}).json()
-    assert seen["hidden"] == ["Instalments", "Crates and deposits", "Repairs and alterations", "Daily deliveries", "Cheques", "Charges that come back", "Prescriptions", "Employee record", "Salaries",
+    assert seen["hidden"] == ["Requests for an approval", "Instalments", "Crates and deposits", "Repairs and alterations", "Daily deliveries", "Cheques", "Charges that come back", "Prescriptions", "Employee record", "Salaries",
                               "Extras and deductions", "Requests for leave", "Papers and things of the shop",
                               "Times of coming and going", "Salespeople"]
     assert "Dr Mehta" not in str(seen)
@@ -315,7 +315,7 @@ NOT_PERSONAL = {
     "/api/privacy-overview", "/api/access-log", "/api/shop/{code}", "/api/sign-up",
     "/api/me/login", "/api/proof", "/api/google", "/api/google/back",
     # Goods, money and settings. A supplier or a colleague may be named, but not described.
-    "/api/accounts", "/api/batches", "/api/beats", "/api/breaches", "/api/business", "/api/closing",
+    "/api/accounts", "/api/cash-plans", "/api/restock", "/api/batches", "/api/beats", "/api/breaches", "/api/business", "/api/closing",
     "/api/counts", "/api/counts/{count_id}", "/api/expenses", "/api/repeating-expenses", "/api/help", "/api/help/{ticket}", "/api/items",
     "/api/journals", "/api/offers", "/api/orders", "/api/orders/suggestions", "/api/orders/{order_id}",
     "/api/permissions", "/api/price-lists", "/api/purchase-returns/{return_id}", "/api/purchases",
