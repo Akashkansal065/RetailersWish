@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.core import Caller, every_store, lock, needs, one_store
-from app.fields import Qty
+from app.fields import Paise, Qty
 from app.stock import AVERAGE, KIT_PARTS, USABLE, Move, NewBatch, batch_for, enter, own_batch
 from app.taxes import divide
 from app.undo import NOT_UNDONE, undo
@@ -31,6 +31,7 @@ class Recipe(BaseModel):
     kind: Literal["kit", "made"]
     makes: Qty = 1000
     lines: Parts
+    other_cost: Paise = 0  # gas, labour and boxes for one making
     active: bool = True
 
 
@@ -41,7 +42,7 @@ def stored(parts: list) -> str:
 @router.get("/api/recipes")
 def recipes(caller: Annotated[Caller, needs("items.list.view")]):
     return caller.db.execute(
-        "SELECT r.id, r.item_id, i.name, i.unit, r.kind, r.makes, r.lines, r.active "
+        "SELECT r.id, r.item_id, i.name, i.unit, r.kind, r.makes, r.lines, r.other_cost, r.active "
         "FROM recipes r JOIN items i ON i.id = r.item_id ORDER BY i.name").fetchall()
 
 
@@ -81,11 +82,11 @@ def save_recipe(item_id: UUID, body: Recipe, caller: Annotated[Caller, needs("it
     elif made["is_service"]:
         raise HTTPException(422, "This item has no stock. Turn that off first.")
     caller.db.execute(
-        "INSERT INTO recipes (id, business_id, item_id, kind, makes, lines, active) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "INSERT INTO recipes (id, business_id, item_id, kind, makes, lines, other_cost, active) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
         "ON CONFLICT (business_id, item_id) DO UPDATE SET kind = excluded.kind, makes = excluded.makes, "
-        "  lines = excluded.lines, active = excluded.active",
+        "  lines = excluded.lines, other_cost = excluded.other_cost, active = excluded.active",
         (body.id, caller.business_id, item_id, body.kind, 1000 if body.kind == "kit" else body.makes,
-         stored([one.model_dump() for one in body.lines]), body.active))
+         stored([one.model_dump() for one in body.lines]), 0 if body.kind == "kit" else body.other_cost, body.active))
 
 
 # ---- Selling kits ----
@@ -128,18 +129,24 @@ def kit_costs(caller: Caller, ids: list[UUID]) -> dict[UUID, int | None]:
 # ---- Making things beforehand ----
 
 
+class ByProduct(Part):
+    value: Paise  # of all of it, which the main item then does not cost
+
+
 class Production(BaseModel):
     id: UUID
     item_id: UUID
     qty: Qty
     lines: Parts  # what was really used, with what was spilled
     batch: NewBatch | None = None
+    other_cost: Paise = 0
+    by_products: Annotated[list[ByProduct], Field(max_length=20)] = []
 
 
 @router.get("/api/productions")
 def productions(caller: Annotated[Caller, needs("stock.adjustments.view")]):
     return caller.db.execute(
-        "SELECT p.id, p.at, p.item_id, i.name, i.unit, p.qty, p.lines, u.name AS by, s.name AS store, "
+        "SELECT p.id, p.at, p.item_id, i.name, i.unit, p.qty, p.lines, p.other_cost, p.by_products, u.name AS by, s.name AS store, "
         f"  NOT {NOT_UNDONE.format('p')} AS undone "
         "FROM productions p JOIN items i ON i.id = p.item_id JOIN users u ON u.id = p.user_id "
         "JOIN stores s ON s.id = p.store_id ORDER BY p.at DESC LIMIT 300").fetchall()
@@ -147,7 +154,8 @@ def productions(caller: Annotated[Caller, needs("stock.adjustments.view")]):
 
 @router.post("/api/productions", status_code=204)
 def produce(body: Production, caller: Annotated[Caller, needs("stock.adjustments.edit")]):
-    """What is made costs what went into it, so nothing is won or lost in the books."""
+    """What is made costs what went into it, so nothing is won or lost in the books. Gas and labour are
+    paid as expenses. Here they only move into the value of the stock, until it is sold."""
     lock(caller, body.id)
     with every_store(caller):
         if caller.db.execute("SELECT 1 FROM productions WHERE id = %s", (body.id,)).fetchone():
@@ -155,10 +163,13 @@ def produce(body: Production, caller: Annotated[Caller, needs("stock.adjustments
     store, parts = one_store(caller), {one.item_id: one.qty for one in body.lines}
     if body.item_id in parts or len(parts) < len(body.lines):
         raise HTTPException(422, "Each part can be listed once, and not the item itself")
+    more = {one.item_id: one for one in body.by_products}
+    if len(more) < len(body.by_products) or body.item_id in more or set(more) & set(parts):
+        raise HTTPException(422, "What comes out as well can be listed once, and not as a part")
     items = {row["id"]: row for row in caller.db.execute(
         "SELECT id, name, unit, price, mrp, is_service, tracks_batches, tracks_serials, shelf_days, coalesce(avg_cost, cost) AS cost "
-        "FROM items WHERE id = ANY(%s) ORDER BY id FOR UPDATE", ([body.item_id, *parts],))}
-    if len(items) <= len(parts):
+        "FROM items WHERE id = ANY(%s) ORDER BY id FOR UPDATE", ([body.item_id, *parts, *more],))}
+    if len(items) <= len(parts) + len(more):
         raise HTTPException(404, "No such item")
     if any(one["is_service"] or one["tracks_serials"] for one in items.values()):
         raise HTTPException(422, "Services and goods with serial numbers cannot be used here")
@@ -170,21 +181,31 @@ def produce(body: Production, caller: Annotated[Caller, needs("stock.adjustments
     if batch := own_batch(made, body.batch):
         batch = batch_for(caller, body.item_id, batch, made["price"], made["mrp"])
     caller.db.execute(
-        "INSERT INTO productions (id, business_id, store_id, item_id, qty, lines, user_id) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        "INSERT INTO productions (id, business_id, store_id, item_id, qty, lines, user_id, other_cost, by_products) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (body.id, caller.business_id, store, body.item_id, body.qty, stored([
             {"item_id": item_id, "name": items[item_id]["name"], "unit": items[item_id]["unit"], "qty": qty}
-            for item_id, qty in parts.items()]), caller.user_id))
+            for item_id, qty in parts.items()]), caller.user_id, body.other_cost, stored([
+            {"item_id": item_id, "name": items[item_id]["name"], "unit": items[item_id]["unit"], "qty": one.qty, "value": one.value}
+            for item_id, one in more.items()])))
     enter(caller, store, "made", [Move(item_id, -qty) for item_id, qty in parts.items()], note=f"Used for {made['name']}"[:300], work_id=body.id)
     cost = None
     if all(items[one]["cost"] is not None for one in parts):
-        cost = round(sum(items[one]["cost"] * qty for one, qty in parts.items()) / body.qty)
+        # Costs are for a thousand thousandths, so an amount of money counts a thousand times.
+        spent = sum(items[one]["cost"] * qty for one, qty in parts.items()) + 1000 * (body.other_cost - sum(one.value for one in more.values()))
+        if spent < 0:
+            raise HTTPException(422, "What came out as well is worth more than everything that went in")
+        cost = round(spent / body.qty)
         caller.db.execute("UPDATE items SET cost = %s WHERE id = %s AND cost IS DISTINCT FROM %s", (cost, body.item_id, cost))
     enter(caller, store, "made", [Move(body.item_id, body.qty, batch, cost=cost)], note="Made here", work_id=body.id)
+    if more:
+        enter(caller, store, "made", [Move(one.item_id, one.qty, cost=divide(one.value * 1000, one.qty)) for one in more.values()],
+              note=f"Came out with {made['name']}"[:300], work_id=body.id)
 
 
 @router.post("/api/productions/{production_id}/undo", status_code=204)
 def undo_production(production_id: UUID, caller: Annotated[Caller, needs("stock.adjustments.edit")]):
-    found = caller.db.execute("SELECT item_id FROM productions WHERE id = %s", (production_id,)).fetchone()
+    found = caller.db.execute("SELECT item_id, by_products FROM productions WHERE id = %s", (production_id,)).fetchone()
     if not found:
         raise HTTPException(404, "Not found")
-    undo(caller, production_id, found["item_id"], "made")
+    undo(caller, production_id, found["item_id"], "made",
+         {UUID(one["item_id"]): divide(one["value"] * 1000, one["qty"]) for one in found["by_products"]})

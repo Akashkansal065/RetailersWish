@@ -36,24 +36,33 @@ def counts(caller: See):
     return caller.db.execute(LISTING + "ORDER BY c.at DESC LIMIT 200").fetchall()
 
 
+# Movements m of the batch that was counted in row n. Without a batch these are all others: a batch
+# that somebody counted by its number is not a part of the rest.
+SAME_GOODS = (
+    "m.item_id = n.item_id AND CASE WHEN n.batch_id IS NOT NULL THEN m.batch_id = n.batch_id ELSE NOT EXISTS ("
+    "  SELECT FROM stock_count_entries o WHERE o.count_id = %(count)s AND o.item_id = n.item_id AND o.batch_id = m.batch_id) END"
+)
+
+
 def compare(caller: Caller, count: dict) -> list[dict]:
-    """Each counted item with what the system expected. After the count was finished,
-    the difference is the correction that was made."""
+    """Each counted item, or batch of it, with what the system expected. After the count was
+    finished, the difference is the correction that was made."""
     if count["state"] == "finished":
         expected = (
             "(n.counted - coalesce((SELECT sum(m.qty) FROM stock_moves m "
-            " WHERE m.item_id = n.item_id AND m.count_id = %(count)s), 0))::bigint"
+            f" WHERE {SAME_GOODS} AND m.count_id = %(count)s), 0))::bigint"
         )
     else:
         expected = (
-            "coalesce((SELECT sum(m.qty) FROM stock_moves m WHERE m.item_id = n.item_id "
+            f"coalesce((SELECT sum(m.qty) FROM stock_moves m WHERE {SAME_GOODS} "
             " AND m.store_id = %(store)s AND m.at <= n.last), 0)::bigint"
         )
     rows = caller.db.execute(
-        f"SELECT n.item_id, i.name, i.unit, i.pack, i.barcode, {AVERAGE} AS cost, n.counted, n.last, "
+        f"SELECT n.item_id, n.batch_id, b.number AS batch, b.expires, i.name, i.unit, i.pack, i.barcode, {AVERAGE} AS cost, n.counted, n.last, "
         f"       {expected} AS expected FROM ("
-        "  SELECT item_id, sum(qty)::bigint AS counted, max(at) AS last FROM stock_count_entries "
-        "  WHERE count_id = %(count)s GROUP BY item_id) n JOIN items i ON i.id = n.item_id "
+        "  SELECT item_id, batch_id, sum(qty)::bigint AS counted, max(at) AS last FROM stock_count_entries "
+        "  WHERE count_id = %(count)s GROUP BY item_id, batch_id) n JOIN items i ON i.id = n.item_id "
+        "LEFT JOIN batches b ON b.id = n.batch_id "
         "ORDER BY n.last DESC", {"count": count["id"], "store": count["store_id"]},
     ).fetchall()
     for row in rows:
@@ -63,6 +72,20 @@ def compare(caller: Caller, count: dict) -> list[dict]:
                 None if cost is None else round((row["counted"] - row["expected"]) * cost / 1000)
             )
     return rows
+
+
+def missed(caller: Caller, count: dict) -> list[dict]:
+    """In stock by the system, but not counted by anyone. An item without any count is one row, and
+    of the others each batch that nobody saw."""
+    return caller.db.execute(
+        "SELECT i.id AS item_id, x.batch_id, b.number AS batch, i.name, i.unit, i.pack, sum(x.qty)::bigint AS expected FROM ("
+        "  SELECT m.item_id, m.qty, CASE WHEN EXISTS (SELECT FROM stock_count_entries n WHERE n.count_id = %(count)s "
+        "    AND n.item_id = m.item_id) THEN m.batch_id END AS batch_id FROM stock_totals m WHERE m.store_id = %(store)s "
+        "    AND NOT EXISTS (SELECT FROM stock_count_entries n WHERE n.count_id = %(count)s AND n.item_id = m.item_id "
+        "      AND (n.batch_id IS NULL OR n.batch_id = m.batch_id))) x "
+        "JOIN items i ON i.id = x.item_id LEFT JOIN batches b ON b.id = x.batch_id "
+        "GROUP BY i.id, x.batch_id, b.number HAVING sum(x.qty) <> 0 ORDER BY i.name, b.number",
+        {"count": count["id"], "store": count["store_id"]}).fetchall()
 
 
 def find(caller: Caller, count_id: UUID) -> dict:
@@ -85,15 +108,13 @@ def count(count_id: UUID, caller: See):
     found = find(caller, count_id)
     found["lines"] = compare(caller, found)
     if caller.can("stock.levels.view"):
-        # In stock by the system, but not counted by anyone.
-        found["missed"] = caller.db.execute(
-            "SELECT i.id AS item_id, i.name, i.unit, i.pack, sum(m.qty)::bigint AS expected "
-            "FROM stock_totals m JOIN items i ON i.id = m.item_id WHERE m.store_id = %(store)s "
-            "AND NOT EXISTS (SELECT FROM stock_count_entries n "
-            "  WHERE n.count_id = %(count)s AND n.item_id = i.id) "
-            "GROUP BY i.id HAVING sum(m.qty) <> 0 ORDER BY i.name",
-            {"store": found["store_id"], "count": count_id},
-        ).fetchall() if found["state"] == "open" else []
+        found["missed"] = missed(caller, found) if found["state"] == "open" else []
+    # To choose from, for whoever looks at the batch on the pack.
+    found["batches"] = caller.db.execute(
+        "SELECT b.id, b.item_id, b.number, b.expires FROM batches b JOIN items i ON i.id = b.item_id AND i.tracks_batches "
+        "WHERE EXISTS (SELECT FROM stock_totals t WHERE t.batch_id = b.id AND t.store_id = %(store)s AND t.qty <> 0) "
+        "  OR b.created_at > now() - interval '1 year' ORDER BY b.expires NULLS LAST, b.number",
+        {"store": found["store_id"]}).fetchall() if found["state"] == "open" else []
     return found
 
 
@@ -118,6 +139,7 @@ def start_count(body: NewCount, caller: Edit):
 class Entry(BaseModel):
     id: UUID
     item_id: UUID
+    batch_id: UUID | None = None
     qty: Annotated[int, Field(ge=-1_000_000_000, le=1_000_000_000)]  # below zero takes back
 
 
@@ -126,11 +148,16 @@ def add_entries(
     count_id: UUID, entries: Annotated[list[Entry], Field(max_length=500)], caller: Edit
 ):
     still_open(caller, count_id, shared=True)
+    named = {one.batch_id: one.item_id for one in entries if one.batch_id}
+    known = {row["id"]: row["item_id"] for row in caller.db.execute(
+        "SELECT id, item_id FROM batches WHERE id = ANY(%s)", (list(named),))}
+    if named != known:
+        raise HTTPException(422, "This batch does not belong to the item")
     with caller.db.cursor() as cursor:
         cursor.executemany(
-            "INSERT INTO stock_count_entries (id, business_id, count_id, item_id, qty, user_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
-            [(one.id, caller.business_id, count_id, one.item_id, one.qty, caller.user_id)
+            "INSERT INTO stock_count_entries (id, business_id, count_id, item_id, batch_id, qty, user_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+            [(one.id, caller.business_id, count_id, one.item_id, one.batch_id, one.qty, caller.user_id)
              for one in entries],
         )
 
@@ -146,23 +173,40 @@ def end(caller: Caller, count_id: UUID, cancelled: bool) -> None:
     )
 
 
+def taken_from(caller: Caller, count: dict, item: UUID, batch: UUID | None, change: int, named: set[UUID]) -> list[Move]:
+    """Where a correction belongs. What is missing from the rest cannot come out of the batches that
+    were counted by themselves."""
+    if batch or change > 0 or not named:
+        return [Move(item, change, batch)]
+    moves = []
+    for row in caller.db.execute(
+        "SELECT t.batch_id, sum(t.qty)::bigint AS qty FROM stock_totals t JOIN batches b ON b.id = t.batch_id "
+        "WHERE t.item_id = %s AND t.store_id = %s AND NOT t.batch_id = ANY(%s) GROUP BY t.batch_id, b.expires, b.number "
+        "HAVING sum(t.qty) > 0 ORDER BY b.expires NULLS LAST, b.number", (item, count["store_id"], list(named))):
+        less = min(row["qty"], -change)
+        if less:
+            moves.append(Move(item, -less, row["batch_id"]))
+            change += less
+    if change:
+        raise HTTPException(409, "Sales went on after this item was counted by batch. Count its other batches again.")
+    return moves
+
+
 @router.post("/api/counts/{count_id}/finish", status_code=204)
 def finish_count(count_id: UUID, body: Finish, caller: Edit):
     """Correct the stock of every counted item."""
     found = still_open(caller, count_id)
     rows = compare(caller, found)
-    changes = {row["item_id"]: row["counted"] - row["expected"] for row in rows}
+    changes = {(row["item_id"], row["batch_id"]): row["counted"] - row["expected"] for row in rows}
     if any(row["counted"] < 0 for row in rows):
         raise HTTPException(422, "A counted quantity is below zero. Correct it first.")
     if body.missed_are_gone:
-        for row in caller.db.execute(
-            "SELECT item_id, sum(qty)::bigint AS qty FROM stock_totals WHERE store_id = %s "
-            "GROUP BY item_id", (found["store_id"],),
-        ).fetchall():
-            changes.setdefault(row["item_id"], -row["qty"])
+        for row in missed(caller, found):
+            changes[row["item_id"], row["batch_id"]] = -row["expected"]
     end(caller, count_id, False)
     enter(caller, found["store_id"], "adjustment",
-          [Move(item, change) for item, change in changes.items() if change],
+          [move for (item, batch), change in changes.items() if change
+           for move in taken_from(caller, found, item, batch, change, {b for i, b in changes if i == item and b})],
           note=f"Stock count: {found['name']}"[:300], count_id=count_id)
 
 

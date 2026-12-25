@@ -99,7 +99,7 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
         "  coalesce(v.low_stock, i.low_stock) AS low_stock, "
         "  coalesce(s.qty, 0)::bigint AS stock, greatest(coalesce(b.sold, 0), 0)::bigint AS sold, "
         "  (coalesce(o.qty, 0) + coalesce(t.qty, 0))::bigint AS coming, coalesce(h.qty, 0)::bigint AS held, "
-        "  i.lead_days, i.order_min "
+        "  i.lead_days, i.order_min, i.case_size "
         "FROM items i LEFT JOIN stock s ON s.item_id = i.id LEFT JOIN sales b ON b.item_id = i.id "
         "LEFT JOIN store_levels v ON v.item_id = i.id AND v.store_id = %(store)s "
         "LEFT JOIN ordered o ON o.item_id = i.id LEFT JOIN sent t ON t.item_id = i.id "
@@ -116,6 +116,9 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
             target = max(2 * row["low_stock"], row["sold"] * (days + (row["lead_days"] or 0)) // 30, row["low_stock"])
             # Whole units, so 2.3 kg becomes 3 kg.
             row["suggested"] = max(-(-(target - have) // 1000) * 1000, row["order_min"], 1000)
+            if row["case_size"] > 1:  # Suppliers send whole cases.
+                case = row["case_size"] * 1000
+                row["suggested"] = -(-row["suggested"] // case) * case
             found.append(row)
     with every_store(caller):  # A supplier used by one store is good for the others.
         last = caller.db.execute(

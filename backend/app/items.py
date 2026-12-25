@@ -176,6 +176,16 @@ def edit_one(caller: Caller, item_id: UUID, body: ItemEdit) -> None:
         with every_store(caller):
             if caller.db.execute("SELECT 1 FROM stock_totals WHERE item_id = %s AND qty <> 0", (item_id,)).fetchone():
                 raise HTTPException(409, "This item has stock. Correct it to 0 before it becomes a service.")
+    if body.unit is not None or body.tracks_batches is False:
+        with every_store(caller):
+            now = caller.db.execute(
+                "SELECT unit, tracks_batches, EXISTS (SELECT FROM stock_totals t WHERE t.item_id = i.id AND t.qty <> 0) AS stock, "
+                "  EXISTS (SELECT FROM stock_totals t WHERE t.item_id = i.id AND t.qty <> 0 AND t.batch_id IS NOT NULL) AS batches "
+                "FROM items i WHERE id = %s", (item_id,)).fetchone()
+        if now and now["stock"] and body.unit is not None and body.unit != now["unit"]:
+            raise HTTPException(409, f"This item has stock in {now['unit']}. Correct it to 0 before you change the unit, then enter it again.")
+        if now and now["batches"] and body.tracks_batches is False:
+            raise HTTPException(409, "Some of its stock is in batches. Correct it to 0 before you turn batches off.")
     if "cost" in body.model_fields_set:
         caller.db.execute(
             "UPDATE items SET avg_cost = %(cost)s WHERE id = %(id)s AND cost IS DISTINCT FROM %(cost)s",

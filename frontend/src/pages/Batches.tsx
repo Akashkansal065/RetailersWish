@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { patch, post, type Batch } from '../api';
-import { day, isoDay, packs, rupees } from '../format';
+import { day, isoDay, packs, quantity, rupees } from '../format';
 import { DocumentDialog } from './Bills';
 import { Amount, Confirm, Dialog, Field, Form, Loading, matches, Page, Pick, Table, Tag, Text, useLoad, useMe } from '../ui';
 
@@ -57,7 +57,7 @@ export function BatchesPage() {
   );
 }
 
-interface Buyer { id: string; number: string; at: string; customer: string; phone: string; qty: number; store: string }
+interface Buyer { id: string; number: string; at: string; customer: string; phone: string; qty: number; store: string; made_into: string | null }
 
 /** For calling back goods, such as a medicine that the maker recalls. */
 function Buyers({ batch, onClose }: { batch: BatchRow; onClose: () => void }) {
@@ -67,7 +67,8 @@ function Buyers({ batch, onClose }: { batch: BatchRow; onClose: () => void }) {
       {!data ? <Loading error={error} /> : <Table rows={data} rowKey={(row) => row.id} name={`Batch ${batch.number}`} empty="Nobody yet." columns={[
         { title: 'Bill', get: (row) => row.number }, { title: 'Date', get: (row) => row.at, kind: 'time' },
         { title: 'Customer', get: (row) => row.customer || 'Not named' }, { title: 'Phone', get: (row) => row.phone },
-        { title: 'Quantity', get: (row) => row.qty, kind: 'qty', show: (row) => packs(row.qty, batch.pack, batch.unit) },
+        { title: 'Quantity', get: (row) => row.qty, kind: 'qty', show: (row) => (row.made_into ? quantity(row.qty) : packs(row.qty, batch.pack, batch.unit)) },
+        ...(data.some((row) => row.made_into) ? [{ title: 'Inside', get: (row: Buyer) => row.made_into ?? '' }] : []),
       ]} />}
     </Dialog>
   );

@@ -3,6 +3,7 @@ import { get, post, type Business, type Item } from '../api';
 import { forget, read, write } from '../device';
 import { day, rupees, when } from '../format';
 import { byCode, Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Problem, query, storeColumn, Table, Tag, Text, thisMonth, useAction, useLoad, useMe } from '../ui';
+import { InCases } from './InCases';
 import type { Party } from './Parties';
 import { blank, type Draft } from './Purchases';
 
@@ -151,7 +152,8 @@ function ReceiptForm({ started, onClose, onSaved }: { started?: Started; onClose
                 {one.item.tracks_batches && <div className="batch"><input aria-label={`Batch of ${one.item.name}`} placeholder="Batch number" maxLength={60} value={one.batch} onChange={(event) => change(one.key, { batch: event.target.value })} />
                   <label><small>Expires</small><input type="date" aria-label={`Expiry of ${one.item.name}`} value={one.expires} onChange={(event) => change(one.key, { expires: event.target.value })} /></label></div>}
                 {one.item.tracks_serials && <small>Scan the serial numbers when you enter the bill</small>}</td>
-                <td><NumberInput places={3} required aria-label={`Quantity of ${one.item.name}`} value={one.qty} onChange={(qty) => change(one.key, { qty })} onEnter={boxEnter} /></td>
+                <td><NumberInput places={3} required aria-label={`Quantity of ${one.item.name}`} value={one.qty} onChange={(qty) => change(one.key, { qty })} onEnter={boxEnter} />
+                  <InCases item={one.item} onDone={(qty, cost) => change(one.key, { qty, ...(cost === undefined ? {} : { cost }) })} /></td>
                 <td><NumberInput places={2} aria-label={`Rate of ${one.item.name}`} value={one.cost} onChange={(cost) => change(one.key, { cost })} onEnter={boxEnter} /></td>
                 <td><button type="button" className="plain" aria-label={`Remove ${one.item.name}`} onClick={() => setRows(lines.filter((other) => other !== one))}>✕</button></td></tr>
             ))}</tbody></table></div>}

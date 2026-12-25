@@ -13,6 +13,7 @@ import { translated } from '../src/language';
 import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type Breach, type ShopNotice } from '../src/notices';
 import { bestOffers, freeFor, nearly, priceFor, withCoupon, type Offer } from '../src/offers';
 import { byCode } from '../src/ui';
+import { perPiece } from '../src/pages/InCases';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
 test('the tax sums match the server', () => {
@@ -225,4 +226,13 @@ test('the counter says when one step more gets something', () => {
   expect(say([line('a', 100, 2)], { kind: 'buy_get', buy: 2, get: 1 })).toEqual(['Deal: 1 more']);
   expect(say([line('a', 45000, 2)], { kind: 'bill_percent', spend: 100000 })).toEqual(['Deal: ₹100 more']);
   expect(say([line('a', 5000, 2)], { kind: 'bill_percent', spend: 100000 })).toEqual([]);
+});
+
+test('cases become pieces, and the line still comes to the price of the cases', () => {
+  for (const [cases, price, size] of [[2000, 100000, 24], [1000, 9999, 7], [500, 24000, 12], [3000, 1, 3]]) {
+    const one = perPiece(cases, price, size);
+    expect(one.qty).toBe(cases * size);
+    expect(times(one.price, one.qty) - one.discount).toBe(times(price, cases));
+    expect(one.discount).toBeGreaterThanOrEqual(0);
+  }
 });

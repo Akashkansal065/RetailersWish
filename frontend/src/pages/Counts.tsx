@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { get, Offline, post, type Item } from '../api';
 import { read, write } from '../device';
-import { packs, rupees, tablets, when } from '../format';
-import { byCode, Confirm, Dialog, Finder, Form, Loading, Page, Problem, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe } from '../ui';
+import { day, packs, rupees, tablets, when } from '../format';
+import { byCode, Confirm, Dialog, Finder, Form, Loading, Page, Pick, Problem, QtyInput, storeColumn, Table, Tag, Text, useLoad, useMe } from '../ui';
 
 interface Count { id: string; name: string; at: string; store: string; store_id: string; by: string; ended_at: string | null; state: 'open' | 'finished' | 'cancelled'; items: number }
-interface Line { item_id: string; name: string; unit: string; pack: number; barcode: string | null; counted: number; expected: number; last: string; value?: number | null }
-interface Whole extends Count { lines: Line[]; missed?: { item_id: string; name: string; unit: string; pack: number; expected: number }[] }
+interface Line { item_id: string; batch_id: string | null; batch: string | null; expires: string | null; name: string; unit: string; pack: number; barcode: string | null; counted: number; expected: number; last: string; value?: number | null }
+interface Whole extends Count { lines: Line[]; batches: { id: string; item_id: string; number: string; expires: string | null }[]; missed?: { item_id: string; batch_id: string | null; batch: string | null; name: string; unit: string; pack: number; expected: number }[] }
 /** Parts of a strip are rounded, so medicines differ only when the tablets do. */
 const differs = ({ counted, expected, pack }: Line) => (pack > 1 ? tablets(counted, pack) !== tablets(expected, pack) : counted !== expected);
-interface Entry { id: string; item_id: string; qty: number }
+interface Entry { id: string; item_id: string; batch_id: string | null; qty: number }
 const STATES = { open: 'Counting', finished: 'Finished', cancelled: 'Cancelled' };
 
 export function CountsPage() {
@@ -57,7 +57,7 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
   const reload = useCallback(async () => setFresh(await get<Whole>(`counts/${id}`)), [id]);
   const items = useLoad<Item[]>(can('items.list.view') ? 'items' : null);
   const [waiting, setWaiting] = useState<Entry[]>([]);
-  const [last, setLast] = useState<{ item: Item; qty: number }>();
+  const [last, setLast] = useState<{ item: Item; qty: number; batch?: string; scanned: number }>();
   const [problem, setProblem] = useState('');
   const [ending, setEnding] = useState<'finish' | 'cancel'>();
   const finder = useRef<HTMLInputElement>(null);
@@ -91,13 +91,15 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
 
   if (!data) return <Page title="Stock counts"><Loading error={first.error} /></Page>;
   const edit = data.state === 'open' && can('stock.counts.edit') && items.data;
-  const put = (item: Item, qty: number) => {
-    setWaiting((now) => [...now, { id: crypto.randomUUID(), item_id: item.id, qty }]);
+  const put = (item: Item, qty: number, batch = '') => {
+    setWaiting((now) => [...now, { id: crypto.randomUUID(), item_id: item.id, batch_id: batch || null, qty }]);
     return qty;
   };
   const pending = new Map<string, number>();
-  for (const one of waiting) pending.set(one.item_id, (pending.get(one.item_id) ?? 0) + one.qty);
-  const counted = (itemId: string) => (data.lines.find((line) => line.item_id === itemId)?.counted ?? 0) + (pending.get(itemId) ?? 0);
+  const keyFor = (itemId: string, batch?: string | null) => `${itemId}/${batch ?? ''}`;
+  for (const one of waiting) { const at = keyFor(one.item_id, one.batch_id); pending.set(at, (pending.get(at) ?? 0) + one.qty); }
+  const counted = (itemId: string, batch = '') => (data.lines.find((line) => line.item_id === itemId && (line.batch_id ?? '') === batch)?.counted ?? 0) + (pending.get(keyFor(itemId, batch)) ?? 0);
+  const batchesOf = (itemId: string) => (data.batches ?? []).filter((one) => one.item_id === itemId);
   const off = data.lines.filter(differs);
   const value = off.reduce((all, line) => all + (line.value ?? 0), 0);
   return (
@@ -111,33 +113,39 @@ function Counting({ id, onClose }: { id: string; onClose: () => void }) {
       {edit && (
         <div className="counting">
           <Finder list={items.data!} inputRef={finder} autoFocus label="Scan items to count" placeholder="Scan every piece, or type a name"
-            onPick={(item, qty) => { put(item, qty); setLast({ item, qty: counted(item.id) + qty }); }} />
+            onPick={(item, qty) => { put(item, qty); setLast({ item, qty: counted(item.id) + qty, scanned: qty }); }} />
           {last && (
             <div className="done" role="status"><div><b>{last.item.name}</b></div>
-              <label>Counted so far <CountBox key={`${last.item.id}/${last.qty}`} name={last.item.name} pack={last.item.pack} qty={last.qty} onDone={(qty) => {
+              {last.item.tracks_batches && batchesOf(last.item.id).length > 0 && <Pick label="Batch" value={last.batch ?? ''} onChange={(batch) => {
+                // What was just scanned moves to the batch that the pack shows.
+                if (last.scanned) { put(last.item, -last.scanned, last.batch); put(last.item, last.scanned, batch); }
+                setLast({ ...last, batch, qty: counted(last.item.id, batch) + last.scanned });
+              }} options={[['', 'Not looked at'], ...batchesOf(last.item.id).map((one): [string, string] => [one.id, `${one.number}${one.expires ? `, expires ${day(one.expires)}` : ''}`])]} />}
+              <label>Counted so far <CountBox key={`${last.item.id}/${last.batch ?? ''}/${last.qty}`} name={last.item.name} pack={last.item.pack} qty={last.qty} onDone={(qty) => {
                 if (qty > 1_000_000_000) { setProblem('That quantity is too large'); return; }
-                put(last.item, qty - counted(last.item.id));
-                setLast({ ...last, qty });
+                put(last.item, qty - counted(last.item.id, last.batch), last.batch);
+                setLast({ ...last, qty, scanned: 0 });
               }} onEnter={(code) => {
                 finder.current?.focus();
                 const next = code && byCode(items.data!, code);
-                if (next) { put(...next); setLast({ item: next[0], qty: counted(next[0].id) + next[1] }); }
+                if (next) { put(...next); setLast({ item: next[0], qty: counted(next[0].id) + next[1], scanned: next[1] }); }
               }} /> {last.item.unit}</label></div>
           )}
         </div>
       )}
       <Problem text={problem} />
       <p>{data.lines.length} items counted, {off.length} differ{can('items.cost.view') && off.length > 0 && `, worth ${rupees(value)} at cost`}.</p>
-      <Table rows={data.lines} rowKey={(row) => row.item_id} name={`Count ${data.name}`} total={can('items.cost.view')} empty="Nothing scanned yet." columns={[
+      <Table rows={data.lines} rowKey={(row) => row.item_id + (row.batch_id ?? '')} name={`Count ${data.name}`} total={can('items.cost.view')} empty="Nothing scanned yet." columns={[
         { title: 'Item', get: (row) => row.name },
+        ...(data.lines.some((row) => row.batch_id) ? [{ title: 'Batch', get: (row: Line) => row.batch ?? 'The rest' }] : []),
         { title: 'Counted', get: (row) => row.counted, kind: 'qty', show: (row) => packs(row.counted, row.pack) },
         { title: 'Expected', get: (row) => row.expected, kind: 'qty', show: (row) => packs(row.expected, row.pack) },
         { title: 'Difference', get: (row) => row.counted - row.expected, kind: 'qty', show: (row) => (!differs(row) ? '' : <Tag tone="warn">{row.counted > row.expected ? '+' : ''}{packs(row.counted - row.expected, row.pack, row.unit)}</Tag>) },
         ...(can('items.cost.view') ? [{ title: 'Worth', get: (row: Line) => row.value || null, kind: 'money' as const }] : []),
       ]} />
       {Boolean(data.missed?.length) && <details><summary>{data.missed!.length} items in stock were not counted</summary>
-        <Table rows={data.missed!} rowKey={(row) => row.item_id} name="Not counted" columns={[
-          { title: 'Item', get: (row) => row.name }, { title: 'Expected', get: (row) => row.expected, kind: 'qty', show: (row) => packs(row.expected, row.pack) }, { title: 'Unit', get: (row) => row.unit }]} /></details>}
+        <Table rows={data.missed!} rowKey={(row) => row.item_id + (row.batch_id ?? '')} name="Not counted" columns={[
+          { title: 'Item', get: (row) => (row.batch ? `${row.name}, batch ${row.batch}` : row.name) }, { title: 'Expected', get: (row) => row.expected, kind: 'qty', show: (row) => packs(row.expected, row.pack) }, { title: 'Unit', get: (row) => row.unit }]} /></details>}
       {ending === 'cancel' && <Confirm title="Cancel this count?" text="Nothing in stock changes. The count can't be opened again." label="Cancel count" onClose={() => setEnding(undefined)}
         action={async () => { await post(`counts/${id}/cancel`); setEnding(undefined); await reload(); }} />}
       {ending === 'finish' && <Finish id={id} off={off.length} onClose={() => setEnding(undefined)} onSaved={() => { setEnding(undefined); void reload(); }} />}

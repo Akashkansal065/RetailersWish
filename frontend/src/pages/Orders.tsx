@@ -8,6 +8,7 @@ import {
   byCode, Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Problem, query, storeColumn, Table, Tag, Text, thisMonth,
   useAction, useLoad, useMe,
 } from '../ui';
+import { InCases } from './InCases';
 import type { Party } from './Parties';
 import { blank, type Draft } from './Purchases';
 
@@ -106,7 +107,8 @@ function NewOrder({ onClose, onSaved }: { onClose: () => void; onSaved: (id: str
             <tbody>{lines.map((line) => (
               <tr key={line.item_id}>
                 <td>{line.name}<small>{line.unit}</small></td>
-                <td><NumberInput places={3} aria-label={`Quantity of ${line.name}`} value={line.qty} onChange={(qty) => change(line.item_id, { qty })} onEnter={boxEnter} /></td>
+                <td><NumberInput places={3} aria-label={`Quantity of ${line.name}`} value={line.qty} onChange={(qty) => change(line.item_id, { qty })} onEnter={boxEnter} />
+                  {(() => { const item = items.data!.find((one) => one.id === line.item_id); return item && <InCases item={item} onDone={(qty, price) => change(line.item_id, { qty, ...(price === undefined ? {} : { price }) })} />; })()}</td>
                 <td><NumberInput places={2} aria-label={`Rate of ${line.name}`} value={line.price} onChange={(price) => change(line.item_id, { price })} onEnter={boxEnter} /></td>
                 <td className="number">{rupees(times(line.price ?? 0, line.qty ?? 0))}</td>
                 <td><button type="button" className="plain" aria-label={`Remove ${line.name}`} onClick={() => setLines((old) => old.filter((one) => one !== line))}>✕</button></td>

@@ -7,6 +7,7 @@ import {
   Amount, byCode, Dialog, Finder, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, Pick, query, storeColumn, Table, Tag, Text, thisMonth,
   useLoad, useMe,
 } from '../ui';
+import { InCases } from './InCases';
 import { DocumentDialog } from './Bills';
 import { PhotoButton, Unmatched, type ReadBill, type ReadLine } from './BillPhoto';
 import { ItemForm } from './Items';
@@ -258,7 +259,8 @@ export function NewPurchasePage() {
                     {line.item.tracks_serials && <textarea rows={2} aria-label={`Serial numbers of ${line.item.name}`} placeholder="Scan each serial number"
                       value={line.serials ?? ''} onChange={(e) => change(keyOf(line), { serials: e.target.value, qty: serialsIn(e.target.value).length * 1000 || null })} />}
                   </td>
-                  {box('Quantity', 'qty', { places: 3, required: true })}
+                  <td><NumberInput places={3} required aria-label={`Quantity of ${line.item.name}`} value={line.qty} onChange={(qty) => change(keyOf(line), { qty })} onEnter={boxEnter} />
+                    <InCases item={line.item} onDone={(qty, price, discount) => change(keyOf(line), { qty, ...(price === undefined ? {} : { price, discount: discount || null }) })} /></td>
                   {trade && box('Free', 'free', { places: 3 })}
                   {box('Rate', 'price', { required: true })}
                   {box('Discount', 'discount')}

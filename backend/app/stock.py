@@ -338,14 +338,20 @@ def batches(caller: Annotated[Caller, needs("stock.batches.view")]):
 
 @router.get("/api/batches/{batch_id}/sales")
 def batch_sales(batch_id: UUID, caller: Annotated[Caller, needs("stock.batches.view")]):
-    """Who bought from a batch, for calling goods back. Returned goods are taken off."""
+    """Who bought from a batch, for calling goods back, also inside something that the shop made or
+    packed from it. Returned goods are taken off."""
     rows = caller.db.execute(
+        "WITH RECURSIVE inside AS (SELECT %s::uuid AS id UNION SELECT o.batch_id FROM inside i "
+        "  JOIN stock_moves u ON u.batch_id = i.id AND u.qty < 0 AND u.work_id IS NOT NULL "
+        "  JOIN stock_moves o ON o.work_id = u.work_id AND o.qty > 0 AND o.batch_id IS NOT NULL "
+        "  WHERE NOT EXISTS (SELECT FROM work_undone w WHERE w.work_id = u.work_id)) "
         "SELECT b.id, b.number, b.at, b.party_name AS customer, coalesce(p.phone, r.phone, '') AS phone, s.name AS store, "
-        "  (-sum(m.qty))::bigint AS qty FROM stock_moves m JOIN documents d ON d.id = m.document_id "
+        "  (-sum(m.qty))::bigint AS qty, string_agg(DISTINCT v.name || ', ' || t.number, '; ') FILTER (WHERE t.id <> %s) AS made_into "
+        "FROM stock_moves m JOIN batches t ON t.id = m.batch_id JOIN items v ON v.id = t.item_id JOIN documents d ON d.id = m.document_id "
         "JOIN documents b ON b.id = coalesce(d.original_id, d.id) JOIN stores s ON s.id = b.store_id "
         "LEFT JOIN parties p ON p.id = b.party_id LEFT JOIN prescriptions r ON r.document_id = b.id "
-        "WHERE m.batch_id = %s AND m.kind IN ('sale', 'sale_return') "
-        "GROUP BY b.id, p.phone, r.phone, s.name HAVING sum(m.qty) < 0 ORDER BY b.at DESC LIMIT 5000", (batch_id,)).fetchall()
+        "WHERE m.batch_id IN (SELECT id FROM inside) AND m.kind IN ('sale', 'sale_return') "
+        "GROUP BY b.id, p.phone, r.phone, s.name HAVING sum(m.qty) < 0 ORDER BY b.at DESC LIMIT 5000", (batch_id, batch_id)).fetchall()
     if not caller.can("customers.list.view"):
         for row in rows:
             row["customer"] = row["phone"] = ""

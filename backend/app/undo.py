@@ -10,7 +10,8 @@ from app.stock import Move, enter
 NOT_UNDONE = "NOT EXISTS (SELECT FROM work_undone w WHERE w.work_id = {}.id)"
 
 
-def undo(caller: Caller, work_id: UUID, made: UUID, kind: str) -> None:
+def undo(caller: Caller, work_id: UUID, made: UUID, kind: str, costs: dict[UUID, int] | None = None) -> None:
+    """costs is what other things that came out of it were worth, for one unit."""
     lock(caller, work_id)
     with every_store(caller):
         if caller.db.execute("SELECT 1 FROM work_undone WHERE work_id = %s", (work_id,)).fetchone():
@@ -22,6 +23,7 @@ def undo(caller: Caller, work_id: UUID, made: UUID, kind: str) -> None:
             raise HTTPException(409, "This is from before it could be undone. Correct the stock instead.")
         new_cost = caller.db.execute(
             "SELECT cost FROM stock_moves WHERE work_id = %s AND item_id = %s", (work_id, made)).fetchone()["cost"]
+    known = {made: new_cost, **(costs or {})}
     store = moves[0]["store_id"]
     if caller.store and caller.store != store:
         raise HTTPException(403, "This was made in another store")
@@ -37,5 +39,5 @@ def undo(caller: Caller, work_id: UUID, made: UUID, kind: str) -> None:
                       (work_id, caller.business_id, caller.user_id))
     # Each goes back at the cost it moved at.
     enter(caller, store, kind, [
-        Move(one["item_id"], -one["qty"], one["batch_id"], cost=new_cost if one["item_id"] == made else one["cost"])
+        Move(one["item_id"], -one["qty"], one["batch_id"], cost=known.get(one["item_id"], one["cost"]))
         for one in moves], note="Undone")
