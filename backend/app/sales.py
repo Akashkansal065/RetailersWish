@@ -6,13 +6,15 @@ one only when the sums or the number are wrong, and otherwise saves it and flags
 anything the owner should look at.
 """
 
+import hashlib
+import json
 import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from app import documents, medical, recipes, serials
@@ -33,7 +35,7 @@ from app.db import limit_to_store
 from app.deliveries import Delivery, add_delivery
 from app.documents import Line
 from app.dues import COUNTS_AS_OVERDUE, LIMIT
-from app.fields import MAX_AMOUNT, Free, Gstin, Name, Note, Paise, Qty, StateCode
+from app.fields import MAX_AMOUNT, Free, Gstin, Name, Note, Paise, Qty, StateCode, rupees
 from app.items import list_items
 from app.loyalty import Points, enter, points_part, points_problem, settle_points, take_back_points
 from app.members import join, leave
@@ -42,6 +44,7 @@ from app.notes import give_back, late_flags
 from app.offers import for_counter, free_for, offers_problem, price_for
 from app.parties import add_entry
 from app.price_lists import price_lists
+from app.push import tell
 from app.registrations import of_store
 from app.serials import Serials
 from app.stock import AVERAGE, HELD, batches_in_stock
@@ -49,6 +52,8 @@ from app.taxes import inside, round_off, times
 from app.vouchers import Credit, problem_with, spend
 
 router = APIRouter()
+
+TOO_MUCH_OFF, OTHER_PRICE = "Discount above the limit", "Price differs from the item list"
 
 Counter = Annotated[Caller, needs("billing.counter.edit")]
 SeeBills = Annotated[Caller, needs("billing.counter.edit", "billing.bills.view")]
@@ -85,9 +90,29 @@ def take_counter(body: NewCounter, caller: Counter):
     return row
 
 
+Mark = Annotated[str | None, Query(max_length=64)]
+
+
+def news(rows: list[dict], moving: tuple[str, ...], mark: str) -> dict:
+    """The list for a counter that has the one with this mark. What changes with every bill comes
+    apart, as one short list for each field, so that the rest is only sent when it is another."""
+    now = {field: [row.pop(field) for row in rows] for field in moving if rows and field in rows[0]}
+    found = hashlib.sha256(json.dumps([sorted(now), rows], default=str).encode()).hexdigest()
+    return {"mark": found, "rows": None if found == mark else rows, "now": now}
+
+
 @router.get("/api/counter-data")
-def counter_data(caller: Counter, code: str):
-    """Everything a counter keeps so that it can bill without internet."""
+def counter_data(caller: Counter, code: str, items_mark: Mark = None, customers_mark: Mark = None):
+    """Everything a counter keeps so that it can bill without internet. A counter that says which
+    lists it has gets only what is new, because it asks every few minutes."""
+    found = everything(caller, code)
+    if items_mark is not None and customers_mark is not None:
+        found["items"] = news(found["items"], ("stock", "held", "avg_cost"), items_mark)
+        found["customers"] = news(found["customers"], ("overdue", "credit_left", "points"), customers_mark)
+    return found
+
+
+def everything(caller: Caller, code: str) -> dict:
     with every_store(caller):
         counter = caller.db.execute(
             "SELECT c.store_id, s.name FROM counters c JOIN stores s ON s.id = c.store_id "
@@ -310,7 +335,7 @@ def things_to_check(
         row["price"] != row["expected"] and (row["item"]["id"], row["price"]) not in agreed and not row["item"]["ask_price"]
         for row in rows
     ):
-        flags.append("Price differs from the item list")
+        flags.append(OTHER_PRICE)
     if any(row["item"]["ask_price"] and row["item"]["mrp"] is not None and row["price"] > row["item"]["mrp"] for row in rows):
         flags.append("Sold above the MRP")
     business = caller.db.execute(
@@ -330,7 +355,7 @@ def things_to_check(
     claimed = {offer.id: offer.amount for offer in bill.offers}
     typed = sum(line.discount for line in bill.lines) - sum(claimed.values())
     if typed * 100 > may_give and "billing.discounts.edit" not in allowed:
-        flags.append("Discount above the limit")
+        flags.append(TOO_MUCH_OFF)
     if "billing.discounts.edit" not in allowed and any(
         line.free > free_for(items[line.item_id], line.qty) for line in bill.lines
     ):
@@ -465,6 +490,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         raise Refused("the salesperson is not in this shop's list")
 
     problems = [problem_with(caller, credit, bill.at) for credit in bill.credits]
+    flags = [*things_to_check(caller, bill, lines, items, customer), *filter(None, problems), *serials.problems(caller, bill)]
     documents.save(caller, {
         "id": bill.id, "store_id": counter["store_id"], "kind": "sale", "number": bill.number,
         "at": bill.at, "user_id": bill.user_id, "party_id": bill.party_id,
@@ -474,8 +500,7 @@ def save_bill(caller: Caller, bill: Bill) -> str:
         "salesperson_id": bill.salesperson_id, "commission_bp": seller["commission_bp"] if seller else None,
         "party_ref": bill.party_ref.strip(),
         "due": due_day(bill, customer),
-        "flags": [*things_to_check(caller, bill, lines, items, customer), *filter(None, problems),
-                  *serials.problems(caller, bill)],
+        "flags": flags,
         "request_hash": request_hash,
     }, lines)
     for payment in bill.payments:
@@ -502,6 +527,11 @@ def save_bill(caller: Caller, bill: Bill) -> str:
             caller, bill.party_id, bill.total - paid, "document",
             document_id=bill.id, at=bill.at, user_id=bill.user_id,
         )
+    if TOO_MUCH_OFF in flags:
+        off = sum(line.discount for line in bill.lines)
+        who = caller.db.execute("SELECT name FROM users WHERE id = %s", (bill.user_id,)).fetchone()["name"]
+        tell(caller.db, caller.business_id, counter["store_id"], "discount", f"{rupees(off)} off on one bill",
+             f"{who} gave more than the limit on bill {bill.number} of {rupees(bill.total)}.", "bills?check")
     return "saved"
 
 

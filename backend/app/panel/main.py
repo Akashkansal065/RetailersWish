@@ -18,7 +18,7 @@ from app import vault
 from app.db import open_pool, transaction
 from app.faults import catcher, visitor
 from app.fields import Password, Username
-from app.panel import billing, breaches, service, shops, support, team
+from app.panel import billing, breaches, products, service, shops, support, team
 from app.panel.core import SignedIn
 from app.security import hash_password, matching_step, new_token, password_matches, token_hash
 
@@ -36,7 +36,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="RetailersWish panel", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
-ROUTERS = [one.router for one in (shops, billing, support, service, team, breaches)]
+ROUTERS = [one.router for one in (shops, billing, support, service, team, breaches, products)]
 for router in ROUTERS:
     app.include_router(router)
 app.add_exception_handler(Exception, catcher("panel"))

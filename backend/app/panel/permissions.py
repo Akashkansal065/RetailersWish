@@ -57,6 +57,7 @@ CATALOGUE = {
         "label": "Service",
         "tabs": {
             "keys": _tab("Keys of outside services", "view", "edit"),
+            "products": _tab("The product list that all shops share", "view", "edit"),
             "settings": _tab("Sign-up, trial and invoice settings", "view", "edit"),
         },
     },

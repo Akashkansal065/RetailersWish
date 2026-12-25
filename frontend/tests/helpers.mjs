@@ -41,7 +41,11 @@ export async function run(name, port, test) {
     return page;
   }
   const go = async (page, tab) => {
-    await page.getByRole('navigation').getByRole('link', { name: tab, exact: true }).click();
+    const nav = page.getByRole('navigation');
+    await page.waitForFunction(() => document.querySelector('nav button') && !document.querySelector('dialog[open]')); // Until then the menu cannot be used.
+    const find = nav.getByRole('searchbox'); // Only people with many pages have it.
+    if (await find.count()) await find.fill(tab);
+    await nav.getByRole('link', { name: tab, exact: true }).click();
     await page.waitForFunction((label) => document.title.startsWith(label), tab);
     await page.waitForFunction(() => !document.getElementById('root').textContent.includes('Loading…'));
   };

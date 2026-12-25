@@ -13,7 +13,8 @@ from pydantic import BaseModel, Field, StringConstraints
 from app import pay
 from app.core import Caller, between, lock, needs
 from app.db import transaction
-from app.fields import Note, Qty, ShopCode
+from app.fields import Note, Qty, ShopCode, rupees
+from app.push import tell
 from app.stock import KIT_PARTS
 from app.taxes import round_off, times
 
@@ -104,6 +105,7 @@ def send_order(code: ShopCode, body: OnlineOrder, request: Request):
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
             (body.id, business, body.name, body.phone, body.address, body.note, json.dumps(lines), total),
         )
+        tell(db, business, None, "order", "New online order", f"{len(lines)} {'item' if len(lines) == 1 else 'items'} for {rupees(total)}", "online-orders")
     return {"total": total}
 
 

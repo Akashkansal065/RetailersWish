@@ -22,6 +22,7 @@ await run('goods_in', 8143, async ({ server, device, visit, go, scan, save, tota
   // ---- A case barcode, and goods that come with only a challan ----
   await go(owner, 'Items');
   await owner.getByRole('row', { name: /Tea 250 g/ }).getByRole('button', { name: 'Tea 250 g' }).click();
+  await owner.getByText('More about this item').click();
   await owner.getByText('More barcodes, such as on a case').click();
   await owner.getByRole('button', { name: 'Add a barcode' }).click();
   await owner.getByLabel('Other barcode').fill('CASE-TEA');

@@ -309,6 +309,7 @@ interface Mine {
   login: { name: string; username: string; email: string | null; phone: string | null; google_email: string | null; role: string; store: string | null; created_at: string };
   employee: { name: string; phone: string; title: string; joined: string } | null;
   sign_ins: { id: number; at: string; ok: boolean; ip: string; device: string }[];
+  alerts: { at: string; device: string }[];
 }
 
 export function MyDataDialog({ onClose }: { onClose: () => void }) {
@@ -319,6 +320,7 @@ export function MyDataDialog({ onClose }: { onClose: () => void }) {
       <dt>Role</dt><dd>{data.login.role}{data.login.store && `, ${data.login.store}`}</dd><dt>Since</dt><dd>{day(data.login.created_at)}</dd>
       {data.employee && <><dt>Employee record</dt><dd>{[data.employee.name, data.employee.title, data.employee.phone].filter(Boolean).join(', ')}, joined {day(data.employee.joined)}</dd></>}</dl>
     <p>{me.on_payroll && <>Your attendance, pay and advances are under <a href="#/my-pay" onClick={onClose}>My pay</a>. </>}Bills and changes that you made carry your name. To correct or erase something, ask {me.business}, or write to us under <a href="#/help" onClick={onClose}>Help</a>. <a href="#/privacy" target="_blank" rel="noopener">Privacy notice</a></p>
+    {data.alerts.length > 0 && <p>Alerts go to {data.alerts.map((one) => `${one.device}, since ${day(one.at)}`).join('; ')}. Turn them off on that device, or sign it out.</p>}
     <h3>Your sign-ins</h3>
     <Table rows={data.sign_ins} rowKey={(row) => String(row.id)} name="My sign-ins" columns={[{ title: 'Time', get: (row) => row.at, kind: 'time' }, { title: 'Result', get: (row) => (row.ok ? 'Signed in' : 'Refused') },
       { title: 'Internet address', get: (row) => row.ip }, { title: 'Device', get: (row) => row.device }]} />

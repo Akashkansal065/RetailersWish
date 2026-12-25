@@ -12,6 +12,7 @@ import { KeysPage, SettingsPage } from './Service';
 import { OverviewPage, PeoplePage, ShopsPage, SignInsPage, TeamLogPage } from './Shops';
 import { AddonsPage, PaymentsPage, PlansPage } from './Money';
 import { ServiceBreachesPage } from './Breaches';
+import { ProductsPage } from './Products';
 import { ShopPage } from './Shop';
 
 export interface Member { id: string; username: string; name: string; role: string; two_steps: boolean; permissions: string[] }
@@ -32,6 +33,7 @@ const TABS: Tab[] = [
   { path: 'sign-ins', label: 'Sign-ins', group: 'Logs', page: SignInsPage, needs: 'logs.signins.view' },
   { path: 'log', label: 'What our team did', group: 'Logs', page: TeamLogPage, needs: 'logs.team.view' },
   { path: 'breaches', label: 'Data breaches', group: 'Privacy', page: ServiceBreachesPage, needs: 'privacy.breaches.view' },
+  { path: 'products', label: 'Product list', group: 'Service', page: ProductsPage, needs: 'service.products.view' },
   { path: 'keys', label: 'Keys', group: 'Service', page: KeysPage, needs: 'service.keys.view' },
   { path: 'settings', label: 'Settings', group: 'Service', page: SettingsPage, needs: 'service.settings.view' },
   { path: 'team', label: 'Our team', group: 'Team', page: TeamPage, needs: 'team.people.view' },

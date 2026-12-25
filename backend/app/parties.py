@@ -396,10 +396,13 @@ SCALE = {"opening": 100, "credit_limit": 100, "credit_days": 1}
 
 
 def import_parties(caller: Caller, kind: str, data: bytes, save: bool) -> dict:
-    """Check a file, and save it only when every row is good. A row is someone the shop
-    already has when the phone, the GSTIN or, without those, the name is the same."""
+    return import_table(caller, kind, read_rows(data), save)
+
+
+def import_table(caller: Caller, kind: str, rows: list[tuple], save: bool, first_row: int = 2, leave_out: bool = False) -> dict:
+    """Check a list, and save it only when every row is good, unless the others may be left out. A row is
+    someone the shop already has when the phone, the GSTIN or, without those, the name is the same."""
     new_kind, change_of = (NewCustomer, CustomerEdit) if kind == "customer" else (NewSupplier, SupplierEdit)
-    rows = read_rows(data)
     header = [str(value or "").strip().lower() for value in (rows[0] if rows else [])]
     fields = [field if (field := COLUMNS.get(title)) in new_kind.model_fields else None for title in header]
     if "name" not in fields:
@@ -419,7 +422,7 @@ def import_parties(caller: Caller, kind: str, data: bytes, save: bool) -> dict:
             known[key] = row["id"]
         nameless[row["name"].lower()] = row["id"]
     seen, errors, new, changed = {}, [], [], []
-    for number, row in enumerate(rows[1:], start=2):
+    for number, row in enumerate(rows[1:], start=first_row):
         values = {
             field: value for field, value in zip(fields, row, strict=False)
             if field and value is not None and str(value).strip()
@@ -452,11 +455,11 @@ def import_parties(caller: Caller, kind: str, data: bytes, save: bool) -> dict:
         else:
             new.append(party)
 
-    result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "saved": False,
+    result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "wrong": len(errors), "saved": False,
               # What is already owed is only for new people. For the others it would count twice.
               "opening": sum(party.opening for party in new),
               "skipped": sum(1 for _, party in changed if party.opening)}
-    if save and not errors:
+    if save and (leave_out or not errors):
         for party in new:
             insert_party(caller, kind, party)
         for party_id, party in changed:

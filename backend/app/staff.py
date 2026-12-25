@@ -78,6 +78,7 @@ class BusinessEdit(BaseModel):
     online_pay: bool = None
     medical: bool = None
     link_orders: bool = None
+    share_products: bool = None
     distributor: bool = None
     rx_ask: Literal["all", "H1"] = None
     scale_prefix: Annotated[str, StringConstraints(pattern=r"^(2[1-9])?$")] = None
@@ -101,7 +102,7 @@ def business(caller: Annotated[Caller, needs("business.details.view")], whole: b
     """With the GSTIN and state of the store that is chosen, unless whole asks for the business's own."""
     found = caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
-        "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, link_orders, "
+        "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, link_orders, share_products, "
         "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
         "       let_go_limit, usual_credit, overdue_ignore, stock_check, hsn_digits, point_days, late_bp, late_free, late_marks, quote_terms, order_terms, "
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
@@ -139,6 +140,17 @@ def edit_business(body: BusinessEdit, caller: Annotated[Caller, needs("business.
             "INSERT INTO roles (business_id, name, permissions) VALUES (%s, 'Field salesperson', %s) "
             "ON CONFLICT DO NOTHING", (caller.business_id, sorted(FIELD_SALESPERSON)),
         )
+
+
+@router.get("/api/first-steps")
+def first_steps(caller: Annotated[Caller, needs("business.details.edit")]):
+    """What a new shop has done already. The screen knows about the printer, which belongs to a device."""
+    return caller.db.execute(
+        "SELECT (b.phone <> '') AS details, EXISTS (SELECT FROM stores WHERE address <> '') AS address, "
+        "  EXISTS (SELECT FROM items) AS items, EXISTS (SELECT FROM stock_totals) AS stock, "
+        "  EXISTS (SELECT FROM parties WHERE kind = 'customer') AS customers, "
+        "  EXISTS (SELECT FROM documents WHERE kind = 'sale') AS bill, (SELECT count(*) > 1 FROM users) AS staff "
+        "FROM businesses b").fetchone()
 
 
 class NewStore(BaseModel):

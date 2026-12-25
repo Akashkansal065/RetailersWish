@@ -9,6 +9,7 @@ from app import messages, orders, payroll, sale_orders, statements, whatsapp
 from app.bill_links import token_for
 from app.core import IST, Caller, day_start, held_by, today
 from app.dues import OVERDUE
+from app.fields import rupees
 from app.licences import licences
 from app.money import NOT_CANCELLED, NOT_COSTS
 from app.reports import today_summary
@@ -16,16 +17,6 @@ from app.reports import today_summary
 AT_ONCE = 40  # messages in one go, for each kind
 DAY = range(9, 20)  # hours in which people may get a message
 EVENING = 21
-
-
-def rupees(paise: int) -> str:
-    """₹1,23,456.50, with commas as India writes them."""
-    whole, part = divmod(abs(paise), 100)
-    text = str(whole)
-    head, tail = text[:-3], text[-3:]
-    while head:
-        head, tail = head[:-2], f"{head[-2:]},{tail}"
-    return f"{'-' if paise < 0 else ''}₹{tail}" + (f".{part:02d}" if part else "")
 
 
 def note(caller: Caller, kind: str, subject, problem: str = "") -> None:

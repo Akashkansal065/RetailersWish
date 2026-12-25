@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { get, post, type Business, type Item } from '../api';
 import { read, write } from '../device';
 import { day, isoDay, monthEnd, monthOf, percent, quantity, rupees } from '../format';
+import { dearer } from '../margin';
 import { onTop, roundOff, sum, taxOf, times } from '../taxes';
 import {
   Amount, byCode, Dialog, Finder, Form, Loading, MethodPick, NumberInput, Page, PeriodPick, Pick, query, storeColumn, Table, Tag, Text, thisMonth,
@@ -116,6 +117,16 @@ export const serialsIn = (text = '') => text.split(/[\n,]+/).map((one) => one.tr
 export const blank = (): Draft => ({
   id: crypto.randomUUID(), supplier: null, ref: '', date: isoDay(), interstate: false, lines: [], total: null, paid: null, method: 'bank', note: '',
 });
+
+/** A supplier who charges more eats up what the shop earns, unless the price goes up as well. */
+function CostsMore({ line, claims, onPrice }: { line: DraftLine; claims: boolean; onPrice?: (price: number) => void }) {
+  const found = dearer(line.item, line, claims);
+  if (!found) return null;
+  return <div className="dearer"><Tag tone="warn">Was {rupees(line.item.cost!)}, now {rupees(found.cost)}</Tag>
+    <small>{found.now < 0 ? 'You lose money at this price.' : found.now < found.before ? `You earn ${percent(found.now)} instead of ${percent(found.before)}.` : `You still earn ${percent(found.now)}.`}</small>
+    {onPrice && found.now < found.before && (found.suggested !== null ? <button type="button" className="plain link" onClick={() => onPrice(found.suggested!)}>Sell at {rupees(found.suggested)}</button>
+      : <small>The price is at the MRP already.</small>)}</div>;
+}
 
 /** Medicine packs print only the month, and the medicine is good until its last day. */
 function Expiry({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
@@ -254,7 +265,8 @@ export function NewPurchasePage() {
               return (
                 <tr key={keyOf(line)}>
                   <td>{line.item.name}<small>{line.item.unit}</small>
-                    {line.item.cost != null && line.price != null && line.price > line.item.cost * 1.02 && !line.item.is_service && <Tag tone="warn">Was {rupees(line.item.cost)}</Tag>}
+                    {!line.item.is_service && <CostsMore line={line} claims={shop.data ? shop.data.gst_scheme === 'regular' : true}
+                      onPrice={editPrices ? (new_price) => change(keyOf(line), { new_price }) : undefined} />}
                     {draft.ordered?.[line.item.id] !== undefined && (line.qty ?? 0) > draft.ordered[line.item.id] && <Tag tone="warn">Only {quantity(draft.ordered[line.item.id])} still to come on the order</Tag>}
                     {line.item.tracks_batches && <div className="batch">
                       <input aria-label={`Batch of ${line.item.name}`} placeholder="Batch number" maxLength={60} value={line.batch ?? ''} onChange={(e) => change(keyOf(line), { batch: e.target.value })} />

@@ -68,6 +68,9 @@ Google. Each way appears on the screens once its keys are saved in the panel.
 Tests fail if a table with a `business_id` has no row level security or no
 trigger.
 
+- When `postings` reads a new table, add it to `POSTED` in a migration like `0039`, so that the kept sums of a month are
+  forgotten when something is entered into it. The tests compare them with the real books at the end of every run.
+
 ## Stores, accounts and the online page
 
 - Stock, bills and cash belong to a store. PostgreSQL shows a person who is limited to
@@ -147,6 +150,12 @@ reminders on WhatsApp, and the evening email. It finds the shops as the database
 each shop's work with the web server's limited role. A job runs again and again, so it has to notice what
 is done already. Add new ones to `JOBS`.
 
+The same process sends alerts to phones within a second (`app/push.py`). `tell()` writes one down together with the bill or
+order that caused it, and the database wakes the process. The keys for this come from `SECRETS_KEY`.
+
+The nightly backup also runs `learn()` in `app/products.py`. It adds what is printed on a pack to the shared product list, once
+three shops have the same barcode and two of them call it the same. A shop can opt out under "Business details".
+
 ## Outside services
 
 - The keys of the whole service are in `KEYS` in `app/vault.py` and set in the panel. The keys of a
@@ -155,15 +164,19 @@ is done already. Add new ones to `JOBS`.
   `app/gstn.py` follows the published format of the e-invoice system. That one has not met the real
   system yet: try it in a provider's sandbox first. The same is true of `app/gst_portal.py`, which fetches GSTR-2B.
 - `app/assistant.py` gives Claude only reports that the person could open, without phones or addresses.
-  What it reads from a bill only fills in a form.
+  What it reads from a bill only fills in a form. The `prepare_` tools only return what to show, and the person's own click
+  saves it through the usual route with the usual checks. Never give it a tool that writes.
 
 ## Two shops together
 
 - `app/linked.py` connects a supplier and a customer who both use the app. The customer's account link is the key: the buying
   shop keeps its token, and each step runs limited to one of the two businesses. Row level security stays on throughout.
 - Orders from account links and from connected shops are rows of `online_orders` with a `party_id`.
+- `app/linked_returns.py` does the same for goods that go back and for credit and debit notes. Each shop saves its own document,
+  whose ID comes from the other's, so nothing is entered twice.
 - `supplier_items` remembers which item a line on a supplier's bill was, from any source.
 - `app/bill_files.py` knows the usual column names of supplier files. Add others to `COLUMNS`.
+- `app/moving.py` reads whole lists from other shop software. Other names of columns go into `ITEM_NAMES` and `PARTY_NAMES`.
 
 ## Payroll
 

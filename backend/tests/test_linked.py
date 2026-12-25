@@ -162,3 +162,105 @@ def test_reading_files_of_other_software():
     assert amounts.lines[0].gst_percent is None  # An amount, not a rate.
     assert [day_of(one) for one in ("05-12-26", "5 Dec 2026", "2026-12-05T00:00:00", "31/02/2026", "soon")] == ["2026-12-05"] * 3 + [None, None]
     assert [day_of(one, last=True) for one in ("Mar-27", "02/2028", "15/03/2027")] == ["2027-03-31", "2028-02-29", "2027-03-15"]
+
+
+def enter_bill(buyer, bill, mine):
+    """The supplier's bill, entered in the shop as it came over."""
+    read = buyer.ok("GET", f"/api/suppliers/{buyer.supplier}/bills/{bill['id']}")
+    return buyer.ok("POST", "/api/purchases", json={
+        "id": str(uuid4()), "supplier_id": buyer.supplier, "supplier_ref": read["number"], "supplier_date": read["day"], "total": read["total"],
+        "lines": [{"item_id": mine[line["name"]], "qty": line["qty"], "free": line["free"] or 0, "price": line["price"], "discount": line["discount"] or 0,
+                   "gst_bp": line["gst_bp"], "called": line["name"], "their_item": line["their_item"]} for line in read["lines"]]})
+
+
+@pytest.fixture
+def bought(pair):
+    seller, buyer = pair
+    seller.goods = [seller.item("Lux Soap 100g", 3540, gst=1800, opening=100_000), seller.item("Tata Tea", 10500, gst=500, opening=100_000)]
+    seller.sold = seller.sell((seller.goods[0], 10_000), (seller.goods[1], 4_000), paid=[], party=seller.account, party_gstin="27PQRSX1234K1Z5")
+    buyer.goods = {"Lux Soap 100g": buyer.item("Lux sabun", 4000, gst=1800)["id"], "Tata Tea": buyer.item("Chai", 11000, gst=500)["id"]}
+    buyer.entered = enter_bill(buyer, seller.sold, buyer.goods)
+    return seller, buyer
+
+
+def owed(seller, buyer):
+    return seller.ok("GET", f"/api/customers/{seller.account}")["balance"], buyer.ok("GET", f"/api/suppliers/{buyer.supplier}")["balance"]
+
+
+def test_goods_that_go_back_reach_the_supplier(bought):
+    seller, buyer = bought
+    assert owed(seller, buyer) == (77_400, 77_400)
+    back = str(uuid4())
+    buyer.ok("POST", "/api/purchase-returns", json={"id": back, "purchase_id": buyer.entered["id"], "note": "Wet", "lines": [{"line": 1, "qty": 5000}]})
+    path = f"/api/purchase-returns/{back}"
+    assert buyer.ok("GET", f"{path}/sent") == {"linked": True, "state": None}
+    for _ in range(2):  # Sent twice, there once.
+        buyer.ok("POST", f"{path}/send")
+    [came] = seller.ok("GET", "/api/returns-sent")
+    assert (came["bill"], came["party_name"], came["note"], came["lines"]) == (seller.sold["number"], "Raju Kirana", "Wet", [{"line": 1, "qty": 5000, "serials": []}])
+    assert buyer.ok("GET", f"{path}/sent")["state"] == "waiting" and owed(seller, buyer) == (77_400, 59_700)
+    seller.ok("POST", "/api/returns", json={"id": came["id"], "bill_id": came["bill_id"], "lines": came["lines"], "note": "Wet"})
+    assert owed(seller, buyer) == (59_700, 59_700) and seller.ok("GET", "/api/returns-sent") == []
+    assert buyer.ok("GET", f"{path}/sent")["state"] == "taken"
+    assert [one["entered"] for one in buyer.ok("GET", f"/api/suppliers/{buyer.supplier}/notes")] == [True]
+    assert seller.owner.post(f"/api/returns-sent/{came['id']}/refuse").status_code == 409
+
+
+def test_a_supplier_may_refuse_goods(bought):
+    seller, buyer = bought
+    back = str(uuid4())
+    buyer.ok("POST", "/api/purchase-returns", json={"id": back, "purchase_id": buyer.entered["id"], "lines": [{"line": 2, "qty": 1000}]})
+    buyer.ok("POST", f"/api/purchase-returns/{back}/send")
+    [came] = seller.ok("GET", "/api/returns-sent")
+    assert buyer.owner.post(f"/api/returns-sent/{came['id']}/refuse").status_code == 404  # Only the supplier can.
+    seller.ok("POST", f"/api/returns-sent/{came['id']}/refuse")
+    assert seller.ok("GET", "/api/returns-sent") == [] and buyer.ok("GET", f"/api/purchase-returns/{back}/sent")["state"] == "refused"
+
+
+def test_notes_of_the_supplier_fill_in_the_shops_own(bought):
+    seller, buyer = bought
+    seller.ok("POST", "/api/returns", json={"id": str(uuid4()), "bill_id": seller.sold["id"], "lines": [{"line": 2, "qty": 1000}]})
+    seller.ok("POST", "/api/bill-notes", json={"id": str(uuid4()), "original_id": seller.sold["id"], "change": "less", "note": "Rate", "lines": [{"line": 1, "amount": 1180}]})
+    seller.ok("POST", "/api/bill-notes", json={"id": str(uuid4()), "original_id": seller.sold["id"], "change": "more", "note": "Rate", "lines": [{"line": 1, "amount": 2360}]})
+    path = f"/api/suppliers/{buyer.supplier}/notes"
+    notes = {one["kind"]: one for one in buyer.ok("GET", path)}
+    assert set(notes) == {"goods", "less", "more"} and not any(one["entered"] for one in notes.values())
+    for kind, one in notes.items():
+        body = buyer.ok("GET", f"{path}/{one['id']}")
+        assert (body["kind"], body["purchase_id"]) == (kind, buyer.entered["id"])
+        if kind == "goods":
+            buyer.ok("POST", "/api/purchase-returns", json={key: body[key] for key in ("id", "purchase_id", "lines", "note")})
+        else:
+            lines = [{"line": line["line"], "amount": line["amount"]} for line in body["lines"]]
+            buyer.ok("POST", "/api/purchase-notes", json={"id": body["id"], "original_id": body["purchase_id"], "change": kind, "lines": lines, "note": body["note"]})
+    assert all(one["entered"] for one in buyer.ok("GET", path))
+    theirs, ours = owed(seller, buyer)
+    assert theirs == ours == 77_400 - 10_500 - 1180 + 2360
+    # Another customer's note stays out of sight.
+    other = seller.party("customer", "Somebody else")
+    hidden = seller.sell((seller.goods[0], 1000), paid=[], party=other)
+    note = str(uuid4())
+    seller.ok("POST", "/api/returns", json={"id": note, "bill_id": hidden["id"], "lines": [{"line": 1, "qty": 1000}]})
+    assert buyer.owner.get(f"{path}/{note}").status_code == 404 and len(buyer.ok("GET", path)) == 3
+
+
+def test_what_does_not_fit_is_said(pair):
+    seller, buyer = pair
+    soap = buyer.item("Soap", 4000, gst=1800)
+    purchase = buyer.ok("POST", "/api/purchases", json={
+        "id": str(uuid4()), "supplier_id": buyer.supplier, "supplier_ref": "NOT-THEIRS", "supplier_date": str(today()), "total": 17700, "lines": [{"item_id": soap["id"], "qty": 5000, "price": 3000, "gst_bp": 1800}]})
+    back = str(uuid4())
+    buyer.ok("POST", "/api/purchase-returns", json={"id": back, "purchase_id": purchase["id"], "lines": [{"line": 1, "qty": 1000}]})
+    assert "has no bill NOT-THEIRS" in buyer.owner.post(f"/api/purchase-returns/{back}/send").text
+    # A note about a bill that the shop never entered.
+    bill = seller.sell((seller.item("Tea", 10500, gst=500, opening=5000), 2000), paid=[], party=seller.account)
+    note = str(uuid4())
+    seller.ok("POST", "/api/returns", json={"id": note, "bill_id": bill["id"], "lines": [{"line": 1, "qty": 1000}]})
+    assert f"Enter their bill {bill['number']} first" in buyer.owner.get(f"/api/suppliers/{buyer.supplier}/notes/{note}").text
+
+
+def test_batches_first():
+    from app.linked_returns import spread
+    rows = [{"line": 1, "item_id": "a", "qty": 5000, "batches": {"b1"}}, {"line": 2, "item_id": "a", "qty": 5000, "batches": {"b2"}}]
+    one = {"item_id": "a", "name": "Dolo", "qty": 6000, "batches": {"b2"}, "serials": []}
+    assert [(row["line"], row["qty"]) for row in spread([one], rows, "qty")] == [(2, 5000), (1, 1000)]

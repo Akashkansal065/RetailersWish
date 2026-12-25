@@ -5,7 +5,7 @@ import { day, isoDay, METHODS, monthOf, packs, percent, tablets, rupees, STATES,
 import { billMessage, billText, printDocument, shopDetails, usePrinters } from '../printing';
 import { EwayDialog } from './Government';
 import {
-  Dialog, Form, Loading, MONEY, NumberInput, Page, PeriodPick, Pick, Problem, QtyInput, query, storeColumn, Table, Tag, Text, thisMonth, today,
+  Confirm, Dialog, Form, Loading, MONEY, NumberInput, Page, PeriodPick, Pick, Problem, QtyInput, query, storeColumn, Table, Tag, Text, thisMonth, today,
   useAction, useLoad, useMe,
 } from '../ui';
 
@@ -115,6 +115,7 @@ export function DocumentDialog({ path, onClose, extra }: {
       <Problem text={problem} />
       <div className="actions end">
         {extra?.(doc)}
+        {doc.kind === 'purchase_return' && <SendBack id={doc.id} />}
         {!bought && <button onClick={() => void (doc.kind === 'sale' ? billMessage(doc.id, billText(doc, me.business)) : Promise.resolve(billText(doc, me.business))).then((text) => whatsapp(doc.party_phone, text))}>WhatsApp</button>}
         {doc.kind === 'sale' && doc.gst_scheme !== 'unregistered' && can('billing.ewaybills.edit') && <button onClick={() => setReturning('eway')}>E-way bill</button>}
         {mayChange && <button onClick={() => setReturning('value')}>Correct the amount</button>}
@@ -161,10 +162,13 @@ function whole({ qty, returned, pack = 1 }: Document['lines'][number], asked: nu
   return pack > 1 && tablets(asked, pack) === tablets(left, pack) ? left : asked;
 }
 
+/** What a connected shop wrote about the same bill. It fills in the form, and its ID keeps it from being entered twice. */
+export interface Asked { id: string; lines: { line: number; qty?: number; amount?: number; serials: string[] }[]; note: string }
+
 /** Which goods come back, and what the server says they are worth. */
-export function useReturn(doc: Document, priced: boolean) {
-  const [qty, setQty] = useState<Record<number, number | null>>({});
-  const [serials, setSerials] = useState<Record<number, string[]>>({});
+export function useReturn(doc: Document, priced: boolean, asked0: Asked['lines'] = []) {
+  const [qty, setQty] = useState<Record<number, number | null>>(() => Object.fromEntries(asked0.map((one) => [one.line, one.qty ?? null])));
+  const [serials, setSerials] = useState<Record<number, string[]>>(() => Object.fromEntries(asked0.map((one) => [one.line, one.serials])));
   const [answer, setAnswer] = useState<{ total: number; points: number }>();
   const [error, setError] = useState('');
   const lines = doc.lines.filter((line) => qty[line.line]).map((line) => ({ line: line.line, qty: qty[line.line]!, serials: serials[line.line] ?? [] }));
@@ -225,12 +229,12 @@ function Saved({ saved, onDone, children }: { saved: Document; onDone: () => voi
 const givenBack = (how: string, total: number) => (how === 'dues' ? "It came off the customer's dues."
   : how === 'credit' ? 'Print it now: the customer needs its code to spend the store credit.' : `Give back ${rupees(total)} by ${METHODS[how]}.`);
 
-function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => void; onSaved: () => void }) {
+export function ReturnForm({ doc, asked, onClose, onSaved }: { doc: Document; asked?: Asked; onClose: () => void; onSaved: () => void }) {
   const sale = doc.kind === 'sale';
-  const [id] = useState(() => crypto.randomUUID());
+  const [id] = useState(() => asked?.id ?? crypto.randomUUID());
   const [code] = useState(voucherCode);
-  const { lines, total, points, error, boxes } = useReturn(doc, sale);
-  const [note, setNote] = useState('');
+  const { lines, total, points, error, boxes } = useReturn(doc, sale, asked?.lines);
+  const [note, setNote] = useState(asked?.note ?? '');
   const [how, setHow] = useState<string>(dearest(doc));
   const [saved, setSaved] = useState<Document>();
   if (saved) return <Saved saved={saved} onDone={onSaved}>{givenBack(how, saved.total - points)}{points > 0 && ` ${rupees(points)} went back as points.`}</Saved>;
@@ -261,13 +265,13 @@ function ReturnForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => v
 }
 
 /** Corrects the value of a bill when no goods move. */
-function NoteForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => void; onSaved: () => void }) {
+export function NoteForm({ doc, asked, onClose, onSaved }: { doc: Document; asked?: Asked & { kind: string }; onClose: () => void; onSaved: () => void }) {
   const sale = doc.kind === 'sale';
-  const [id] = useState(() => crypto.randomUUID());
+  const [id] = useState(() => asked?.id ?? crypto.randomUUID());
   const [code] = useState(voucherCode);
-  const [change, setChange] = useState('less');
-  const [amounts, setAmounts] = useState<Record<number, number | null>>({});
-  const [note, setNote] = useState('');
+  const [change, setChange] = useState(asked?.kind ?? 'less');
+  const [amounts, setAmounts] = useState<Record<number, number | null>>(() => Object.fromEntries((asked?.lines ?? []).map((one) => [one.line, one.amount ?? null])));
+  const [note, setNote] = useState(asked?.note ?? '');
   const [how, setHow] = useState<string>(dearest(doc));
   const [saved, setSaved] = useState<Document>();
   const lines = doc.lines.filter((line) => amounts[line.line]).map((line) => ({ line: line.line, amount: amounts[line.line]! }));
@@ -309,6 +313,45 @@ function NoteForm({ doc, onClose, onSaved }: { doc: Document; onClose: () => voi
 
 interface ReturnRow { id: string; kind: Kind; number: string; at: string; bill: string; party_name: string; total: number; note: string; made_by: string; store: string }
 
+interface Coming { id: string; at: string; number: string; note: string; bill: string; bill_id: string; party_name: string; lines: Asked['lines'] }
+
+/** Goods that shops connected to this one are sending back. */
+function ComingBack({ onSaved }: { onSaved: () => void }) {
+  const { can } = useMe();
+  const { data, reload } = useLoad<Coming[]>('returns-sent');
+  const [open, setOpen] = useState<{ asked: Coming; doc: Document }>();
+  const [refusing, setRefusing] = useState<Coming>();
+  const { busy, error, run } = useAction();
+  if (!data?.length) return null;
+  return (
+    <section className="card" aria-label="Coming back"><h2>Customers are sending goods back</h2>
+      <Problem text={error} />
+      <Table rows={data} rowKey={(row) => row.id} columns={[
+        { title: 'Customer', get: (row) => row.party_name }, { title: 'Their note', get: (row) => row.number }, { title: 'Time', get: (row) => row.at, kind: 'time' },
+        { title: 'Bill', get: (row) => row.bill }, { title: 'Reason', get: (row) => row.note },
+        ...(can('billing.returns.edit') ? [{ title: ' ', get: () => '', show: (row: Coming) => <>
+          <button disabled={busy} onClick={() => void run(async () => setOpen({ asked: row, doc: await get<Document>(`bills/${row.bill_id}`) }))}>Take goods back</button>{' '}
+          <button className="plain link" onClick={() => setRefusing(row)}>Refuse</button></> }] : []),
+      ]} />
+      {open && <ReturnForm doc={open.doc} asked={open.asked} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); onSaved(); }} />}
+      {refusing && <Confirm title="Refuse these goods?" text="They stay on the customer's dues. The customer sees that you refused, so tell them why." label="Refuse" onClose={() => setRefusing(undefined)}
+        action={async () => { await post(`returns-sent/${refusing.id}/refuse`); setRefusing(undefined); reload(); }} />}
+    </section>
+  );
+}
+
+const SENT = { waiting: 'It waits in their shop', taken: 'They took the goods back', refused: 'They refused it' };
+
+/** Sends a note about goods that went back to the supplier's own shop, when the two are connected. */
+function SendBack({ id }: { id: string }) {
+  const { can } = useMe();
+  const { data, reload } = useLoad<{ linked: boolean; state: keyof typeof SENT | null }>(`purchase-returns/${id}/sent`);
+  const { busy, error, run } = useAction();
+  if (!data?.linked) return null;
+  if (data.state) return <Tag tone={data.state === 'taken' ? 'good' : ''}>{SENT[data.state]}</Tag>;
+  return can('purchases.bills.edit') ? <><Problem text={error} /><button className="primary" disabled={busy} onClick={() => void run(async () => { await post(`purchase-returns/${id}/send`); reload(); })}>Send to the supplier's shop</button></> : null;
+}
+
 export function ReturnsPage() {
   const { several, can } = useMe();
   const [number, setNumber] = useState('');
@@ -329,6 +372,7 @@ export function ReturnsPage() {
           <button disabled={!number.trim()}>Open bill</button>
         </form>
       )}
+      <ComingBack onSaved={reload} />
       <Problem text={problem} />
       {!data ? <Loading error={error} /> : (
         <Table rows={data} rowKey={(row) => row.id} onRow={(row) => setOpen(row.id)} name="Returns" total empty="Nothing in this period." columns={[

@@ -101,6 +101,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <Field label="Store credit and gift vouchers last (days)" hint="0 means they never expire">
         <NumberInput places={0} value={form.credit_days} onChange={(value) => set({ credit_days: value ?? 0 })} required />
       </Field>
+      <label className="check"><input type="checkbox" checked={form.share_products} onChange={(e) => set({ share_products: e.target.checked })} /> Help fill the shared product list. Only the barcode, name, unit, HSN code, GST rate and MRP printed on a pack, never your prices, costs or name.</label>
       <label className="check"><input type="checkbox" checked={form.point_spend > 0} onChange={(e) => set({ point_spend: e.target.checked ? 10000 : 0 })} /> Give customers loyalty points</label>
       {form.point_spend > 0 && <>
         <Field label="One point for every ₹ spent">
@@ -116,9 +117,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks, quote_terms, order_terms, point_days, late_bp, late_free, hsn_digits } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks, quote_terms, order_terms, point_days, late_bp, late_free, hsn_digits, share_products } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, hsn_digits, point_days: point_days || null, late_bp, late_free, late_marks: late_marks || null, quote_terms, order_terms });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, hsn_digits, point_days: point_days || null, late_bp, late_free, late_marks: late_marks || null, quote_terms, order_terms, share_products });
       setSaved(true);
       onSaved();
     }}>

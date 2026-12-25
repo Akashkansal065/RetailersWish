@@ -9,6 +9,7 @@ export interface CounterData {
   salespeople?: { id: string; name: string }[]; offers?: Offer[]; batches?: Batch[]; serials?: { item_id: string; number: string }[];
   price_lists?: PriceList[]; doctors?: Doctor[];
   last_seq: { year: string; seq: number };
+  marks?: { items: string; customers: string }; // Which lists these are, so that the server sends them only when they change.
 }
 export interface Counter { code: string; name: string; business_id: string }
 export interface Bill {
@@ -95,8 +96,21 @@ export async function takeCounter(name: string, me: Me): Promise<Counter> {
 /** After a clean start the numbers begin at 1 again. */
 const seriesOf = (counter: Counter, year: string, { cleaned_at }: Business) => `${counter.business_id}/${counter.code}/${year}${cleaned_at ? `/${cleaned_at}` : ''}`;
 
+/** A list as the server sends it: rows only when this device has another one, and apart from them what changes with every bill. */
+interface News<T> { mark: string; rows: T[] | null; now: Record<string, unknown[]> }
+export const join = <T extends object>({ rows, now }: News<T>, had: T[] = []): T[] => {
+  const fields = Object.entries(now);
+  return (rows ?? had).map((row, place) => ({ ...row, ...Object.fromEntries(fields.map(([field, values]) => [field, values[place]])) }));
+};
+
 export async function refreshData(counter: Counter): Promise<CounterData> {
-  const data = await fetchFrom<CounterData>(`counter-data?code=${counter.code}`);
+  const had = await read<CounterData>(`data:${counter.business_id}`);
+  const found = await fetchFrom<Omit<CounterData, 'items' | 'customers'> & { items: News<Item>; customers: News<Customer> }>(
+    `counter-data?code=${counter.code}&items_mark=${had?.marks?.items ?? ''}&customers_mark=${had?.marks?.customers ?? ''}`);
+  const data: CounterData = {
+    ...found, items: join(found.items, had?.items), customers: join(found.customers, had?.customers),
+    marks: { items: found.items.mark, customers: found.customers.mark },
+  };
   await write(`data:${counter.business_id}`, data);
   // Never number below what the server already has, for example after the browser
   // was restored from an old backup.

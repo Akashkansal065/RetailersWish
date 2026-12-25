@@ -10,14 +10,14 @@ await run('medical', 8125, async ({ server, device, go, scan, save, total, pictu
   const year = new Date().getFullYear() % 100;
 
   // ---- What the shop is ----
-  assert.equal(await owner.getByRole('link', { name: 'Medicine register' }).count(), 0);
+  assert.equal(await owner.locator('nav a[href="#/refills"]').count(), 0);
   await go(owner, 'Business details');
   await owner.getByLabel('Medical store: ').check();
   await owner.getByLabel('GST scheme').selectOption('regular');
   await owner.getByLabel('GSTIN').fill('27ABCDE1234F1Z5');
   await picture(owner, 'business');
   await save(owner);
-  await owner.getByRole('link', { name: 'Medicine register' }).waitFor();
+  await owner.getByRole('navigation').getByRole('link', { name: 'Refill reminders' }).waitFor();
   await go(owner, 'Stores');
   await owner.getByLabel('Address on bills').fill('4 Hospital Road\nPune 411001');
   await owner.getByLabel('Drug licence numbers').fill('20-MH-PZ1-12345, 21-MH-PZ1-12346');

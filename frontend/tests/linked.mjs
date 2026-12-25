@@ -105,6 +105,47 @@ await run('linked', 8160, async ({ server, device, visit, go, save, total, pictu
   assert.equal(stock.find((one) => one.name === 'Lux sabun').stock, 11_000); // With the free one.
   done('the bill of the supplier fills in the purchase');
 
+  // ---- Goods go back, and a credit note comes ----
+  await table(buyer).getByText('₹295.00').first().click();
+  await button(buyer, 'Send goods back').click();
+  await buyer.getByLabel('Returning Lux sabun').fill('2');
+  await buyer.getByLabel('Reason').fill('Wet');
+  await save(buyer);
+  await buyer.getByRole('dialog').getByText(/returned/).first().waitFor();
+  await buyer.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).first().click();
+  await closed(buyer);
+  await table(buyer).getByText('₹59.00').first().click();
+  await button(buyer, "Send to the supplier's shop").click();
+  await buyer.getByText('It waits in their shop').waitFor();
+  await picture(buyer, 'sent-back');
+  await go(seller, 'Returns and notes');
+  const coming = seller.getByRole('region', { name: 'Coming back' });
+  await coming.getByText('Raju Kirana').waitFor();
+  await picture(seller, 'coming-back');
+  await coming.getByRole('button', { name: 'Take goods back' }).click();
+  assert.equal(await seller.getByLabel('Returning Lux Soap 100 g').inputValue(), '2');
+  await seller.getByRole('dialog').getByText('₹59.00').waitFor();
+  await save(seller, 'Save return');
+  await seller.getByText("It came off the customer's dues.").waitFor();
+  await seller.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).last().click();
+  await coming.waitFor({ state: 'detached' });
+  const billed = (await call(seller, 'GET', `bills?start=${day}&end=${day}`))[0];
+  await call(seller, 'POST', 'bill-notes', { id: randomUUID(), original_id: billed.id, change: 'less', note: 'Rate', lines: [{ line: 1, amount: 1180 }] });
+  await buyer.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).first().click();
+  await go(buyer, 'Suppliers');
+  await table(buyer).getByText('Asha Agencies').click();
+  await button(buyer, 'Their shop in this app').click();
+  await buyer.getByText('Their credit and debit notes').waitFor();
+  await picture(buyer, 'their-notes');
+  await button(buyer, 'Enter it').click();
+  assert.equal(await buyer.getByLabel('Change for Lux sabun').inputValue(), '10');
+  await save(buyer);
+  await buyer.getByRole('dialog', { name: 'Correct the amount' }).waitFor({ state: 'detached' });
+  assert.equal((await call(buyer, 'GET', `suppliers/${supplier}`)).balance, 29500 - 5900 - 1180);
+  assert.equal((await call(seller, 'GET', `customers/${raju}`)).balance, 29500 - 5900 - 1180);
+  while (await buyer.getByRole('dialog').count()) await buyer.getByRole('dialog').last().getByRole('button', { name: 'Close', exact: true }).first().click();
+  done('goods that go back reach the supplier, and the supplier\'s note comes to the shop');
+
   // ---- A bill from a file ----
   await go(buyer, 'Purchases');
   await buyer.getByRole('link', { name: 'Add supplier bill' }).click();

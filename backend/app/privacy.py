@@ -484,6 +484,8 @@ def my_data(caller: SignedIn):
                 "SELECT name, phone, title, joined FROM employees WHERE user_id = %s", me).fetchone(),
             "sign_ins": db.execute(
                 "SELECT id, at, ok, ip, device FROM sign_ins WHERE user_id = %s ORDER BY id DESC LIMIT 100", me).fetchall(),
+            "alerts": db.execute(
+                "SELECT d.at, d.kinds, s.device FROM push_devices d JOIN sessions s ON s.id = d.session_id WHERE s.user_id = %s ORDER BY d.at", me).fetchall(),
             "opened_by": db.execute(
                 "SELECT count(*) AS n FROM access_log a JOIN employees e ON e.id = a.subject WHERE e.user_id = %s", me
             ).fetchone()["n"],

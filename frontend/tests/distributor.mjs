@@ -13,7 +13,7 @@ await run('distributor', 8126, async ({ server, device, go, save, scan, total, p
   await go(owner, 'Business details');
   await owner.getByLabel('Distributor: ').check();
   await save(owner);
-  await owner.getByRole('link', { name: 'Loading sheets' }).waitFor();
+  await owner.getByRole('navigation').getByText('Distribution').waitFor();
 
   // ---- Goods with a scheme, and a price list ----
   await go(owner, 'Items');
@@ -24,6 +24,7 @@ await run('distributor', 8126, async ({ server, device, go, save, scan, total, p
   await owner.getByLabel('GST %').fill('5');
   await owner.getByLabel('HSN code').fill('3401');
   await owner.getByLabel('Stock now').fill('500');
+  await owner.getByText('More about this item').click();
   await owner.getByText('Free goods and cases').click();
   await owner.getByLabel('Buy', { exact: true }).fill('10');
   await owner.getByLabel('Get free').fill('1');

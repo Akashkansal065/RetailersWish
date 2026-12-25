@@ -27,6 +27,10 @@ from app.taxes import divide
 
 router = APIRouter()
 
+# The bill that a return or note belongs to, or else the document itself. Under row level security
+# PostgreSQL finds no row by its ID through coalesce(), which may be "leaky" to it, but reads them all.
+ITS_BILL = "CASE WHEN d.original_id IS NULL THEN d.id ELSE d.original_id END"
+
 # What an item costs on average, in whole paise. Items without stock movements may have none.
 AVERAGE = "round(coalesce(i.avg_cost, i.cost))::bigint"
 # Goods that left one store and have not reached the other. No store's total has them.
@@ -348,7 +352,7 @@ def batch_sales(batch_id: UUID, caller: Annotated[Caller, needs("stock.batches.v
         "SELECT b.id, b.number, b.at, b.party_name AS customer, coalesce(p.phone, r.phone, '') AS phone, s.name AS store, "
         "  (-sum(m.qty))::bigint AS qty, string_agg(DISTINCT v.name || ', ' || t.number, '; ') FILTER (WHERE t.id <> %s) AS made_into "
         "FROM stock_moves m JOIN batches t ON t.id = m.batch_id JOIN items v ON v.id = t.item_id JOIN documents d ON d.id = m.document_id "
-        "JOIN documents b ON b.id = coalesce(d.original_id, d.id) JOIN stores s ON s.id = b.store_id "
+        f"JOIN documents b ON b.id = {ITS_BILL} JOIN stores s ON s.id = b.store_id "
         "LEFT JOIN parties p ON p.id = b.party_id LEFT JOIN prescriptions r ON r.document_id = b.id "
         "WHERE m.batch_id IN (SELECT id FROM inside) AND m.kind IN ('sale', 'sale_return') "
         "GROUP BY b.id, p.phone, r.phone, s.name HAVING sum(m.qty) < 0 ORDER BY b.at DESC LIMIT 5000", (batch_id, batch_id)).fetchall()

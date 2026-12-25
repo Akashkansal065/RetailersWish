@@ -7,7 +7,7 @@ what belongs to this one account: the token is the key, and each step is limited
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Annotated
 from uuid import UUID
@@ -20,12 +20,13 @@ from app import documents
 from app.bill_files import FileLine, ReadBill, fill_in, simple
 from app.core import IST, Caller, every_store, lock, needs
 from app.db import limit_to_store, transaction
-from app.fields import Note, Qty
+from app.fields import Note, Qty, rupees
 from app.offers import free_for, price_for
 from app.online import STATE, answer, unanswered
 from app.parties import find_party
 from app.price_lists import price_lists
 from app.purchases import shares_of
+from app.push import tell
 from app.registrations import registrations
 from app.sale_orders import SaleOrder, SaleOrderLine, save_order
 from app.taxes import divide, round_off, times
@@ -122,6 +123,7 @@ def place(shop: Caller, party_id: UUID, order: LinkOrder, ref: str = "") -> dict
         "INSERT INTO online_orders (id, business_id, party_id, party_ref, name, phone, address, note, lines, total) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (order.id, shop.business_id, party_id, ref, party["name"], party["phone"], party["address"], order.note, json.dumps(lines), total))
+    tell(db, shop.business_id, None, "order", "New order from a customer", f"{len(lines)} {'item' if len(lines) == 1 else 'items'} for {rupees(total)}", "online-orders")
     return {"total": total}
 
 
@@ -290,6 +292,30 @@ def as_bought(line: dict, item: dict) -> list[FileLine]:
     return found
 
 
+def same_goods(caller: Caller, supplier_id: UUID, items: dict[UUID, dict]) -> Callable[[dict[UUID, dict]], dict[UUID, UUID]]:
+    """Which of the supplier's goods each of these is: known from a bill, else by the barcode, else by the name.
+    The answer takes the supplier's own items, because it is asked while working in their shop."""
+    known: dict[UUID, tuple[list, list]] = {}
+    for row in caller.db.execute("SELECT item_id, called, their_item FROM supplier_items WHERE supplier_id = %s AND item_id = ANY(%s)", (supplier_id, list(items))):
+        ids, names = known.setdefault(row["item_id"], ([], []))
+        names.append(row["called"])
+        if row["their_item"]:
+            ids.append(row["their_item"])
+
+    def match(theirs: dict[UUID, dict]) -> dict[UUID, UUID]:
+        barcodes = {one["barcode"]: key for key, one in theirs.items() if one["barcode"]}
+        names = {simple(one["name"]): key for key, one in theirs.items()}
+        found = {}
+        for key, item in items.items():
+            ids, called = known.get(key, ([], []))
+            for one in (*ids, barcodes.get(item["barcode"]), *(names.get(name) for name in called), names.get(simple(item["name"]))):
+                if one in theirs:
+                    found[key] = one
+                    break
+        return found
+    return match
+
+
 @router.post("/api/orders/{order_id}/send")
 def send_order(order_id: UUID, caller: Annotated[Caller, needs("purchases.orders.edit")]):
     """Puts a purchase order among the online orders of the supplier's shop. What the supplier's list does not
@@ -299,22 +325,16 @@ def send_order(order_id: UUID, caller: Annotated[Caller, needs("purchases.orders
     if not order:
         raise HTTPException(404, "Not found")
     lines = caller.db.execute(
-        "SELECT l.item_id, l.name, l.unit, l.qty, coalesce(i.barcode, '') AS barcode, "
-        "  array(SELECT s.their_item FROM supplier_items s WHERE s.supplier_id = %s AND s.item_id = l.item_id AND s.their_item IS NOT NULL) AS theirs, "
-        "  array(SELECT s.called FROM supplier_items s WHERE s.supplier_id = %s AND s.item_id = l.item_id) AS called "
-        "FROM purchase_order_lines l JOIN items i ON i.id = l.item_id WHERE l.order_id = %s ORDER BY l.line",
-        (order["supplier_id"], order["supplier_id"], order_id)).fetchall()
+        "SELECT l.item_id, l.name, l.unit, l.qty, coalesce(i.barcode, '') AS barcode "
+        "FROM purchase_order_lines l JOIN items i ON i.id = l.item_id WHERE l.order_id = %s ORDER BY l.line", (order_id,)).fetchall()
+    known = same_goods(caller, order["supplier_id"], {line["item_id"]: line for line in lines})
     with at_supplier(caller, order["supplier_id"]) as (shop, account):
         _, items = goods(shop, account)
-        barcodes = {one["barcode"]: key for key, one in items.items() if one["barcode"]}
-        names = {simple(one["name"]): key for key, one in items.items()}
+        match = known(items)
         wanted: dict[UUID, int] = {}
         missing = []
         for line in lines:
-            item = next((one for one in [
-                *line["theirs"], barcodes.get(line["barcode"]), *(names.get(one) for one in line["called"]), names.get(simple(line["name"]))
-            ] if one in items), None)
-            if item:
+            if item := match.get(line["item_id"]):
                 wanted[item] = wanted.get(item, 0) + line["qty"]
             else:
                 missing.append(line)

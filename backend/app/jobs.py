@@ -1,7 +1,7 @@
 """What happens in the shops by itself: expenses that repeat, and messages to customers and owners.
 
 python -m app.jobs once      runs everything that is due, for example from cron
-python -m app.jobs forever   looks every 10 minutes, as the live setup does
+python -m app.jobs forever   looks every 10 minutes, as the live setup does, and sends alerts to phones at once
 
 It needs ADMIN_DATABASE_URL to find the shops, SECRETS_KEY to read keys, and PUBLIC_URL for links. Each shop's work runs in its own transaction
 with the web server's limited role, so a mistake here cannot reach another shop.
@@ -16,7 +16,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
-from app import accounts, assets, automatic, employees, loyalty, members, money
+from app import accounts, assets, automatic, employees, loyalty, members, money, push
 from app.core import Caller, today
 from app.db import act_as
 from app.permissions import ALL
@@ -34,6 +34,7 @@ JOBS: dict[str, Callable[[Caller], int]] = {
     "statements sent": automatic.send_statements,
     "refills reminded": automatic.remind_refills,
     "summaries sent": automatic.send_summaries,
+    "low stock told": push.low_stock,
 }
 
 
@@ -63,17 +64,32 @@ def run(url: str) -> dict[str, int]:
     return {name: count for name, count in done.items() if count}
 
 
+def alerts_for(url: str, seconds: int) -> None:
+    """Sends alerts to phones as soon as a request that wrote one is saved."""
+    until = time.monotonic() + seconds
+    with psycopg.connect(url, autocommit=True, row_factory=dict_row) as db:
+        db.execute("LISTEN alerts")
+        while (left := until - time.monotonic()) > 0:
+            push.send_waiting(db)
+            for _ in db.notifies(timeout=left, stop_after=1):
+                pass
+
+
 if __name__ == "__main__":
     if sys.argv[1:] not in (["once"], ["forever"]):
         sys.exit(__doc__)
+    address = os.environ["ADMIN_DATABASE_URL"]
     while True:
         try:
-            if done := run(os.environ["ADMIN_DATABASE_URL"]):
+            if done := run(address):
                 print("Done", done, flush=True)
+            if sys.argv[1] == "once":
+                with psycopg.connect(address, autocommit=True, row_factory=dict_row) as last:
+                    push.send_waiting(last)
+                break
+            alerts_for(address, 600)
         except psycopg.Error as error:
             if sys.argv[1] == "once":
                 raise
             print(f"JOBS FAILED: {error}", file=sys.stderr)
-        if sys.argv[1] == "once":
-            break
-        time.sleep(600)
+            time.sleep(60)

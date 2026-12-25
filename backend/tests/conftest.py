@@ -28,6 +28,21 @@ PASSWORD = "correct horse"
 # Real password hashes are slow on purpose. Tests make thousands of them.
 security._hasher = PasswordHasher(time_cost=1, memory_cost=64, parallelism=1)
 
+# Whatever the tests did to the books, the sums kept for finished months have to be the real ones.
+SUMS_THAT_ARE_WRONG = """
+WITH kept AS (SELECT m.business_id, m.month, x.key AS account, x.value::bigint AS amount
+              FROM account_months m CROSS JOIN jsonb_each_text(m.amounts) x WHERE x.value <> '0'),
+real AS (SELECT business_id, month, account, sum(amount)::bigint AS amount FROM (
+    SELECT p.business_id, p.account, p.amount, CASE WHEN date_trunc('month', p.at AT TIME ZONE 'Asia/Kolkata')
+        < date_trunc('month', b.created_at AT TIME ZONE 'Asia/Kolkata') THEN date '1900-01-01'
+        ELSE date_trunc('month', p.at AT TIME ZONE 'Asia/Kolkata')::date END AS month
+    FROM postings p JOIN businesses b ON b.id = p.business_id
+    WHERE NOT (p.source = 'opening' AND p.ref IN (SELECT id FROM stock_moves WHERE kind = 'opening'))) x
+    WHERE (business_id, month) IN (SELECT business_id, month FROM account_months)
+    GROUP BY 1, 2, 3 HAVING sum(amount) <> 0)
+(SELECT * FROM kept EXCEPT SELECT * FROM real) UNION ALL (SELECT * FROM real EXCEPT SELECT * FROM kept)
+"""
+
 
 @pytest.fixture(scope="session", autouse=True)
 def database():
@@ -57,9 +72,12 @@ def database():
         os.environ["SECRETS_KEY"] = "11" * 32
         os.environ["INSECURE_COOKIES"] = "1"
         yield
+        with psycopg.connect(os.environ["ADMIN_DATABASE_URL"]) as db:
+            wrong = db.execute(SUMS_THAT_ARE_WRONG).fetchall()
         server.execute(f"DROP DATABASE {name} WITH (FORCE)")
         server.execute(f"DROP ROLE {name}")
         server.execute(f"DROP ROLE {name}_panel")
+        assert not wrong, "account_months differs from postings"
 
 
 @pytest.fixture

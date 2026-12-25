@@ -31,7 +31,7 @@ await run('study', 8149, async ({ server, device, go, scan, save, total, picture
   await call(owner, 'POST', 'employees', { id: ravi, name: 'Ravi Kumar', store_id: store, joined: '2019-01-01', leave_days: 12 });
   await call(owner, 'POST', `employees/${ravi}/pay`, { id: randomUUID(), starts: '2019-01-01', pay_type: 'monthly', amount: 2600000, user_id: login });
   const phone = await device('ravi');
-  assert.equal(await phone.getByRole('link', { name: 'Cheques', exact: true }).count(), 0);
+  assert.equal(await phone.locator('nav a[href="#/cheques"]').count(), 0);
   await go(phone, 'My pay');
   await phone.getByRole('button', { name: 'I am here' }).click();
   await phone.getByRole('button', { name: 'I am going' }).waitFor();
@@ -253,6 +253,8 @@ await run('study', 8149, async ({ server, device, go, scan, save, total, picture
   // ---- The new screens in Hindi ----
   await owner.evaluate(() => localStorage.setItem('language', 'hi'));
   await owner.reload();
+  await owner.getByRole('navigation').getByText('पिन किए हुए').waitFor(); // Then the dictionary is there.
+  await owner.getByRole('navigation').getByRole('searchbox').fill('चेक');
   await owner.getByRole('link', { name: 'चेक', exact: true }).click();
   await owner.getByText('चेक जोड़िए').waitFor();
   await picture(owner, 'hindi');

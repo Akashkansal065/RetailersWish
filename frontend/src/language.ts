@@ -15,7 +15,7 @@ const WORDS_OF: Record<string, () => Promise<{ WORDS: Record<string, string> }>>
 const KEY = 'language';
 const ATTRIBUTES = ['placeholder', 'aria-label', 'title'];
 const LEAVE = '#print, textarea, button[lang], .customer, .item-name';
-const CELL = 'td:not(:has(> .tag, > button))';
+const CELL = 'td:not(:has(> .tag, > button, > select.words))';
 
 export const language = () => { try { return localStorage.getItem(KEY) ?? 'en'; } catch { return 'en'; } };
 export function chooseLanguage(to: string) {
@@ -60,10 +60,15 @@ export function translated(text: string, words: Words): string | null {
   return null;
 }
 
+let chosen: Words | undefined;
+/** What the screen shows for this English text, for searching in it. */
+export const said = (text: string) => (chosen && translated(text, chosen)) ?? text;
+
 export async function startLanguage(): Promise<void> {
   const load = WORDS_OF[language()];
   if (!load) return;
   const [{ WORDS }, { CELLS }] = await Promise.all([load(), import('./cells')]);
+  chosen = WORDS;
   // A whole phrase in a cell is the app's own. A single word could be the name of an item.
   const cells = new Set(CELLS);
   const inCells: Words = Object.fromEntries(Object.entries(WORDS).filter(([key]) => cells.has(key) || (key.includes(' ') && !key.includes('{}'))));

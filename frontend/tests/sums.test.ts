@@ -19,6 +19,7 @@ import { boardText, NOTICE, peopleText, serviceNotice, shopNotice, TERMS, type B
 import { bestOffers, freeFor, nearly, priceFor, withCoupon, type Offer } from '../src/offers';
 import { byCode } from '../src/ui';
 import { perPiece } from '../src/pages/InCases';
+import { dearer } from '../src/margin';
 import { gstinDigit, gstinProblem, pinProblem } from '../src/gst';
 import { inside, onTop, roundOff, sum, taxOf, times } from '../src/taxes';
 
@@ -271,4 +272,19 @@ test('lines of a receipt printer', () => {
   expect(draw).toHaveBeenCalledOnce();
   expect(bytes.join()).toContain([0x1d, 0x76, 0x30, 0, 2, 0, 2, 0, 255, 255, 255, 255].join()); // Two bytes wide and two lines high.
   expect(bytes.slice(-4)).toEqual([0x1d, 0x56, 66, 0]);
+});
+
+test('a dearer supplier bill shows what is earned, and a price that earns the same share', () => {
+  const soap = { cost: 4000, price: 5900, mrp: 7000 }; // 50 before 18% GST, so 20% is earned
+  const line = { qty: 10000, free: null, price: 4500, discount: null, gst_bp: 1800, new_price: null, new_mrp: null };
+  expect(dearer(soap, line, true)).toEqual({ cost: 4500, before: 2000, now: 1000, suggested: 6700 });
+  expect(dearer(soap, { ...line, new_price: 6700 }, true)).toMatchObject({ now: 2075, suggested: null });
+  expect(dearer({ ...soap, mrp: 6000 }, line, true)!.suggested).toBe(6000);
+  expect(dearer({ ...soap, mrp: 5900 }, line, true)!.suggested).toBe(null);
+  // Free pieces and a discount make it cheaper, and two percent are no news.
+  expect(dearer(soap, { ...line, free: 2000 }, true)).toBe(null);
+  expect(dearer(soap, { ...line, discount: 5000 }, true)).toBe(null);
+  expect(dearer(soap, { ...line, price: 4080 }, true)).toBe(null);
+  // A shop that cannot claim GST pays it, on what it buys and in its price.
+  expect(dearer({ cost: 4720, price: 5900, mrp: null }, line, false)).toEqual({ cost: 5310, before: 2000, now: 1000, suggested: 6700 });
 });

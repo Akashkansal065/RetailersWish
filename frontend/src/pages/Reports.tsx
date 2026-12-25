@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { get } from '../api';
 import { forGstin, GstinPick, type Gstins } from '../gstins';
+import { FirstSteps } from './FirstSteps';
 import { LicenceNotice, type Licence } from './FollowUp';
 import { TrendCharts } from './Insights';
 import { METHODS, day, download, rupees, STATES, whatsapp } from '../format';
@@ -20,6 +21,7 @@ export function HomePage() {
     <Page title={`Today at ${me.stores.length > 1 && store ? store.name : me.business}`}>
       {!data ? <Loading error={error} /> : <>
         <LicenceNotice rows={data.licences} />
+        {can('business.details.edit') && <FirstSteps />}
         <div className="tiles">
           <Tile label="Sales today">{rupees(data.sales)}<small>{data.bills} {data.bills === 1 ? 'bill' : 'bills'}</small></Tile>
           <Tile label="Returned today">{rupees(data.returns)}</Tile>

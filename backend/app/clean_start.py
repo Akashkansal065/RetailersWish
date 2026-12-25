@@ -19,14 +19,14 @@ DAYS = 90  # after the shop was opened here
 
 # What a business entered while it practised. Every table with a business_id is either here or in STAYS.
 GOES = frozenset({
-    "asset_steps", "assets", "attendance", "bank_lines", "bank_marks", "batches", "bill_links", "cash_closings", "cheques", "claim_steps",
+    "account_months", "alerts", "asset_steps", "assets", "attendance", "bank_lines", "bank_marks", "batches", "bill_links", "cash_closings", "cheques", "claim_steps",
     "clockings", "crate_moves", "credit_reversals", "customer_contacts", "deliveries", "delivery_events", "document_codes",
     "document_lines", "document_offers", "documents", "expense_shares", "expense_taxes", "field_collection_ends", "field_collections", "field_visits",
     "gst_choices", "gst_file_rows", "gst_files", "instalment_payments", "instalment_plans", "instalments", "journal_lines", "journals",
-    "late_interest", "leave_requests", "money_entries", "number_series", "online_order_ends", "online_orders", "online_steps", "party_entries",
+    "late_interest", "leave_requests", "low_told", "money_entries", "number_series", "online_order_ends", "online_orders", "online_steps", "party_entries",
     "payment_requests", "payslip_cancels", "payslips", "point_entries", "prescriptions", "price_asks", "productions", "purchase_charges",
     "purchase_order_ends", "purchase_order_lines", "purchase_orders", "rebates_given", "receipt_ends", "receipt_lines", "receipts",
-    "refill_calls", "repacks", "sale_order_ends", "sale_order_lines", "sale_orders", "serial_moves", "shift_ends", "shifts", "staff_entries",
+    "refill_calls", "repacks", "returns_sent", "sale_order_ends", "sale_order_lines", "sale_orders", "serial_moves", "shift_ends", "shifts", "staff_entries",
     "staff_extras", "standing_bills", "standing_marks", "statement_links", "stock_count_ends", "stock_count_entries", "stock_counts",
     "stock_moves", "stock_request_ends", "stock_request_lines", "stock_requests", "stock_totals", "tds_payments", "transfer_lines",
     "transfer_receipt_lines", "transfer_receipts", "transfers", "trip_bills", "trips", "voucher_entries", "vouchers", "work_orders",
@@ -36,7 +36,7 @@ STAYS = frozenset({
     "access_log", "accounts", "agreements", "assistant_uses", "bank_rules", "beats", "breaches", "change_log", "clean_starts", "consents",
     "contract_visits", "contracts", "counters", "crate_kinds", "employees", "error_log", "expense_limits", "holidays", "item_barcodes",
     "item_photos", "items", "member_levels", "offer_items", "offers", "parties", "pay_terms", "plan_payments", "portal_sessions", "price_list_items",
-    "price_lists", "privacy_request_events", "privacy_requests", "rebates", "recipes", "refill_stops", "repeating_expenses", "repeating_journals", "roles",
+    "price_lists", "privacy_request_events", "privacy_requests", "push_devices", "rebates", "recipes", "refill_stops", "repeating_expenses", "repeating_journals", "roles",
     "sales_targets", "salespeople", "sent_messages", "sessions", "shop_keys", "shop_notes", "sign_ins", "staff_things", "standing_orders",
     "store_levels", "stores", "subscription_addons", "subscriptions", "supplier_items", "supplier_links", "tds_kinds", "ticket_messages", "tickets", "two_steps", "users",
 })

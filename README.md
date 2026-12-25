@@ -20,13 +20,19 @@ Dues can be let go, batches called back, and the shop's own holidays and bonuses
 
 With accounts of its own a shop can let customers pay through Razorpay, send bills and reminders on
 WhatsApp by itself, and send e-invoices without a file. An assistant (Claude) can read photos of supplier
-bills and answer questions about the shop. It is off until the owner turns it on.
+bills, answer questions about the shop, and prepare a payment or an expense that someone tells it about, for that
+person to check and save. It is off until the owner turns it on.
 
 Medical stores get prescriptions, loose tablets, the Schedule H1 register and refill
 reminders. Distributors get beats, field orders on a phone, free goods, price lists,
 collections, loading sheets, visit places, sales targets, and crates that come back with their deposits.
 
-A supplier and a shop that both use the app can be connected: orders go over and bills come back without typing. Bills of
+A new shop gets a list of first steps, and can bring its items, stock, customers, suppliers and balances from Tally's XML
+file, or from the Excel lists of Vyapar, Marg and others. Scanning a new item fills in its name, HSN code, GST rate and MRP
+when the shared product list has it. The menu has a search and pinned pages. Owners get alerts on their phone, see cashiers
+side by side, and are told on a supplier bill when goods cost more and what is still earned.
+
+A supplier and a shop that both use the app can be connected: orders and returned goods go over, and bills and credit notes come back without typing. Bills of
 other suppliers can come from an Excel or CSV file, and known customers can order from their account link. Receipts can go
 straight to a receipt printer, a scale can send the weight, and a second screen shows the bill to the customer.
 
@@ -50,6 +56,7 @@ first. The screens are also in Hindi, Gujarati, Marathi and Tamil, which someone
 - `backend`: the server (Python, FastAPI, PostgreSQL).
 - `frontend`: the screens (TypeScript, React).
 - `docs/erpnext-study`: what ERPNext does, compared with this, and what was built from it.
+- `.github/workflows`: the tests that run on GitHub after every push.
 - `shared`: tax, offer and price examples that the server and the screens must both get right.
 
 ## Try it on your own computer

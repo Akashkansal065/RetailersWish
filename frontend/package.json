@@ -18,6 +18,7 @@
     "test:study": "node tests/study.mjs",
     "test:gstins": "node tests/gstins.mjs",
     "test:linked": "node tests/linked.mjs",
+    "test:daily": "node tests/daily.mjs",
     "test:devices": "node tests/devices.mjs",
     "test:medical": "node tests/medical.mjs",
     "test:distributor": "node tests/distributor.mjs"

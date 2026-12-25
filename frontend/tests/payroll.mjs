@@ -45,7 +45,7 @@ await run('payroll', 8127, async ({ server, device, go, save, picture, table, pa
 
   // A manager marks attendance and gives advances, and never meets a salary.
   const manager = await device('maya');
-  assert.equal(await manager.getByRole('link', { name: 'Salaries' }).count(), 0);
+  assert.equal(await manager.locator('nav a[href="#/salaries"]').count(), 0);
   await go(manager, 'Employees');
   assert.equal(await manager.getByRole('button', { name: 'Salary', exact: true }).count(), 0);
   await go(manager, 'Attendance');
@@ -117,11 +117,11 @@ await run('payroll', 8127, async ({ server, device, go, save, picture, table, pa
   done('the advance, the drawer and the accounts agree');
 
   const ravi = await device('ravi');
-  assert.equal(await ravi.getByRole('link', { name: 'Attendance' }).count(), 0);
+  assert.equal(await ravi.locator('nav a[href="#/attendance"]').count(), 0);
   await go(ravi, 'My pay');
   await ravi.getByText('Absent').waitFor();
   assert.equal(await ravi.getByRole('button', { name: 'Print' }).count(), 1);
   await picture(ravi, 'my-pay');
-  assert.equal(await owner.getByRole('link', { name: 'My pay' }).count(), 0);
+  assert.equal(await owner.locator('nav a[href="#/my-pay"]').count(), 0);
   done('a cashier sees only their own pay');
 });

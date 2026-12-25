@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { post } from '../api';
+import { canAlert, chooseAlerts, chosenAlerts, tryAlerts, type AlertChoice, type AlertKind } from '../alerts';
 import { asAddress, backFromGoogle, CodeForm, GoogleLink, loadProof, type Proof, type Ways } from '../codes';
 import { chooseLanguage, language, LANGUAGES } from '../language';
 import { Dialog, Form, Loading, Page, Pick, Problem, Tag, Text, useAction, useLoad, useMe } from '../ui';
@@ -54,6 +55,7 @@ export function AccountPage() {
         </>}
       </div>
       {data && <TwoSteps login={data} />}
+      <Alerts />
       <div className="card narrow"><h2>Language</h2>
         <Pick label="Language of this device" value={language()} onChange={chooseLanguage} options={Object.entries(LANGUAGES)} />
         <p className="quiet">The menu and the everyday screens. Longer explanations and printed bills stay in English.</p></div>
@@ -66,6 +68,35 @@ export function AccountPage() {
         <Sure login={data} label={removing === 'google' ? 'Disconnect' : 'Remove'} onClose={close} action={async (password) => { await post('me/addresses/remove', { kind: removing, password }); saved(); }}>
           <p>You can no longer sign in with it.{removing === 'google' && data.email === data.google_email && ' To keep this Google account out for good, remove your email address too.'}</p></Sure></Dialog>}
     </Page>
+  );
+}
+
+const ALERTS: [AlertKind, string][] = [['order', 'A customer orders online, or sends goods back'], ['discount', 'A bill has more discount than the limit'], ['stock', 'An item falls to its warning level']];
+
+/** Tells this device what happens in the shop, also while the app is closed. */
+function Alerts() {
+  const { me } = useMe();
+  const { data } = useLoad<AlertChoice>('me/alerts');
+  const [on, setOn] = useState(() => chosenAlerts(me.id));
+  const [tried, setTried] = useState(false);
+  const { busy, error, run } = useAction();
+  if (!data?.kinds.length) return null;
+  const change = (kind: AlertKind, want: boolean) => void run(async () => {
+    const next = want ? [...on, kind] : on.filter((one) => one !== kind);
+    setTried(false);
+    await chooseAlerts(me.id, next);
+    setOn(next);
+  });
+  return (
+    <div className="card narrow"><h2>Alerts on this device</h2>
+      {!canAlert() ? <p className="quiet">This browser cannot show alerts. On an iPhone, add the app to the home screen first, and open it from there.</p>
+        : !data.key ? <p className="quiet">The service has not set this up yet.</p> : <>
+          <p>They come at once, also while the app is closed, until you sign out here.</p>
+          {ALERTS.filter(([kind]) => data.kinds.includes(kind)).map(([kind, label]) => <label key={kind} className="check"><input type="checkbox" checked={on.includes(kind)} disabled={busy}
+            onChange={(event) => change(kind, event.target.checked)} /> {label}</label>)}
+          {on.length > 0 && <p><button disabled={busy} onClick={() => void run(async () => { await tryAlerts(); setTried(true); })}>Send a test</button></p>}
+          {tried && <p className="good" role="status">Sent. It should show in a moment.</p>}</>}
+      <Problem text={error} /></div>
   );
 }
 

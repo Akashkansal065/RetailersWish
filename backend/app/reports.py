@@ -12,6 +12,7 @@ from app.items import LOW_STORES
 from app.licences import licences
 from app.money import NOT_CANCELLED
 from app.registrations import chosen, registrations
+from app.stock import ITS_BILL
 
 router = APIRouter()
 
@@ -259,10 +260,7 @@ def gst_figures(caller: Caller, start: date, end: date, own: dict | None) -> dic
     counted = f"{sales} AND NOT %(late)s = ANY (d.flags)"
     joined = "FROM document_lines l JOIN documents d ON d.id = l.document_id "
     # A return follows its bill: both sit in the same section.
-    large = (
-        "EXISTS (SELECT FROM documents b WHERE b.id = coalesce(d.original_id, d.id) "
-        "AND b.igst > 0 AND b.total > %(large)s)"
-    )
+    large = f"EXISTS (SELECT FROM documents b WHERE b.id = {ITS_BILL} AND b.igst > 0 AND b.total > %(large)s)"
 
     def listing(kinds: str, where: str) -> list[dict]:
         return caller.db.execute(

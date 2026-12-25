@@ -36,7 +36,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from app import forget
+from app import forget, products
 from app.core import IST
 from app.offsite import send, storage
 
@@ -207,6 +207,7 @@ def nightly(folder: Path) -> None:
         raise
     print(f"Saved {dump}, restored it and matched {rows} rows")
     remove_old(folder, datetime.now(UTC))
+    print("Learned", products.learn(os.environ["ADMIN_DATABASE_URL"]), "products")
     print("Forgot", forget.run(os.environ["ADMIN_DATABASE_URL"]) or "nothing: all of it is still needed")
 
 

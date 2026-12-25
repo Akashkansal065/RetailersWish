@@ -22,7 +22,7 @@ async def read_file(request: Request, most: int = MAX_FILE) -> bytes:
     return bytes(data)
 
 
-def read_rows(data: bytes) -> list[tuple]:
+def read_rows(data: bytes, most: int = MAX_ROWS) -> list[tuple]:
     if data.startswith(b"PK"):
         try:
             # A small file can unpack into gigabytes, so look before opening it.
@@ -32,7 +32,7 @@ def read_rows(data: bytes) -> list[tuple]:
             rows = []
             for row in sheet.iter_rows(values_only=True, max_col=40):
                 rows.append(row)
-                if len(rows) > MAX_ROWS + 1:
+                if len(rows) > most + 1:
                     break
             return rows
         except (InvalidFileException, zipfile.BadZipFile, KeyError, ValueError, IndexError):

@@ -65,3 +65,13 @@ def indian_mobile(text: str) -> str:
 
 
 LoginPhone = Annotated[str, StringConstraints(max_length=30), AfterValidator(indian_mobile)]
+
+
+def rupees(paise: int) -> str:
+    """₹1,23,456.50, with commas as India writes them."""
+    whole, part = divmod(abs(paise), 100)
+    text = str(whole)
+    head, tail = text[:-3], text[-3:]
+    while head:
+        head, tail = head[:-2], f"{head[-2:]},{tail}"
+    return f"{'-' if paise < 0 else ''}₹{tail}" + (f".{part:02d}" if part else "")

@@ -5,6 +5,7 @@ no other screen records is entered here, such as money put in by the owner. The 
 are for the whole business, whichever store is chosen.
 """
 
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
@@ -15,6 +16,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.core import (
+    IST,
     Caller,
     between,
     day_start,
@@ -126,15 +128,81 @@ def all_accounts(caller: Caller) -> dict[str, dict]:
     return found
 
 
+EARLIER = date(1900, 1, 1)  # stands for everything before the month in which the shop was opened here
+# Stock from before this software. Its cost can become known later, so its sums are never kept.
+FROM_BEFORE = "x.source = 'opening' AND x.ref IN (SELECT id FROM stock_moves WHERE kind = 'opening')"
+
+
+def month_of(moment: datetime) -> date:
+    return moment.astimezone(IST).date().replace(day=1)
+
+
+def month_after(month: date) -> date:
+    return (month + timedelta(days=32)).replace(day=1)
+
+
 def balances(caller: Caller, before: datetime, since: datetime | None = None) -> dict[str, int]:
-    """The sum of each account, debits less credits."""
-    return {
-        row["account"]: row["amount"] for row in caller.db.execute(
-            "SELECT account, sum(amount)::bigint AS amount FROM postings "
-            "WHERE at < %(before)s AND (%(since)s::timestamptz IS NULL OR at >= %(since)s) "
-            "GROUP BY account HAVING sum(amount) <> 0", {"before": before, "since": since},
-        )
-    }
+    """The sum of each account in every store, debits less credits. Finished months are added up
+    once and kept in account_months, so that old years cost no time."""
+    opened = month_of(caller.db.execute("SELECT created_at FROM businesses").fetchone()["created_at"])
+    first = opened if since is None else max(opened, month_of(since) if day_start(month_of(since)) == since else month_after(month_of(since)))
+    # A month counts as finished a day later, when every request that began in it is over.
+    last = min(month_of(before), month_of(datetime.now(UTC) - timedelta(days=1)))
+    found: Counter[str] = Counter()
+    if last < first or (last == first and since is not None):
+        found.update(added_up(caller, since, before))
+    else:
+        for amounts in finished_months(caller, first, last, opened if since is None else None):
+            found.update(amounts)
+        if since is not None and since < day_start(first):
+            found.update(added_up(caller, since, day_start(first)))
+        if day_start(last) < before:
+            found.update(added_up(caller, day_start(last), before))
+    stock = caller.db.execute(  # the same sum as in "postings"
+        "SELECT coalesce(sum(round(m.qty * coalesce(m.cost, (SELECT n.cost FROM stock_moves n WHERE n.business_id = m.business_id "
+        "    AND n.item_id = m.item_id AND n.cost IS NOT NULL ORDER BY n.at LIMIT 1), i.cost, 0) / 1000.0)), 0)::bigint AS n "
+        "FROM stock_moves m JOIN items i ON i.id = m.item_id WHERE m.kind = 'opening' "
+        "AND m.at < %(before)s AND (%(since)s::timestamptz IS NULL OR m.at >= %(since)s)", {"before": before, "since": since}).fetchone()["n"]
+    found.update({"opening_stock": stock, "opening": -stock})
+    return {account: amount for account, amount in found.items() if amount}
+
+
+def added_up(caller: Caller, since: datetime | None, before: datetime) -> dict[str, int]:
+    return {row["account"]: row["amount"] for row in caller.db.execute(
+        f"SELECT account, sum(amount)::bigint AS amount FROM postings x WHERE NOT ({FROM_BEFORE}) "
+        "AND at < %(before)s AND (%(since)s::timestamptz IS NULL OR at >= %(since)s) GROUP BY account", {"before": before, "since": since})}
+
+
+def finished_months(caller: Caller, first: date, last: date, opened: date | None) -> list[dict[str, int]]:
+    """The sums from the month first up to, but without, the month last. With opened also of everything before it."""
+    wanted = [EARLIER] if opened else []
+    while first < last:
+        wanted.append(first)
+        first = month_after(first)
+    kept = {row["month"]: row["amounts"] for row in caller.db.execute(
+        "SELECT month, amounts FROM account_months WHERE month = ANY(%s)", (wanted,))}
+    if missing := [month for month in wanted if month not in kept]:
+        # A row for an old month waits for this lock, and then takes the sums away. When such a row is just
+        # being saved, the lock is not free, and the sums are not kept.
+        safe = caller.db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS ok",
+                                 (f"{caller.business_id}:account months",)).fetchone()["ok"]
+        fresh: dict[date, dict[str, int]] = {month: {} for month in missing}
+        starts = [month for month in missing if month != EARLIER]
+        for row in caller.db.execute(
+            "SELECT CASE WHEN at < %(opened)s THEN %(earlier)s ELSE date_trunc('month', at AT TIME ZONE 'Asia/Kolkata')::date END AS month, "
+            f"  account, sum(amount)::bigint AS amount FROM postings x WHERE NOT ({FROM_BEFORE}) AND at < %(end)s "
+            "AND (%(start)s::timestamptz IS NULL OR at >= %(start)s) GROUP BY 1, 2",
+            {"opened": opened and day_start(opened), "earlier": EARLIER, "end": day_start(month_after(max(starts)) if starts else opened),
+             "start": None if EARLIER in fresh else day_start(min(starts))},
+        ):
+            if row["month"] in fresh:
+                fresh[row["month"]][row["account"]] = row["amount"]
+        if safe:
+            caller.db.cursor().executemany(
+                "INSERT INTO account_months (business_id, month, amounts) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                [(caller.business_id, month, Jsonb(amounts)) for month, amounts in fresh.items()])
+        kept |= fresh
+    return list(kept.values())
 
 
 def stock_value(caller: Caller, before: datetime) -> int:
@@ -186,10 +254,7 @@ def account_entries(code: Annotated[str, Field(max_length=200)], start: date, en
     with every_store(caller):
         if code not in (known := all_accounts(caller)):
             raise HTTPException(404, "No such account")
-        opening = caller.db.execute(
-            "SELECT coalesce(sum(amount), 0)::bigint AS n FROM postings WHERE account = %s AND at < %s",
-            (code, first),
-        ).fetchone()["n"]
+        opening = balances(caller, first).get(code, 0)
         entries = caller.db.execute(
             "SELECT x.at, x.source, x.ref, x.amount, x.note, coalesce(nullif(x.number, ''), d.number, '') "
             "  AS number, coalesce(p.name, d.party_name, '') AS party "

@@ -67,7 +67,9 @@ Open `https://panel.example.com` and sign in.
    `A_DAY` in `backend/app/assistant.py` sets. The model needs an account that allows 30 days of data retention.
 7. **GST provider**, optional: the address, client ID, client secret and public key from a GST Suvidha
    Provider, to send e-invoices without a file. Use its sandbox first.
-8. **Our team:** a login and a role for everyone who helps you. "Viewer" can only look.
+8. **Product list**, optional: upload an Excel or CSV file with barcodes, names, HSN codes, GST rates and MRPs, and every shop
+   can fill in a new item by scanning it. The list also learns from the shops every night. Check the licence of a list from outside.
+9. **Our team:** a login and a role for everyone who helps you. "Viewer" can only look.
 
 Shops then sign up at `https://shop.example.com`. You can also add one in the panel, or
 without a trial and without an end:
@@ -81,7 +83,7 @@ docker compose run --rm -it setup python -m app.admin create-business \
 
 1. **Business details:** GST scheme, GSTIN, phone, and the discount limit for cashiers.
 2. **Store:** the address to print on bills.
-3. **Items:** scan them in, or import an Excel file. Check the GST rates and HSN codes with your accountant.
+3. **Items:** scan them in, or bring them from the old software under "Move from other software". Check the GST rates and HSN codes with your accountant.
 4. **Barcode labels:** choose items without a barcode, create one, and print. Scan a few printed labels before printing hundreds.
 5. **Staff:** give every person their own login, and check what each role may do.
 6. **Printing:** on each counter, choose the paper and print a test bill.
@@ -104,6 +106,10 @@ code will do. Most are sold set up this way.
 A shop that wants bills and reminders on WhatsApp needs its own WhatsApp Business account with Meta, and three
 message templates that Meta approves. The page "Connections" in the shop shows the exact texts. The `jobs`
 service sends them. `docker compose logs jobs` says how many went out, and "Connections" shows what failed.
+
+Alerts on a phone, such as for an online order, need no account. Each person turns them on under "My account", once the app
+has HTTPS. The `jobs` service sends them through the push service of the phone's browser, so the server has to be able to
+reach the internet. On an iPhone the app must first be added to the home screen.
 
 ## Backups
 

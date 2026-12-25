@@ -75,7 +75,23 @@ This round did not come from ERPNext, but from what Marg and similar products of
 | Languages | Gujarati, Marathi and Tamil |
 
 Two connected shops have to count an item in the same unit. When one sells boxes and the other counts pieces, the quantity
-on the bill has to be changed by hand. Returns and credit notes do not come over yet.
+on the bill has to be changed by hand.
+
+## Built for daily use
+
+This round came from trying the app with a large made-up shop, and from looking for what takes too long.
+
+| Area | What |
+|---|---|
+| Speed | GST reports and accounts of a shop with 10,000 items and 110,000 bills in a fraction of a second, and counters that fetch only what changed |
+| Menu | A search, pinned pages, and closed groups. A shorter form for a new item |
+| Starting | First steps for a new shop, and moving in from Tally, Vyapar, Marg and others |
+| Items | A product list that all shops share fills in a new item after a scan |
+| Owner | Alerts on the phone, cashiers side by side, a warning when goods cost more |
+| Two shops | Returned goods and credit notes go over as well |
+| Assistant | It prepares payments and expenses, and a person saves them |
+
+The readers for Vyapar and Marg were written without real files from them. When a column is not recognised, the person chooses what it is.
 
 ## Mistakes in our code that it brought to light
 

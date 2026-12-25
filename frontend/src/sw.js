@@ -40,3 +40,22 @@ self.addEventListener('fetch', (event) => {
     return answer;
   }));
 });
+
+// Alerts of the shop, encrypted for this device. A browser wants every one to be shown.
+self.addEventListener('push', (event) => {
+  let told = {};
+  try { told = event.data.json(); } catch { /* Shown without its words. */ }
+  event.waitUntil(self.registration.showNotification(told.title ?? 'RetailersWish', { body: told.body ?? '', icon: '/icon.svg', data: { page: told.page ?? 'home' } }));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const address = `/#/${event.notification.data.page}`;
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (open) => {
+    // Never the window with a bill on it.
+    const free = open.find((one) => !/#\/(counter|customer-screen)$/.test(one.url));
+    if (!free) return self.clients.openWindow(address);
+    await free.navigate(address);
+    return free.focus();
+  }));
+});

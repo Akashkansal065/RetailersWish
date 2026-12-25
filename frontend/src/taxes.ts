@@ -4,7 +4,7 @@
 export interface Tax { taxable: number; cgst: number; sgst: number; igst: number }
 
 /** Divide two positive whole numbers, rounding half up. */
-function divide(amount: bigint, by: bigint): number {
+export function divide(amount: bigint, by: bigint): number {
   return Number((2n * amount + by) / (2n * by));
 }
 

@@ -18,6 +18,7 @@ npm run test:gstins       # several GSTINs, starting clean, shared costs, entrie
 npm run test:linked       # two shops together, orders from an account link, supplier files, the code at sign-in, GSTR-9
 npm run test:devices      # receipt printer, cash drawer, scale, the customer's screen, the other languages
 npm run test:study        # leave, free items, contracts, counts by batch, cheques, tax taken off, credit given back
+npm run test:daily        # the menu, moving in from Tally, the product list, cashiers, alerts, the assistant's entries
 npm run test:medical      # a medical store
 npm run test:distributor  # a distributor, with a phone on the beat
 ```
@@ -38,6 +39,8 @@ with Chromium. They save pictures of the screens and prints in `tests/out`.
   For another language add such a file, and name it in `language.ts`. Texts in table cells are also listed in `cells.ts`.
 - `src/devices.ts` talks to a receipt printer (USB or serial) and a scale (serial) in Chrome and Edge. `src/escpos.ts` turns the
   same receipt that the print window prints into the printer's commands. Both have only met stand-ins so far.
+- `src/menu.tsx` finds pages by their name and by the `words` of a tab in `src/App.tsx`.
+- `src/alerts.ts` and `src/sw.js` show alerts from the server. An iPhone allows them only for an app on the home screen.
 - The look follows `DESIGN.md` in the root. Paper has its own rules, at the end of `src/style.css`.
 - `src/App.tsx` lists the tabs and the permission each one needs. Hiding a tab is
   only a convenience, because the server checks every request. Tabs marked

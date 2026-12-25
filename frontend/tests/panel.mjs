@@ -169,7 +169,7 @@ await run('panel', PORT, async ({ server, visit, go, save, picture, table, done,
   const invoice = await neha.locator('#print').textContent();
   assert.match(invoice, /Tax Invoice.*Neha Fashion.*Starter plan, 12 months.*CGST 9%.*₹380\.59.*₹4,990\.00/s);
   await picture(neha, 'subscription-paid');
-  assert.equal(await neha.getByRole('navigation').getByRole('link', { name: 'Accounts', exact: true }).count(), 0);
+  assert.equal(await neha.locator('nav a[href="#/accounts"]').count(), 0);
   done('it pays online, gets a GST invoice, and the plan decides its tabs');
 
   // ---- The owner's own admin area ----
@@ -198,7 +198,7 @@ await run('panel', PORT, async ({ server, visit, go, save, picture, table, done,
   await neha.getByRole('link', { name: 'Back to the shop' }).click();
   await neha.getByText('Thank you, your payment has arrived.').waitFor();
   await neha.getByText('2 of 3').waitFor();
-  await neha.getByRole('navigation').getByRole('link', { name: 'Accounts', exact: true }).waitFor();
+  await neha.locator('nav a[href="#/accounts"]').waitFor({ state: 'attached' });
   await picture(neha, 'addons-held');
   await go(neha, 'Staff');
   await neha.getByRole('button', { name: 'Add person' }).click();
@@ -291,7 +291,7 @@ await run('panel', PORT, async ({ server, visit, go, save, picture, table, done,
   await mayank.getByText('Ended', { exact: true }).waitFor();
   await neha.getByRole('button', { name: 'Sign in' }).click();
   await neha.getByText('The subscription ended on 01 Jan 2026.').waitFor();
-  assert.equal(await neha.getByRole('navigation').getByRole('link', { name: 'Make bills' }).count(), 0);
+  assert.equal(await neha.locator('nav a[href="#/counter"]').count(), 0);
   await go(neha, 'Items');
   assert.equal(await neha.getByRole('button', { name: 'Add item' }).count(), 0);
   await picture(neha, 'ended');

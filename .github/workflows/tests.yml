@@ -1,0 +1,78 @@
+# Every push is checked the way a person would before a release.
+name: Tests
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      TEST_ADMIN_URL: postgresql://postgres:test@127.0.0.1:5432/postgres
+    defaults:
+      run: { working-directory: backend }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      # The backup tests need pg_dump of the same version as the server.
+      - run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - run: uv sync --locked
+      - run: uv run ruff check app tests
+      - run: uv run pytest -q -n auto
+
+  screens:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run: { working-directory: frontend }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm run build # Checks the types as well.
+      - run: npm test
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env: { PGHOST: 127.0.0.1, PGUSER: postgres, PGPASSWORD: test }
+    defaults:
+      run: { working-directory: frontend }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: sudo apt-get update && sudo apt-get install -y poppler-utils fonts-noto-core
+      - run: cd ../backend && uv sync --locked
+      - run: npm ci && npm install --no-save playwright@1.66.1 && npx playwright install --with-deps chromium
+      - run: npm run build
+      - name: Every browser test, three at a time
+        run: ls tests/*.mjs | grep -vE 'helpers|server' | xargs -P 3 -I{} sh -c 'node {} || { echo "FAILED {}"; exit 1; }'
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with: { name: pictures, path: frontend/tests/out, retention-days: 7 }

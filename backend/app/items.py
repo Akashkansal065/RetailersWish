@@ -377,7 +377,7 @@ COLUMNS = {
     "style": "style", "size": "size", "colour": "colour", "color": "colour",
     "salt": "salt", "composition": "salt", "schedule": "schedule", "tablets in a strip": "pack",
     "rack": "rack", "scale code": "scale_code", "units in a case": "case_size", "scheme buy": "scheme_buy",
-    "scheme free": "scheme_free", "days to deliver": "lead_days", "smallest order": "order_min", "batch": "batch", "batch number": "batch", "expiry": "expires", "expiry date": "expires", "expires": "expires", "company": "brand",
+    "scheme free": "scheme_free", "days to deliver": "lead_days", "smallest order": "order_min", "batch": "batch", "batch number": "batch", "expiry": "expires", "expiry date": "expires", "expires": "expires", "company": "brand", "cashier types the price": "ask_price",
 }
 SCALE = {"gst_bp": 100, "price": 100, "mrp": 100, "cost": 100, "low_stock": 1000,
          "opening": 1000, "wholesale_price": 100, "wholesale_qty": 1000,
@@ -399,7 +399,7 @@ def expiry(value) -> date:
     if isinstance(value, datetime | date):
         return value.date() if isinstance(value, datetime) else value
     text = str(value).strip().replace(".", "-").replace("/", "-")
-    for form in ("%Y-%m-%d", "%d-%m-%Y", "%d-%m-%y"):
+    for form in ("%Y-%m-%d", "%d-%m-%Y", "%d-%m-%y", "%d-%b-%Y", "%d-%b-%y"):
         with suppress(ValueError):
             return datetime.strptime(text, form).date()
     for form in ("%m-%Y", "%m-%y", "%b-%Y", "%b-%y"):
@@ -410,7 +410,12 @@ def expiry(value) -> date:
 
 
 def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
-    rows = read_rows(data)
+    return import_table(caller, read_rows(data), save)
+
+
+def import_table(caller: Caller, rows: list[tuple], save: bool, first_row: int = 2, leave_out: bool = False) -> dict:
+    """The first of the rows has the titles. first_row is where the others start in the file, and
+    leave_out saves the good rows even when others have a mistake."""
     header = [str(value or "").strip().lower() for value in (rows[0] if rows else [])]
     fields = [COLUMNS.get(title) for title in header]
     if "name" not in fields or "price" not in fields:
@@ -426,7 +431,7 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
     by_barcode = {row["barcode"]: row["id"] for row in existing if row["barcode"]}
     seen, errors, new, changed = {}, [], [], []
     stocks: dict[UUID, list[tuple[NewBatch, int, int, int | None]]] = {}  # of new items, for each batch
-    for number, row in enumerate(rows[1:], start=2):
+    for number, row in enumerate(rows[1:], start=first_row):
         values = {
             field: value for field, value in zip(fields, row, strict=False)
             if field and value is not None and str(value).strip()
@@ -467,8 +472,8 @@ def import_rows(caller: Caller, data: bytes, save: bool) -> dict:
             if batch:
                 stocks[item.id] = [(batch, item.opening, item.price, item.mrp)]
 
-    result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "saved": False}
-    if save and not errors:
+    result = {"new": len(new), "changed": len(changed), "errors": errors[:100], "wrong": len(errors), "saved": False}
+    if save and (leave_out or not errors):
         try:
             medical = caller.db.execute("SELECT medical FROM businesses").fetchone()["medical"]
             for item in new:

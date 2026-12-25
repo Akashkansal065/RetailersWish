@@ -64,6 +64,7 @@ def test_keys_are_never_shown_and_belong_to_one_shop(shop, other_shop, admin):
         assert vault.load_shop(db, mine, "razorpay.key_id") == ["rzp_test_shop"]
         with pytest.raises(vault.NoSecretsKey):
             vault.load_shop(db, theirs, "razorpay.key_id")
+    admin.execute("DELETE FROM shop_keys WHERE business_id = %s", (theirs,))  # Nobody can read it, also not the command that encrypts all keys again.
     shop.ok("DELETE", "/api/connections/keys/razorpay.key_id")
     assert shop.owner.post("/api/connections/check/razorpay").status_code == 409
 

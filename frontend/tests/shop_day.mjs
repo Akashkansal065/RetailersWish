@@ -278,6 +278,8 @@ await run('day', 8123, async ({ server, device, go, scan, save, total, picture, 
   await table(owner).waitFor();
   await till.reload();
   await till.getByLabel('Scan or search items').waitFor();
+  // The device shows what it remembers until the server has answered.
+  await till.getByRole('navigation').getByRole('link', { name: 'Stock on hand' }).waitFor({ state: 'detached' });
   const fewer = await till.getByRole('navigation').getByRole('link').allTextContents();
   assert.ok(!fewer.includes('Items') && !fewer.includes('Stock on hand') && fewer.includes('Make bills'));
   assert.equal(await till.evaluate(() => fetch('/api/items').then((answer) => answer.status)), 403);
