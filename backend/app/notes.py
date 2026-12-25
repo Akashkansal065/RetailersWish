@@ -8,14 +8,14 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app import documents
+from app import approvals, documents
 from app.core import IST, Caller, fingerprint, lock, needs, today
 from app.documents import Line
 from app.fields import MAX_AMOUNT, Note
 from app.loyalty import take_back_points
 from app.money import Payment, record
 from app.parties import add_entry
-from app.taxes import Tax, inside, on_top
+from app.taxes import Tax, inside, on_top, rupees
 from app.vouchers import Credit, issue
 
 router = APIRouter()
@@ -51,6 +51,17 @@ def cut_off(at: datetime) -> date:
 def late_flags(original: dict, lines: list[Line]) -> list[str]:
     taxed = any(line.tax.total > line.tax.taxable for line in lines)
     return [documents.LATE] if taxed and today() > cut_off(original["at"]) else []
+
+
+def approve_refund(caller: Caller, kind: str, body: BaseModel, original: dict, total: int) -> None:
+    """From the owner's limit on, a second person has to agree to a return or credit note."""
+    limit = caller.db.execute("SELECT return_limit FROM businesses").fetchone()["return_limit"]
+    if limit is not None and total > limit:
+        what = "Return" if kind == "return" else "Credit note"
+        party = f" to {original['party_name']}" if original["party_name"] else ""
+        text = f"{what} of {rupees(total)}{party} on bill {original['number']}"
+        approvals.require(caller, kind, body, text + (f". Reason: {body.note}" if body.note else ""),
+                          total, store=original["store_id"], party=original["party_id"])
 
 
 def give_back(caller: Caller, saved: dict, original: dict, payments: list, credit, points: int = 0) -> None:
@@ -105,6 +116,8 @@ def save_note(caller: Caller, body: ValueNote, side: Literal["sale", "purchase"]
             one.line, row["item_id"], row["name"], row["hsn"], row["unit"], row["gst_bp"],
             0, one.amount, 0, tax, row["cost"],
         ))
+    if kind == "sale_credit":
+        approve_refund(caller, "note", body, original, sum(line.tax.total for line in lines))
     now = datetime.now(UTC)
     saved = documents.save(caller, {
         "id": body.id, "store_id": original["store_id"], "kind": kind,
@@ -140,6 +153,7 @@ def save_note(caller: Caller, body: ValueNote, side: Literal["sale", "purchase"]
 
 
 @router.post("/api/bill-notes", status_code=201)
+@approvals.guarded("note", "billing.returns.edit")
 def add_bill_note(body: ValueNote, caller: Annotated[Caller, needs("billing.returns.edit")]):
     return save_note(caller, body, "sale")
 

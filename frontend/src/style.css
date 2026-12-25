@@ -89,6 +89,8 @@ dialog.wide { width: 62rem; } dialog::backdrop { background: #16161680; }
 dialog > header { display: flex; justify-content: space-between; align-items: center; margin-bottom: .8rem; } dialog h2 { margin: 0; font-size: 1.2rem; } dialog .table-box { margin: .8rem 0; }
 .plain-list { list-style: none; margin: 0 0 1rem; padding: 0; } .plain-list li { display: flex; gap: .6rem; align-items: center; padding: .5rem 0; border-bottom: 1px solid var(--line); } .plain-list li > span:first-child { flex: 1; }
 .errors { max-height: 16rem; overflow: auto; } .saved { color: var(--good); }
+.badge { float: right; background: var(--warn); color: #fff; padding: 0 .45rem; font-size: .8rem; }
+.request { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .8rem; margin-bottom: .6rem; } .request p { margin: .3rem 0 0; }
 .notes { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; } .notes label { display: flex; align-items: center; gap: .3rem; white-space: nowrap; }
 
 .finder { position: relative; } .finder + .table-box { margin-top: .8rem; } .finder ul { position: absolute; z-index: 5; left: 0; right: 0; margin: 2px 0 0; padding: .25rem; list-style: none; background: #fff; border: 1px solid #8d8d8d;  }
@@ -198,6 +200,9 @@ blockquote { margin: 0; padding: .6rem .8rem; border-left: 3px solid var(--main)
 .chart-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); } .chart-line small { position: absolute; right: 100%; top: -.7em; padding-right: .5rem; white-space: nowrap; }
 .chart-slot { position: relative; flex: 1; display: flex; align-items: end; padding: 0 1px; } .chart-slot i { width: 100%; max-width: 24px; margin: 0 auto; background: var(--main); } .chart-slot.over i { opacity: .7; }
 .chart-names { display: flex; margin-left: 3.2rem; } .chart-names small { flex: 1; text-align: center; white-space: nowrap; width: 0; display: flex; justify-content: center; }
+.chart-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; } .chart-plot polyline { fill: none; stroke: var(--main); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.chart-slot b { position: absolute; left: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--main); border: 2px solid var(--card); box-sizing: content-box; margin: 0 0 -6px -6px; } .chart-slot b.below { background: var(--bad); } .chart-slot.over b { transform: scale(1.4); }
+.cart td.tick { min-width: 0; width: 2.2rem; } .cart td.tick input { min-width: 0; }
 .chart-table { max-height: 14rem; overflow: auto; }
 .viewfinder { width: 100%; background: #000; } .finder .camera { font-size: .88em; }
 /* ---- Photos, orders that a customer follows, and message templates ---- */

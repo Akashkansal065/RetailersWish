@@ -478,4 +478,11 @@ export const CELLS: string[] = [
   'Monthly journal entry',
   'Entered',
   'Allowed by GSTR-2B, from the files of {} months',
+  'Approved',
+  'Planned money',
+  'planned money',
+  'planned money {}',
+  '{}% of sales',
+  '{} there, {} sold in 30 days',
+  '{} there, {} coming, {} sold in 30 days',
 ];

@@ -13,7 +13,7 @@ export function BatchesPage() {
   const [show, setShow] = useState('');
   const [open, setOpen] = useState<BatchRow>();
   const [purchase, setPurchase] = useState<string>();
-  const [gone, setGone] = useState<BatchRow>();
+  const [gone, setGone] = useState<BatchRow & { correction: string }>();
   const [buyers, setBuyers] = useState<BatchRow>();
   let rows = data ?? [];
   if (search) {
@@ -43,7 +43,7 @@ export function BatchesPage() {
             ...(can('items.cost.view') ? [{ title: 'Value at cost', get: (row: BatchRow) => row.value, kind: 'money' as const }] : []),
             { title: 'Sold to', get: () => '', show: (row) => <button className="plain link" onClick={() => setBuyers(row)}>Who bought it</button> },
             ...(can('stock.adjustments.edit') && !several ? [{ title: ' ', get: () => '', show: (row: BatchRow) => expired(row) && row.qty > 0
-              && <button className="plain link" onClick={() => setGone(row)}>Take off stock</button> }] : []),
+              && <button className="plain link" onClick={() => setGone({ ...row, correction: crypto.randomUUID() })}>Take off stock</button> }] : []),
           ]} />
       )}
       {buyers && <Buyers batch={buyers} onClose={() => setBuyers(undefined)} />}
@@ -52,7 +52,7 @@ export function BatchesPage() {
         <BatchForm batch={open} onClose={() => setOpen(undefined)} onSaved={() => { setOpen(undefined); reload(); }} /></Dialog>}
       {gone && <Confirm title="Take expired goods off stock?" label="Take off stock" onClose={() => setGone(undefined)}
         text={`${packs(gone.qty, gone.pack, gone.unit)} of ${gone.item}, batch ${gone.number}, will be removed as expired. To give them back to the supplier instead, open the purchase.`}
-        action={async () => { await post('stock/corrections', { id: crypto.randomUUID(), item_id: gone.item_id, batch_id: gone.id, counted: 0, reason: 'Expired' }); setGone(undefined); reload(); }} />}
+        action={async () => { await post('stock/corrections', { id: gone.correction, item_id: gone.item_id, batch_id: gone.id, counted: 0, reason: 'Expired' }); setGone(undefined); reload(); }} />}
     </Page>
   );
 }

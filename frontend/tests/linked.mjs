@@ -2,17 +2,9 @@
 // file, a code from the phone at sign-in, and the worksheet for the year.
 //   npm run build && npm run test:linked
 import assert from 'node:assert/strict';
-import { createHmac, randomUUID } from 'node:crypto';
-import { run } from './helpers.mjs';
+import { randomUUID } from 'node:crypto';
+import { codeNow, run } from './helpers.mjs';
 import { PASSWORD } from './server.mjs';
-
-function codeNow(secret, later = 0) {
-  const bits = [...secret].map((letter) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(letter).toString(2).padStart(5, '0')).join('');
-  const step = Buffer.alloc(8);
-  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + later));
-  const digest = createHmac('sha1', Buffer.from(bits.match(/.{8}/g).map((one) => parseInt(one, 2)))).update(step).digest(), start = digest.at(-1) & 15;
-  return String((digest.readUInt32BE(start) & 0x7fffffff) % 1_000_000).padStart(6, '0');
-}
 
 await run('linked', 8160, async ({ server, device, visit, go, save, total, picture, table, done, call }) => {
   const OURS = '27ABCDE1234F1Z5', THEIRS = '27PQRSX1234K1Z5', day = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);

@@ -12,6 +12,7 @@ from app.documents import next_number
 from app.fields import Note, Paise, Qty
 from app.parties import find_party
 from app.stock import HELD
+from app.stock_requests import ASKED
 
 router = APIRouter()
 
@@ -72,13 +73,48 @@ def orders(start: date, end: date, caller: See):
     ).fetchall()
 
 
+def runs_low(row: dict, have: int) -> bool:
+    """At the warning level, or gone before a new delivery comes, at the speed of the last 30 days."""
+    wait = 7 if row["lead_days"] is None else row["lead_days"]
+    return 0 < row["low_stock"] >= have or have < 0 or have * 30 < row["sold"] * wait
+
+
+def target(row: dict, days: int) -> int:
+    """What a store should hold to sell for this many days."""
+    return max(2 * row["low_stock"], row["sold"] * (days + (row["lead_days"] or 0)) // 30, row["low_stock"])
+
+
+def to_reach(goal: int, have: int) -> int:
+    """Whole units, so 2.3 kg becomes 3 kg."""
+    return max(-(-(goal - have) // 1000), 1) * 1000
+
+
+def to_order(row: dict, qty: int) -> int:
+    """At least what the supplier sends at once, in whole cases."""
+    case = max(row["case_size"], 1) * 1000
+    qty = max(qty, row["order_min"])
+    return -(-qty // case) * case if row["case_size"] > 1 else qty
+
+
+def last_suppliers(caller: Caller, items: list[UUID]) -> dict[UUID, dict]:
+    with every_store(caller):  # A supplier used by one store is good for the others.
+        rows = caller.db.execute(
+            "SELECT DISTINCT ON (l.item_id) l.item_id, d.party_id, p.name "
+            "FROM document_lines l JOIN documents d ON d.id = l.document_id "
+            "JOIN parties p ON p.id = d.party_id WHERE d.kind = 'purchase' AND p.active "
+            "AND l.item_id = ANY(%s) ORDER BY l.item_id, d.at DESC", (items,),
+        ).fetchall()
+    return {row["item_id"]: row for row in rows}
+
+
 @router.get("/api/orders/suggestions")
 def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
     """Items to order now, with enough to sell for this many days.
 
     An item is listed when what is in stock or already coming is at its warning level
     or would run out before a new delivery comes, at the speed of the last 30 days. That
-    takes the days set for the item, or a week. Goods held for customers count as gone.
+    takes the days set for the item, or a week. Goods held for customers count as gone, and
+    goods that another store was asked to send count as coming.
     """
     store = one_store(caller)
     rows = caller.db.execute(
@@ -94,41 +130,27 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
         "sent AS (SELECT l.item_id, sum(l.qty) AS qty FROM transfer_lines l "
         "  JOIN transfers t ON t.id = l.transfer_id WHERE t.to_store = %(store)s AND NOT EXISTS "
         "    (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id) GROUP BY l.item_id), "
+        f"asked AS (SELECT item_id, sum(qty) AS qty FROM ({ASKED}) x WHERE to_store = %(store)s GROUP BY item_id), "
         f"held AS (SELECT item_id, sum(qty) AS qty FROM ({HELD}) h WHERE store_id = %(store)s GROUP BY item_id) "
         "SELECT i.id AS item_id, i.name, i.unit, i.barcode, i.gst_bp, i.cost, "
         "  coalesce(v.low_stock, i.low_stock) AS low_stock, "
         "  coalesce(s.qty, 0)::bigint AS stock, greatest(coalesce(b.sold, 0), 0)::bigint AS sold, "
-        "  (coalesce(o.qty, 0) + coalesce(t.qty, 0))::bigint AS coming, coalesce(h.qty, 0)::bigint AS held, "
+        "  (coalesce(o.qty, 0) + coalesce(t.qty, 0) + coalesce(a.qty, 0))::bigint AS coming, coalesce(h.qty, 0)::bigint AS held, "
         "  i.lead_days, i.order_min, i.case_size "
         "FROM items i LEFT JOIN stock s ON s.item_id = i.id LEFT JOIN sales b ON b.item_id = i.id "
         "LEFT JOIN store_levels v ON v.item_id = i.id AND v.store_id = %(store)s "
         "LEFT JOIN ordered o ON o.item_id = i.id LEFT JOIN sent t ON t.item_id = i.id "
-        "LEFT JOIN held h ON h.item_id = i.id "
+        "LEFT JOIN held h ON h.item_id = i.id LEFT JOIN asked a ON a.item_id = i.id "
         "WHERE i.active AND NOT i.is_service ORDER BY i.name",
         {"store": store, "since": datetime.now(UTC) - timedelta(days=30)},
     ).fetchall()
     found = []
     for row in rows:
         have = row["stock"] + row["coming"] - row["held"]
-        wait = 7 if row["lead_days"] is None else row["lead_days"]
-        low = row["low_stock"] > 0 and have <= row["low_stock"]
-        if low or have < 0 or have * 30 < row["sold"] * wait:
-            target = max(2 * row["low_stock"], row["sold"] * (days + (row["lead_days"] or 0)) // 30, row["low_stock"])
-            # Whole units, so 2.3 kg becomes 3 kg.
-            row["suggested"] = max(-(-(target - have) // 1000) * 1000, row["order_min"], 1000)
-            if row["case_size"] > 1:  # Suppliers send whole cases.
-                case = row["case_size"] * 1000
-                row["suggested"] = -(-row["suggested"] // case) * case
+        if runs_low(row, have):
+            row["suggested"] = to_order(row, to_reach(target(row, days), have))
             found.append(row)
-    with every_store(caller):  # A supplier used by one store is good for the others.
-        last = caller.db.execute(
-            "SELECT DISTINCT ON (l.item_id) l.item_id, d.party_id, p.name "
-            "FROM document_lines l JOIN documents d ON d.id = l.document_id "
-            "JOIN parties p ON p.id = d.party_id WHERE d.kind = 'purchase' AND p.active "
-            "AND l.item_id = ANY(%s) ORDER BY l.item_id, d.at DESC",
-            ([row["item_id"] for row in found],),
-        ).fetchall()
-    suppliers = {row["item_id"]: row for row in last}
+    suppliers = last_suppliers(caller, [row["item_id"] for row in found])
     for row in found:
         supplier = suppliers.get(row["item_id"])
         row["supplier_id"] = supplier and supplier["party_id"]

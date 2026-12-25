@@ -63,6 +63,8 @@ STEPS: list[tuple[str, list[str]]] = [
         """DELETE FROM change_log c USING leaving l, cheques q WHERE c.table_name = 'cheques' AND c.row_id = q.id AND q.party_id = l.id""",
         """DELETE FROM change_log c USING leaving l, contracts q WHERE c.table_name = 'contracts' AND c.row_id = q.id AND q.party_id = l.id""",
         "UPDATE instalment_plans i SET note = '' FROM leaving l WHERE i.party_id = l.id",
+        "UPDATE approval_steps s SET note = '' FROM approvals a, leaving l WHERE s.approval_id = a.id AND a.party_id = l.id",
+        f"UPDATE approvals a SET text = '{GONE}', note = '' FROM leaving l WHERE a.party_id = l.id",
         "UPDATE field_visits v SET note = '' FROM leaving l WHERE v.party_id = l.id",
         f"""UPDATE parties p SET name = '{GONE}', phone = '', gstin = NULL, address = '', city = '', pincode = '',
               drug_licence = '', birthday = '', active = false, erased_at = now() FROM leaving l WHERE p.id = l.id""",

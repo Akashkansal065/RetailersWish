@@ -37,6 +37,12 @@ LINES = (
     "    (SELECT FROM transfer_receipts c WHERE c.transfer_id = t.id AND c.cancelled)), 0)::bigint AS sent "
     "FROM stock_request_lines l"
 )
+# What was asked for and not sent yet, by item and pair of stores.
+ASKED = (
+    f"SELECT r.from_store, r.to_store, l.item_id, l.qty - l.sent AS qty FROM ({LINES}) l "
+    "JOIN stock_requests r ON r.id = l.request_id WHERE l.sent < l.qty "
+    "AND NOT EXISTS (SELECT FROM stock_request_ends e WHERE e.request_id = r.id)"
+)
 LISTING = (
     "SELECT r.id, r.number, r.at, r.needed, r.note, r.from_store, r.to_store, f.name AS from_name, t.name AS to_name, "
     "  u.name AS made_by, CASE WHEN x.missing = 0 THEN 'sent' WHEN e.request_id IS NOT NULL THEN 'closed' "

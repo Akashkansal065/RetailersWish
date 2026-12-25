@@ -92,6 +92,12 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
       <Amount label="Dues that anyone who takes payments may let go" value={form.let_go_limit} onChange={(value) => set({ let_go_limit: value ?? 0 })} hint="Such as the last ₹10. Above it a person needs the permission for credit limits." />
       <Pick label="When a bill has more than is in stock" value={form.stock_check} onChange={(value) => set({ stock_check: value as Business['stock_check'] })}
         options={[['off', 'Say nothing'], ['warn', 'Show a warning'], ['stop', 'Stop, unless the person may correct stock']]} />
+      <div className="kinds" role="group" aria-label="Approvals"><span>Ask a second person to approve (leave empty for never)</span>
+        <Amount label="Returns and credit notes above ₹" value={form.return_limit} onChange={(return_limit) => set({ return_limit })} />
+        <Amount label="Stock taken off, at the selling price, above ₹" value={form.correction_limit} onChange={(correction_limit) => set({ correction_limit })} />
+        <Field label="Selling prices lowered by more than (%)" hint="People whose role has “Approvals” can approve, and need nobody for their own work">
+          <NumberInput places={0} value={form.price_cut_limit} onChange={(price_cut_limit) => set({ price_cut_limit })} />
+        </Field></div>
       {form.gst_scheme === 'regular' && <Pick label="HSN codes need" value={String(form.hsn_digits)} onChange={(value) => set({ hsn_digits: Number(value) as 4 | 6 })} options={[['4', 'At least 4 digits: sales up to ₹5 crore a year'], ['6', 'At least 6 digits: sales above ₹5 crore a year']]} />}
       <div className="two"><Amount label="Interest a year on bills paid late (%)" value={form.late_bp} onChange={(value) => set({ late_bp: value ?? 0 })} hint="0 for none. You decide each time, under Instalments." />
         {form.late_bp > 0 && <Amount label="Days free after the due day" value={form.late_free} onChange={(value) => set({ late_free: value ?? 0 })} places={0} />}</div>
@@ -116,9 +122,9 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   if (!edit) return fields;
   return (
     <Form save={async () => {
-      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, late_marks, quote_terms, order_terms, point_days, late_bp, late_free, hsn_digits } = form;
+      const { name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, return_limit, correction_limit, price_cut_limit, late_marks, quote_terms, order_terms, point_days, late_bp, late_free, hsn_digits } = form;
       const none = gst_scheme === 'unregistered';
-      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, hsn_digits, point_days: point_days || null, late_bp, late_free, late_marks: late_marks || null, quote_terms, order_terms });
+      await patch('business', { name, gst_scheme, gstin: none ? null : gstin.trim(), ...(none ? { state_code } : {}), phone, bill_footer, discount_limit, credit_days, point_spend, point_value, upi_id, medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, usual_credit, overdue_ignore, let_go_limit, stock_check, return_limit, correction_limit, price_cut_limit, hsn_digits, point_days: point_days || null, late_bp, late_free, late_marks: late_marks || null, quote_terms, order_terms });
       setSaved(true);
       onSaved();
     }}>
@@ -417,7 +423,7 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 // ---- Change history ----
 
 export interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
-const TABLES: Record<string, string> = { holidays: 'Holiday', staff_extras: 'Bonus or deduction', recipes: 'Kit or recipe', item_barcodes: 'Another barcode', bank_rules: 'Rule for the bank statement', assets: 'Equipment', businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service', clean_starts: 'Clean start', repeating_journals: 'Monthly journal entry' };
+const TABLES: Record<string, string> = { holidays: 'Holiday', staff_extras: 'Bonus or deduction', recipes: 'Kit or recipe', item_barcodes: 'Another barcode', bank_rules: 'Rule for the bank statement', assets: 'Equipment', businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', cash_plans: 'Planned money', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service', clean_starts: 'Clean start', repeating_journals: 'Monthly journal entry' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
 const HIDDEN = new Set(['google_sub', 'email_verified_at', 'phone_verified_at', 'invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name', 'addons']);
 const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut', 'deposit', 'interest']);

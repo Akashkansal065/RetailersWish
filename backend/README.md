@@ -110,6 +110,34 @@ trigger.
 - When the notice or the terms change, change their dates in `app/privacy.py` and in
   `frontend/src/notices.ts`.
 
+## Restocking
+
+- `app/restock.py` looks at every store together. `share()` first uses what one store has above its
+  own target, and only the rest becomes purchase orders. Expired batches are never spare.
+- It makes ordinary requests between stores and purchase orders. When an item runs low, and how much
+  a store needs, are the rules in `app/orders.py` that the suggestions for one store use as well.
+
+## Cash forecast
+
+- `app/forecast.py` adds what has a date (dues, instalments, cheques, GST, `cash_plans`) to what is
+  usual. A week never gets less than the usual pace of customers and suppliers. Late dues are never
+  counted.
+
+## Approvals and unusual activity
+
+- A route marked `@approvals.guarded(...)` calls `approvals.require(...)` before it saves
+  anything. Without a yes it answers 409 with an `approval`. To ask, the screen sends the same
+  body to `POST /api/approvals`. The server tries the action, takes it back, and writes the
+  text for the approver itself. After the yes the screen repeats the original request.
+- A yes is for one person and exactly that body, up to that amount, once, within 24 hours.
+  People with `approvals.requests.edit` need nobody, and cannot answer their own requests.
+- Bills are made on the counter, so a bill only names its `approval_id`. The approval must fit
+  the goods, prices and customer, or the bill keeps its marks. It is never refused for that.
+- The limits are in `businesses` and are off when NULL. A new way to lower a price or to take
+  stock off needs `approve_cuts` or `approve_loss` from `app/stock.py`. Price lists and offers
+  have their own permissions and no approvals. An import above the limit is refused.
+- `app/unusual.py` only reads. Stock there is valued at the selling price, to keep costs private.
+
 ## Subscriptions and the panel
 
 The panel (`app/panel`) is a second web server for the people who run the service. It has

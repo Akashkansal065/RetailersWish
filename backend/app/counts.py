@@ -11,9 +11,11 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app import approvals
 from app.core import Caller, every_store, lock, needs, one_store
 from app.fields import Name
-from app.stock import AVERAGE, Move, enter
+from app.stock import AVERAGE, Move, approve_loss, enter
+from app.taxes import times
 
 router = APIRouter()
 
@@ -199,6 +201,7 @@ def taken_from(caller: Caller, count: dict, item: UUID, batch: UUID | None, chan
 
 
 @router.post("/api/counts/{count_id}/finish", status_code=204)
+@approvals.guarded("count", "stock.counts.edit", "count_id")
 def finish_count(count_id: UUID, body: Finish, caller: Edit):
     """Correct the stock of every counted item."""
     found = still_open(caller, count_id)
@@ -209,6 +212,13 @@ def finish_count(count_id: UUID, body: Finish, caller: Edit):
     if body.missed_are_gone:
         for row in missed(caller, found):
             changes[row["item_id"], row["batch_id"]] = -row["expected"]
+    # Goods that were only counted in another batch are not missing.
+    items = {item: sum(change for (one, _), change in changes.items() if one == item) for item, _ in changes}
+    prices = caller.db.execute(
+        "SELECT id, price FROM items WHERE NOT is_service AND id = ANY(%s)", (list(items),)).fetchall()
+    missing = sum(times(row["price"], max(-items[row["id"]], 0)) for row in prices)
+    approve_loss(caller, "count", body, missing, f"Finish the stock count “{found['name']}”, with goods missing",
+                 found["store_id"], target=count_id)
     end(caller, count_id, False)
     enter(caller, found["store_id"], "adjustment",
           [move for (item, batch), change in changes.items() if change

@@ -8,6 +8,9 @@ npm test           # tax sums, discounts, payments, barcodes
 npm run test:day   # a full shop day in a real browser, against a real server
 npm run test:more  # the other features, the same way
 npm run test:books        # average cost, locked months, imports and matching with the GST portal
+npm run test:approvals    # approvals and unusual activity
+npm run test:restock      # restocking all stores together
+npm run test:forecast     # the cash forecast
 npm run test:payroll      # attendance, advances and salaries, the same way
 npm run test:panel        # sign-up, paying, the admin areas and the service's panel
 npm run test:sign-in      # codes by SMS, Google, a forgotten password, one phone in two shops
@@ -32,6 +35,8 @@ with Chromium. They save pictures of the screens and prints in `tests/out`.
 - `src/panel` is the service's own panel, built as a second page, `panel.html`. It shares the
   building blocks in `src/ui.tsx`, and its files are never kept on a counter.
 - Orders taken on a beat wait in the same way, in the outbox of `src/device.ts`.
+- A request that needs a second person's yes shows `src/approval.tsx` by itself when it was sent
+  from a `Form`. It runs again, unchanged, after the yes. So make its ID before, not inside `save`.
 - Medicines are counted in strips. `packs` and `ofTablets` in `src/format.ts` turn parts of
   a strip into tablets.
 - `src/language.ts` swaps words on the page for those in `src/hi.ts`, `gu.ts`, `mr.ts` and `ta.ts`. A new text goes into all four.

@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import (
     accounts,
+    approvals,
     assets,
     assistant,
     bank,
@@ -28,6 +29,7 @@ from app import (
     employees,
     field,
     follow_up,
+    forecast,
     gst_portal,
     gstr1,
     gstr2b,
@@ -62,6 +64,7 @@ from app import (
     recipes,
     repacks,
     reports,
+    restock,
     rounds,
     sale_orders,
     sales,
@@ -79,6 +82,7 @@ from app import (
     transfers,
     trips,
     two_steps,
+    unusual,
     vouchers,
     workshop,
 )
@@ -107,9 +111,11 @@ ROUTERS = [m.router for m in (
     insights, repacks, members, instalments, workshop, rounds, follow_up, licences,
     connections, pay, bill_links, photos, pay_returns, assistant,
     recipes, receipts, stock_requests, shifts, assets, statements, bill_files, gstr9, two_steps, leave, contracts, rebates, cheques, tds, price_asks, clean_start, punches, gst_portal,
-)]
+    approvals, unusual, forecast, restock,
+)] + [approvals.router_for_asking()]
 for router in ROUTERS:
     app.include_router(router)
+app.add_exception_handler(approvals.Needed, approvals.tell)
 app.add_exception_handler(Exception, catcher("server"))
 
 

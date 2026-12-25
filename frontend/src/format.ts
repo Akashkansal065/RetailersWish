@@ -3,6 +3,9 @@ const rupeeFormat = new Intl.NumberFormat('en-IN', {
 });
 const numberFormat = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 });
 
+/** Whole rupees, for overviews where paise only distract. */
+export const wholeRupees = (paise: number) =>
+  `${Math.round(paise / 100) < 0 ? '-' : ''}₹${numberFormat.format(Math.abs(Math.round(paise / 100)))}`;
 export const rupees = (paise: number | null | undefined) =>
   paise == null ? '' : rupeeFormat.format(paise / 100);
 export const quantity = (thousandths: number | null | undefined) =>

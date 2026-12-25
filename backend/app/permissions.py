@@ -42,6 +42,7 @@ CATALOGUE = {
             "serials": _tab("Serial numbers and warranty", "view", "edit"),
             "counts": _tab("Stock counts", "view", "edit"),
             "transfers": _tab("Transfers between stores", "view", "edit"),
+            "restock": _tab("Restocking all stores together", "view", "edit"),
         },
     },
     "purchases": {
@@ -103,6 +104,7 @@ CATALOGUE = {
             "daybook": _tab("Day book", "view"),
             "accounts": _tab("Accounts and journal entries", "view", "edit"),
             "bank": _tab("Matching with the bank statement", "view", "edit"),
+            "forecast": _tab("Cash forecast", "view", "edit"),
             "lock": _tab("Lock and open finished months", "edit"),
         },
     },
@@ -117,7 +119,12 @@ CATALOGUE = {
             "commission": _tab("Sales and commission by salesperson", "view"),
             "dues": _tab("Dues by age", "view"),
             "assistant": _tab("Ask the assistant about the shop", "view"),
+            "unusual": _tab("Unusual activity by person", "view"),
         },
+    },
+    "approvals": {
+        "label": "Approvals",
+        "tabs": {"requests": _tab("Approve what is above a limit", "view", "edit")},
     },
     "business": {"label": "Business", "tabs": {
         "details": _tab("Details", "view", "edit"),
@@ -165,8 +172,9 @@ ALL = frozenset(
 # whatever their role says.
 WHOLE_BUSINESS = frozenset({
     "business.details.edit", "business.connections.view", "business.connections.edit", "stores.list.edit", "staff.roles.edit", "reports.gst.view",
+    "money.forecast.view", "money.forecast.edit",
     "money.accounts.view", "money.accounts.edit", "money.bank.view", "money.bank.edit",
-    "money.lock.edit", "purchases.gst.view", "purchases.gst.edit", "reports.books.view", "reports.tally.view",
+    "money.lock.edit", "stock.restock.view", "stock.restock.edit", "purchases.gst.view", "purchases.gst.edit", "reports.books.view", "reports.tally.view",
     "history.changes.view", "staff.signins.view", "staff.signins.edit",
     "subscription.plan.view", "subscription.plan.edit", "help.requests.view",
     "privacy.notice.view", "privacy.notice.edit", "privacy.requests.view", "privacy.requests.edit",
@@ -225,6 +233,7 @@ HISTORY_NEEDS = {
     "item_barcodes": {"items.list.view"},
     "bank_rules": {"money.bank.view"},
     "assets": {"money.accounts.view"},
+    "cash_plans": {"money.forecast.view"},
     "holidays": {"staff.attendance.view"},
     "staff_extras": {"staff.salaries.view"},
     "credit_reversals": {"money.accounts.view"},
@@ -279,6 +288,8 @@ STARTER_ROLES = {
         "field.collections.edit", "field.trips.view", "field.trips.edit", "field.crates.view", "field.crates.edit",
         "services.workshop.view", "services.workshop.edit", "services.rounds.view", "services.rounds.edit",
         "privacy.notice.view", "privacy.requests.view", "privacy.requests.edit",
+        "approvals.requests.view", "approvals.requests.edit",
+        "stock.restock.view", "stock.restock.edit",
     },
     "Cashier": _CASHIER,
     "Accountant": {p for p in ALL if p.endswith(".view")} - {

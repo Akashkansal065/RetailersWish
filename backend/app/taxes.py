@@ -44,3 +44,12 @@ def on_top(amount: int, gst_bp: int, interstate: bool) -> Tax:
 def round_off(amount: int) -> int:
     """What to add to reach a whole rupee."""
     return divide(amount, 100) * 100 - amount
+
+
+def rupees(amount: int) -> str:
+    """1234567.5 rupees as ₹12,34,567.50, the way people in India write it."""
+    whole, paise = divmod(abs(amount), 100)
+    head, tail = str(whole)[:-3], str(whole)[-3:]
+    while head:
+        head, tail = head[:-2], f"{head[-2:]},{tail}"
+    return f"{'-' if amount < 0 else ''}₹{tail}" + (f".{paise:02d}" if paise else "")

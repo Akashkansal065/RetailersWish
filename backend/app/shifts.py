@@ -20,7 +20,7 @@ COUNTED = ("cash", "upi", "card")
 
 # Bills made without internet arrive later with their own time, so this may still change after the end.
 LISTING = (
-    "SELECT s.id, s.at, s.opening, s.user_id, u.name AS cashier, t.name AS store, e.at AS ended_at, e.note, "
+    "SELECT s.id, s.at, s.opening, s.user_id, s.store_id, u.name AS cashier, t.name AS store, e.at AS ended_at, e.note, "
     "  e.cash, e.upi, e.card, x.* FROM shifts s JOIN users u ON u.id = s.user_id JOIN stores t ON t.id = s.store_id "
     "LEFT JOIN shift_ends e ON e.shift_id = s.id CROSS JOIN LATERAL (SELECT "
     + ", ".join(f"coalesce(sum(m.amount) FILTER (WHERE m.method = '{one}'), 0)::bigint AS took_{one}" for one in COUNTED)
