@@ -11,9 +11,7 @@ import json
 import threading
 from contextlib import contextmanager
 from datetime import date
-from decimal import Decimal
 from typing import Annotated, Literal
-from uuid import UUID
 
 import anthropic
 from anthropic import beta_tool
@@ -22,6 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, StringConstraints, ValidationError
 
 from app import insights, reports, vault
+from app.bill_files import ReadBill, fill_in
 from app.core import Caller, needs, today
 from app.dues import dues
 from app.photos import kind_of
@@ -84,31 +83,6 @@ def count(caller: Caller, kind: str, messages: list) -> None:
 # ---- Supplier bills ----
 
 
-class ReadLine(BaseModel):
-    name: str
-    hsn: str | None
-    qty: float
-    free_qty: float | None
-    rate_before_tax: float
-    discount_amount: float | None
-    gst_percent: float | None
-    mrp: float | None
-    batch: str | None
-    expires: str | None
-
-
-class ReadBill(BaseModel):
-    is_a_bill: bool
-    supplier_name: str | None
-    supplier_gstin: str | None
-    number: str | None
-    day: str | None
-    igst: bool
-    lines: list[ReadLine]
-    total: float | None
-    unsure: list[str]
-
-
 READ = """This is a bill that a supplier gave to a shop in India. Copy what is printed on it.
 
 - supplier_name and supplier_gstin belong to the seller, not to the shop that buys.
@@ -124,50 +98,6 @@ READ = """This is a bill that a supplier gave to a shop in India. Copy what is p
 - In unsure, say in a few plain words what was hard to read or does not add up. Leave it empty when nothing was.
 
 If the picture is not a supplier bill, set is_a_bill to false and leave the rest empty."""
-
-
-def scaled(value: float | None, by: int) -> int | None:
-    if value is None or not 0 <= value < 10**9:
-        return None
-    return round(Decimal(str(value)) * by)
-
-
-def as_date(text: str | None) -> date | None:
-    try:
-        return date.fromisoformat(text or "")
-    except ValueError:
-        return None
-
-
-def simple(name: str) -> str:
-    return "".join(filter(str.isalnum, name.lower()))
-
-
-def match_items(caller: Caller, supplier: UUID | None, lines: list[ReadLine]) -> list[UUID | None]:
-    """The shop's item for each line: by the same name, or by what this supplier called it on
-    a line that is close enough. Anything less sure is left to the person."""
-    items = caller.db.execute("SELECT id, name, hsn FROM items WHERE active AND NOT is_service").fetchall()
-    by_name = {simple(one["name"]): one["id"] for one in items}
-    before = {row["item_id"] for row in caller.db.execute(
-        "SELECT DISTINCT l.item_id FROM document_lines l JOIN documents d ON d.id = l.document_id "
-        "WHERE d.kind = 'purchase' AND d.party_id = %s", (supplier,))} if supplier else set()
-
-    def words(name: str) -> set[str]:
-        return {"".join(filter(str.isalnum, word)) for word in name.lower().split()} - {""}
-
-    known = [(one["id"], words(one["name"])) for one in items]
-    found = []
-    for line in lines:
-        exact = by_name.get(simple(line.name))
-        if not exact:
-            mine = words(line.name)
-            close = [
-                item for item, other in known
-                if mine and other and len(mine & other) / len(mine | other) >= (0.6 if item in before else 0.8)
-            ]
-            exact = close[0] if len(close) == 1 else None
-        found.append(exact)
-    return found
 
 
 @router.post("/api/purchases/read")
@@ -203,28 +133,6 @@ def read_picture(caller: Caller, data: bytes) -> dict:
     if not bill.is_a_bill or not bill.lines:
         raise HTTPException(422, "No supplier bill was found in this picture")
     return fill_in(caller, bill)
-
-
-def fill_in(caller: Caller, bill: ReadBill) -> dict:
-    gstin = (bill.supplier_gstin or "").upper().replace(" ", "")
-    supplier = caller.db.execute(
-        "SELECT id, name, gstin FROM parties WHERE kind = 'supplier' AND active AND (gstin = %s OR lower(name) = lower(%s)) "
-        "ORDER BY gstin IS DISTINCT FROM %s LIMIT 1", (gstin, bill.supplier_name or "", gstin)).fetchone()
-    items = match_items(caller, supplier and supplier["id"], bill.lines)
-    day = as_date(bill.day)
-    lines = [
-        {
-            "item_id": item, "name": line.name[:120], "hsn": "".join(filter(str.isdigit, line.hsn or ""))[:8],
-            "qty": scaled(line.qty, 1000), "free": scaled(line.free_qty, 1000), "price": scaled(line.rate_before_tax, 100),
-            "discount": scaled(line.discount_amount, 100), "gst_bp": min(scaled(line.gst_percent, 100) or 0, 10000),
-            "mrp": scaled(line.mrp, 100), "batch": (line.batch or "")[:60], "expires": as_date(line.expires),
-        } for line, item in zip(bill.lines, items, strict=True)
-    ]
-    return {
-        "supplier": supplier, "supplier_name": (bill.supplier_name or "")[:120], "supplier_gstin": gstin[:15],
-        "number": (bill.number or "")[:60], "day": day if day and day <= today() else None, "interstate": bill.igst,
-        "total": scaled(bill.total, 100), "lines": lines, "unsure": [one[:300] for one in bill.unsure[:10]],
-    }
 
 
 # ---- Questions ----

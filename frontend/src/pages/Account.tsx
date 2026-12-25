@@ -3,6 +3,7 @@ import { post } from '../api';
 import { asAddress, backFromGoogle, CodeForm, GoogleLink, loadProof, type Proof, type Ways } from '../codes';
 import { chooseLanguage, language, LANGUAGES } from '../language';
 import { Dialog, Form, Loading, Page, Pick, Problem, Tag, Text, useAction, useLoad, useMe } from '../ui';
+import { Qr } from '../qr';
 import { MyDataDialog } from './Privacy';
 
 interface Login {
@@ -52,6 +53,7 @@ export function AccountPage() {
           <ChangePassword login={data} onSaved={reload} />
         </>}
       </div>
+      {data && <TwoSteps login={data} />}
       <div className="card narrow"><h2>Language</h2>
         <Pick label="Language of this device" value={language()} onChange={chooseLanguage} options={Object.entries(LANGUAGES)} />
         <p className="quiet">The menu and the everyday screens. Longer explanations and printed bills stay in English.</p></div>
@@ -65,6 +67,35 @@ export function AccountPage() {
           <p>You can no longer sign in with it.{removing === 'google' && data.email === data.google_email && ' To keep this Google account out for good, remove your email address too.'}</p></Sure></Dialog>}
     </Page>
   );
+}
+
+/** A code from the phone, asked after the password. */
+function TwoSteps({ login }: { login: Login }) {
+  const { me } = useMe();
+  const { data, error, reload } = useLoad<{ on: boolean; spare: number; secret: string | null }>('me/two-steps');
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState('');
+  const [spare, setSpare] = useState<string[]>();
+  const close = () => { setOpen(false); setSpare(undefined); setCode(''); reload(); };
+  if (!data) return <div className="card narrow"><h2>Code from your phone</h2><Loading error={error} /></div>;
+  const link = `otpauth://totp/${encodeURIComponent(`RetailersWish:${me.shop_code} ${me.username}`)}?secret=${data.secret}&issuer=RetailersWish`;
+  return <div className="card narrow"><h2>Code from your phone</h2>
+    <p>{data.on ? <><Tag tone="good">On</Tag> After your password you also enter a code from your authenticator app. You have {data.spare} spare codes left.</>
+      : 'With an authenticator app on your phone, a stolen password alone does not open your shop. Owners should turn this on.'}</p>
+    <button onClick={() => setOpen(true)}>{data.on ? 'Turn it off' : 'Turn it on'}</button>
+    {open && (spare ? <Dialog title="Your spare codes" onClose={close}>
+      <p>Write these down and keep them safe. If you lose your phone, each of them lets you in once. They are not shown again.</p>
+      <ul className="spare-codes">{spare.map((one) => <li key={one}><code>{one}</code></li>)}</ul>
+      <div className="actions end"><button className="primary" onClick={close}>I wrote them down</button></div></Dialog>
+      : <Dialog title={data.on ? 'Turn off the code?' : 'Turn on the code from your phone'} onClose={close}>
+        <Sure login={login} label={data.on ? 'Turn it off' : 'Turn it on'} onClose={close} action={async (password) => {
+          if (data.on) { await post('me/two-steps/off', { password }); return close(); }
+          setSpare((await post<{ spare: string[] }>('me/two-steps', { password, secret: data.secret, code })).spare);
+        }}>{data.on ? <p>Then your password alone opens your shop.</p> : <>
+          <p>Scan this with an authenticator app, such as Google Authenticator.</p><Qr text={link} size="11rem" label="Code for the authenticator app" />
+          <p className="quiet">Or type this in the app: <span style={{ overflowWrap: 'anywhere' }}>{data.secret}</span></p>
+          <Text label="Code that the app shows" value={code} onChange={setCode} required inputMode="numeric" pattern="[0-9 ]{6,7}" autoComplete="one-time-code" /></>}</Sure></Dialog>)}
+  </div>;
 }
 
 /** Someone who finds this screen open must not be able to change how its owner signs in. */

@@ -3,7 +3,7 @@
 from alembic import op
 
 revision = "approvals"
-down_revision = "gst_portal"
+down_revision = "linked_shops"
 
 LEDGERS = ["approvals", "approval_steps"]
 

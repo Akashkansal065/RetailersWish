@@ -6,7 +6,7 @@ import { shrink } from '../photo';
 import { Dialog, Finder, Loading, Problem, useAction, useLoad } from '../ui';
 import { AssistantSwitch, type AssistantState } from './Assistant';
 
-export interface ReadLine { item_id: string | null; name: string; hsn: string; qty: number | null; free: number | null; price: number | null; discount: number | null; gst_bp: number; mrp: number | null; batch: string; expires: string | null }
+export interface ReadLine { item_id: string | null; name: string; hsn: string; qty: number | null; free: number | null; price: number | null; discount: number | null; gst_bp: number; mrp: number | null; batch: string; expires: string | null; their_item?: string | null; serials?: string[] }
 export interface ReadBill {
   supplier: { id: string; name: string; gstin: string | null } | null; supplier_name: string; supplier_gstin: string; number: string; day: string | null;
   interstate: boolean; total: number | null; lines: ReadLine[]; unsure: string[];
@@ -17,6 +17,22 @@ export function PhotoButton({ onRead }: { onRead: (bill: ReadBill) => void }) {
   const [open, setOpen] = useState(false);
   return <><button type="button" onClick={() => setOpen(true)}>Read from a photo or PDF</button>
     {open && <Dialog title="Read a supplier bill" onClose={() => setOpen(false)}><Reader input={input} onRead={(bill) => { setOpen(false); onRead(bill); }} /></Dialog>}</>;
+}
+
+/** The file that the supplier's software writes. Reading it needs no assistant. */
+export function FileButton({ onRead }: { onRead: (bill: ReadBill) => void }) {
+  const [open, setOpen] = useState(false);
+  const { busy, error, run } = useAction();
+  return <><button type="button" onClick={() => setOpen(true)}>Read from Excel or CSV</button>
+    {open && <Dialog title="Read a supplier's file" onClose={() => setOpen(false)}>
+      <p>Choose the Excel (.xlsx) or CSV file of one bill. It needs a line of titles, with at least the item, the quantity and the rate. Batch, expiry, free goods, discount, GST and MRP are read as well.</p>
+      <input type="file" accept=".xlsx,.csv,text/csv" aria-label="File of the bill" disabled={busy} onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (file) void run(async () => { onRead(await post<ReadBill>('purchases/file', file)); setOpen(false); });
+      }} />
+      <Problem text={error} />
+      <p className="quiet">This replaces what is in the form now. Nothing is saved until you have checked it and press “Save purchase”.</p></Dialog>}</>;
 }
 
 function Reader({ input, onRead }: { input: React.RefObject<HTMLInputElement | null>; onRead: (bill: ReadBill) => void }) {

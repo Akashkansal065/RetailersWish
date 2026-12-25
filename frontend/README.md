@@ -18,6 +18,8 @@ npm run test:privacy      # notices, consent, requests, breaches
 npm run test:goods-in     # freight, kits, shifts, coupons, held goods, requests between stores
 npm run test:compared     # let-go dues, slabs, stopped batches, holidays, money in and out
 npm run test:gstins       # several GSTINs, starting clean, shared costs, entries that repeat, the fingerprint device
+npm run test:linked       # two shops together, orders from an account link, supplier files, the code at sign-in, GSTR-9
+npm run test:devices      # receipt printer, cash drawer, scale, the customer's screen, the other languages
 npm run test:study        # leave, free items, contracts, counts by batch, cheques, tax taken off, credit given back
 npm run test:medical      # a medical store
 npm run test:distributor  # a distributor, with a phone on the beat
@@ -37,7 +39,10 @@ with Chromium. They save pictures of the screens and prints in `tests/out`.
   from a `Form`. It runs again, unchanged, after the yes. So make its ID before, not inside `save`.
 - Medicines are counted in strips. `packs` and `ofTablets` in `src/format.ts` turn parts of
   a strip into tablets.
-- `src/language.ts` swaps words on the page for those in `src/hi.ts`. For another language add such a file.
+- `src/language.ts` swaps words on the page for those in `src/hi.ts`, `gu.ts`, `mr.ts` and `ta.ts`. A new text goes into all four.
+  For another language add such a file, and name it in `language.ts`. Texts in table cells are also listed in `cells.ts`.
+- `src/devices.ts` talks to a receipt printer (USB or serial) and a scale (serial) in Chrome and Edge. `src/escpos.ts` turns the
+  same receipt that the print window prints into the printer's commands. Both have only met stand-ins so far.
 - The look follows `DESIGN.md` in the root. Paper has its own rules, at the end of `src/style.css`.
 - `src/App.tsx` lists the tabs and the permission each one needs. Hiding a tab is
   only a convenience, because the server checks every request. Tabs marked

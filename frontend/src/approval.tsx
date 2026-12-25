@@ -20,6 +20,8 @@ export function AskApproval({ asking, onApproved, onClose }: {
   const [note, setNote] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [codeAsked, setCodeAsked] = useState(false);
+  const [code, setCode] = useState('');
   const [answer, setAnswer] = useState('');
   const [error, setError] = useState('');
   const finished = useRef(false);
@@ -64,12 +66,16 @@ export function AskApproval({ asking, onApproved, onClose }: {
         : signing ? (
           <Form label="Approve" onCancel={() => setSigning(false)} save={async () => {
             const which = await ask();
-            await post(`approvals/${which}/sign`, { username, password });
+            await post(`approvals/${which}/sign`, { username, password, code }).catch((reason) => {
+              if (reason instanceof ApiError && reason.status === 428) setCodeAsked(true);
+              throw reason;
+            });
             await approved(which);
           }}>
             <p>Someone who may approve signs here with their own login. You stay signed in.</p>
             <Text label="Username of the approver" value={username} onChange={setUsername} required autoFocus autoComplete="off" autoCapitalize="none" />
             <Text label="Password of the approver" type="password" value={password} onChange={setPassword} required autoComplete="off" />
+            {codeAsked && <Text label="Code from your authenticator app" value={code} onChange={setCode} required autoFocus autoComplete="off" maxLength={20} hint="If your phone is lost, type one of your spare codes" />}
           </Form>
         ) : asked ? <>
           <p role="status">Waiting for an answer. It was sent to everyone who may approve, on their Approvals screen.</p>

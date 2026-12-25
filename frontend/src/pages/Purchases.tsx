@@ -9,7 +9,7 @@ import {
 } from '../ui';
 import { InCases } from './InCases';
 import { DocumentDialog } from './Bills';
-import { PhotoButton, Unmatched, type ReadBill, type ReadLine } from './BillPhoto';
+import { FileButton, PhotoButton, Unmatched, type ReadBill, type ReadLine } from './BillPhoto';
 import { ItemForm } from './Items';
 import { toLabels } from './Labels';
 import { PartyForm, type Party } from './Parties';
@@ -99,12 +99,16 @@ function LaterCharge({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
-export interface DraftLine { key?: string; batch?: string; expires?: string; serials?: string; item: Item; qty: number | null; price: number | null; discount: number | null; gst_bp: number | null; free?: number | null; new_price: number | null; new_mrp: number | null }
+export interface DraftLine { key?: string; called?: string; their_item?: string | null; // As on the supplier's bill.
+  batch?: string; expires?: string; serials?: string; item: Item; qty: number | null; price: number | null; discount: number | null; gst_bp: number | null; free?: number | null; new_price: number | null; new_mrp: number | null }
 export interface Draft {
   id: string; order?: { id: string; number: string }; receipts?: { id: string; number: string }[]; spread?: string; ordered?: Record<string, number>; supplier: Pick<Party, 'id' | 'name' | 'gstin'> | null; ref: string; date: string; interstate: boolean; lines: DraftLine[];
   total: number | null; paid: number | null; method: string; note: string;
-  unmatched?: ReadLine[]; unsure?: string[]; read?: { name: string; gstin: string }; // From a photo.
+  unmatched?: ReadLine[]; unsure?: string[]; read?: { name: string; gstin: string; from?: From }; // From a photo, a file or the supplier's shop.
+  bill?: ReadBill; // Not filled in yet.
 }
+type From = 'photo' | 'file' | 'shop';
+const SOURCE: Record<From, string> = { photo: 'This was read from a picture.', file: 'This was read from a file.', shop: "This came from the supplier's shop." };
 const keyOf = (line: DraftLine) => line.key ?? line.item.id;
 /** Serial numbers may be scanned one after another, or pasted with commas. */
 export const serialsIn = (text = '') => text.split(/[\n,]+/).map((one) => one.trim()).filter(Boolean);
@@ -156,17 +160,18 @@ export function NewPurchasePage() {
     return { ...old!, lines };
   });
   const fromPhoto = (line: ReadLine, item: Item): DraftLine => ({
-    key: crypto.randomUUID(), item, qty: line.qty, free: line.free, price: line.price, discount: line.discount || null, gst_bp: line.gst_bp,
+    key: crypto.randomUUID(), called: line.name, their_item: line.their_item ?? undefined, serials: line.serials?.join('\n'), item, qty: line.qty, free: line.free, price: line.price, discount: line.discount || null, gst_bp: line.gst_bp,
     batch: line.batch, expires: line.expires ?? '', new_price: null, new_mrp: editPrices && line.mrp !== null && line.mrp !== item.mrp ? line.mrp : null,
   });
-  const fill = (bill: ReadBill) => {
+  const fill = (bill: ReadBill, from: From) => {
     const known = bill.lines.map((line) => ({ line, item: items.data!.find((one) => one.id === line.item_id) }));
     setDraft({
       ...blank(), supplier: bill.supplier, ref: bill.number, date: bill.day ?? isoDay(), interstate: bill.interstate, total: bill.total,
       lines: known.flatMap(({ line, item }) => (item ? [fromPhoto(line, item)] : [])), unmatched: known.flatMap(({ line, item }) => (item ? [] : [line])),
-      unsure: bill.day ? bill.unsure : ['The date was not clear, so today is filled in.', ...bill.unsure], read: { name: bill.supplier_name, gstin: bill.supplier_gstin },
+      unsure: bill.day ? bill.unsure : ['The date was not clear, so today is filled in.', ...bill.unsure], read: { name: bill.supplier_name, gstin: bill.supplier_gstin, from },
     });
   };
+  if (draft.bill) { fill(draft.bill, 'shop'); return null; }
   const settle = (line: ReadLine, item?: Item) => setDraft((old) => ({
     ...old!, unmatched: old!.unmatched?.filter((one) => one !== line), lines: item ? [...old!.lines, fromPhoto(line, item)] : old!.lines,
   }));
@@ -182,6 +187,7 @@ export function NewPurchasePage() {
     supplier, interstate: Boolean(supplier?.gstin && shop.data?.state_code && supplier.gstin.slice(0, 2) !== shop.data.state_code),
   });
 
+  const withFree = trade || draft.lines.some((line) => line.free);
   const sums = draft.lines.map((line) => {
     const net = times(line.price ?? 0, line.qty ?? 0) - (line.discount ?? 0);
     const tax = onTop(Math.max(net, 0), line.gst_bp ?? 0, draft.interstate);
@@ -193,8 +199,8 @@ export function NewPurchasePage() {
   const charges = draft.lines.some((line) => line.item.is_service) && draft.lines.some((line) => !line.item.is_service);
 
   return (
-    <Page title="Add supplier bill" actions={<><PhotoButton onRead={fill} /><a className="button" href="#/purchases">Back to purchases</a></>}>
-      {draft.read && <div className="warning"><div><b>This was read from a picture.</b> Compare every line with the bill before you save.
+    <Page title="Add supplier bill" actions={<><FileButton onRead={(bill) => fill(bill, 'file')} /><PhotoButton onRead={(bill) => fill(bill, 'photo')} /><a className="button" href="#/purchases">Back to purchases</a></>}>
+      {draft.read && <div className="warning"><div><b>{SOURCE[draft.read.from ?? 'photo']}</b> Compare every line with the bill before you save.
         {!draft.supplier && draft.read.name && <p>Supplier on the bill: {draft.read.name} {draft.read.gstin}</p>}
         {Boolean(draft.unsure?.length) && <ul>{draft.unsure!.map((one) => <li key={one}>{one}</li>)}</ul>}</div></div>}
       <Form label="Save purchase" save={async () => {
@@ -238,7 +244,7 @@ export function NewPurchasePage() {
           inputRef={finder} onUnknown={unknown} />
         {draft.lines.length > 0 && (
           <div className="table-box"><table className="cart">
-            <thead><tr><th>Item</th><th>Quantity</th>{trade && <th>Free</th>}<th>Rate before tax</th><th>Discount ₹</th><th>GST %</th>
+            <thead><tr><th>Item</th><th>Quantity</th>{withFree && <th>Free</th>}<th>Rate before tax</th><th>Discount ₹</th><th>GST %</th>
               {editPrices && <><th>New selling price</th><th>New MRP</th></>}<th className="number">Amount</th><th /></tr></thead>
             <tbody>{draft.lines.map((line, place) => {
               const box = (title: string, field: 'qty' | 'free' | 'price' | 'discount' | 'gst_bp' | 'new_price' | 'new_mrp', more: { places?: number; required?: boolean; placeholder?: string } = {}) => (
@@ -261,7 +267,7 @@ export function NewPurchasePage() {
                   </td>
                   <td><NumberInput places={3} required aria-label={`Quantity of ${line.item.name}`} value={line.qty} onChange={(qty) => change(keyOf(line), { qty })} onEnter={boxEnter} />
                     <InCases item={line.item} onDone={(qty, price, discount) => change(keyOf(line), { qty, ...(price === undefined ? {} : { price, discount: discount || null }) })} /></td>
-                  {trade && box('Free', 'free', { places: 3 })}
+                  {withFree && box('Free', 'free', { places: 3 })}
                   {box('Rate', 'price', { required: true })}
                   {box('Discount', 'discount')}
                   {box('GST', 'gst_bp', { required: true, placeholder: percent(line.item.gst_bp) })}

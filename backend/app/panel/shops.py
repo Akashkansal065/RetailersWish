@@ -16,6 +16,7 @@ from app.fields import Email, Name, Note, Password, Phone, ShopCode, Username
 from app.panel.core import Member, needs
 from app.security import hash_password
 from app.staff import take_out
+from app.two_steps import turn_off
 
 router = APIRouter()
 
@@ -320,6 +321,7 @@ def set_user_password(
     member.db.execute(
         "UPDATE users SET password_hash = %s, new_password_due = true WHERE id = %s", (hash_password(password), user))
     member.db.execute("DELETE FROM sessions WHERE user_id = %s", (user,))
+    turn_off(member.db, user)  # Their phone may be what is lost.
     member.log("Set a new password", person["business_id"], person=person["name"])
     return {"password": password}
 

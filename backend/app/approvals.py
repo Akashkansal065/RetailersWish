@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
+from app import two_steps
 from app.core import Caller, every_store, held_by, lock, needs
 from app.db import act_as, transaction
 from app.faults import visitor
@@ -242,6 +243,7 @@ def find(caller: Caller, approval_id: UUID, own: bool = False) -> dict:
 class Signature(BaseModel):
     username: Username
     password: str
+    code: two_steps.Code = ""  # from an authenticator app, for those who turned that on
 
 
 def check_signature(request: Request, caller: Caller, body: Signature) -> UUID:
@@ -270,6 +272,10 @@ def check_signature(request: Request, caller: Caller, body: Signature) -> UUID:
         raise HTTPException(400, "The username or password is wrong")
     if found["state"] != "active":
         raise HTTPException(403, "This person's login is blocked")
+    with transaction(pool) as db:
+        stop = two_steps.check(db, found, body.code)
+    if stop:  # With 401 the page would think that the one who asks is signed out.
+        raise HTTPException(400 if stop[0] == 401 else stop[0], stop[1])
     return found["user_id"]
 
 

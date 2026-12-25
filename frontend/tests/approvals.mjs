@@ -2,7 +2,7 @@
 //   npm run build && npm run test:approvals
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { run } from './helpers.mjs';
+import { codeNow, run } from './helpers.mjs';
 
 await run('approvals', 8151, async ({ device, go, scan, save, picture, table, done, call }) => {
   const owner = await device('asha');
@@ -59,6 +59,9 @@ await run('approvals', 8151, async ({ device, go, scan, save, picture, table, do
   assert.deepEqual([bill.total, bill.flags], [40000, []]);
   done('a discount above the limit is approved from another device');
 
+  const maya = await device('maya');
+  const { secret } = await call(maya, 'GET', 'me/two-steps');
+  await call(maya, 'POST', 'me/two-steps', { password: 'correct horse', secret, code: codeNow(secret) });
   await go(ravi, 'Returns and notes');
   await ravi.getByLabel('Bill number').fill(bill.number);
   await save(ravi, 'Open bill');
@@ -75,6 +78,9 @@ await run('approvals', 8151, async ({ device, go, scan, save, picture, table, do
   await ravi.getByText('The username or password is wrong').waitFor();
   await picture(ravi, 'signing');
   await ravi.getByLabel('Password of the approver').fill('correct horse');
+  await save(ravi, 'Approve');
+  await ravi.getByLabel('Code from your authenticator app').fill(codeNow(secret, 1));
+  await picture(ravi, 'signing-code');
   await save(ravi, 'Approve');
   await ravi.getByRole('dialog', { name: 'Saved' }).waitFor();
   await ravi.getByRole('button', { name: 'Close', exact: true }).last().click();

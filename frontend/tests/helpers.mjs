@@ -1,11 +1,21 @@
 // What the browser tests share: a server, browsers that are signed in, a scanner and a printer.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import zxing from '@zxing/library';
 import { PNG } from 'pngjs';
 import { PASSWORD, startServer } from './server.mjs';
+
+/** What an authenticator app shows (RFC 6238). */
+export function codeNow(secret, later = 0) {
+  const bits = [...secret].map((letter) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(letter).toString(2).padStart(5, '0')).join('');
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + later));
+  const digest = createHmac('sha1', Buffer.from(bits.match(/.{8}/g).map((one) => parseInt(one, 2)))).update(step).digest(), start = digest.at(-1) & 15;
+  return String((digest.readUInt32BE(start) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -31,9 +41,9 @@ export async function run(name, port, test) {
     await page.goto(url);
     return page;
   }
-  async function device(username) {
+  async function device(username, shop = 'asha-stores') {
     const page = await visit(server.url);
-    await page.getByLabel('Shop code').fill('asha-stores');
+    await page.getByLabel('Shop code').fill(shop);
     await page.getByLabel('Username').fill(username);
     await page.getByLabel('Password').fill(PASSWORD);
     await page.getByRole('button', { name: 'Sign in' }).click();

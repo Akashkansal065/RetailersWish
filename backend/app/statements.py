@@ -42,7 +42,7 @@ def show(token: Annotated[str, Field(max_length=60)], request: Request):
         db.execute("SELECT set_config('app.business_id', %s, true)", (str(found["business_id"]),))
         party = found["party_id"]
         return {
-            "shop": db.execute("SELECT name, phone, upi_id FROM businesses").fetchone(),
+            "shop": db.execute("SELECT name, phone, upi_id, link_orders FROM businesses").fetchone(),
             "name": db.execute("SELECT name FROM parties WHERE id = %s", (party,)).fetchone()["name"],
             "since": since,
             "open": [{key: one[key] for key in ("at", "number", "due", "left")} for one in open_bills(db, party)],

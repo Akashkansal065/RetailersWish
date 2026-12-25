@@ -9,7 +9,8 @@ import { openOnCounter } from './Counter';
 
 interface Order {
   id: string; name: string; phone: string; address: string; note: string; total: number; at: string; state: State; by: string | null; paid: boolean;
-  lines: { item_id: string; name: string; unit: string; qty: number; price: number }[];
+  party_id: string | null; party_ref: string; // A known customer, and the number of the order in their own shop.
+  lines: { item_id: string; name: string; unit: string; qty: number; price: number; free?: number }[];
 }
 type State = 'new' | 'taken' | 'declined' | 'packed' | 'on_the_way' | 'delivered';
 const STATES: Record<State, string> = { new: 'New', taken: 'Taken', declined: 'Declined', packed: 'Packed', on_the_way: 'On the way', delivered: 'Delivered' };
@@ -56,12 +57,14 @@ function SettingsForm({ business, onSaved }: { business: Business; onSaved: () =
   const [online, setOnline] = useState(business.online);
   const [note, setNote] = useState(business.online_note);
   const [paying, setPaying] = useState(business.online_pay);
+  const [known, setKnown] = useState(business.link_orders);
   return (
-    <Form save={async () => { await patch('business', { online, online_note: note, online_pay: paying }); onSaved(); }}>
+    <Form save={async () => { await patch('business', { online, online_note: note, online_pay: paying, link_orders: known }); onSaved(); }}>
       <Pick label="The page shows" value={online} onChange={(value) => setOnline(value as Business['online'])} options={[
         ['off', 'Nothing: the page is closed'], ['chosen', 'Items marked “Show on the online page”'], ['all', 'Every item that is on sale']]} />
       <Text label="Message at the top" value={note} onChange={setNote} maxLength={300} placeholder="Free delivery above ₹500 within 3 km" />
       <label className="check"><input type="checkbox" checked={paying} onChange={(event) => setPaying(event.target.checked)} /> Customers can pay online. This needs your Razorpay keys under “Connections”.</label>
+      <label className="check"><input type="checkbox" checked={known} onChange={(event) => setKnown(event.target.checked)} /> Known customers can order from their account link, at their own prices. Shops that use this app can send you their purchase orders.</label>
     </Form>
   );
 }
@@ -74,14 +77,14 @@ function OrderDialog({ order, onClose }: { order: Order; onClose: () => void }) 
 
   async function take() {
     const [items, customers] = await Promise.all([get<Item[]>('items?active_only=true'), can('customers.list.view') ? get<Customer[]>('customers') : []]);
-    const lines = order.lines.flatMap(({ item_id, qty, price }) => {
+    const lines = order.lines.flatMap(({ item_id, qty, price, free }) => {
       const item = items.find((one) => one.id === item_id);
-      return item ? [{ item, qty, agreed: price, discount: '' }] : [];
+      return item ? [{ item, qty, agreed: price, discount: '', free }] : [];
     });
     if (!lines.length) throw new Error('None of these items are on sale any more');
     await post(`online-orders/${order.id}/end`, { kind: 'taken' });
     await openOnCounter(me, {
-      lines, from: order.id, customer: customers.find((one) => digits(one.phone) === digits(order.phone)) ?? null,
+      lines, from: order.id, customer: customers.find((one) => (order.party_id ? one.id === order.party_id : digits(one.phone) === digits(order.phone))) ?? null, ref: order.party_ref,
       paying: { by: order.paid ? 'upi' : 'cash', cash: null, upi: null, card: null },
       note: `Online order${order.paid ? `, ${rupees(order.total)} paid online` : ''}: ${order.name} ${order.phone}. ${order.note}`.trim().slice(0, 300),
       delivery: order.address ? { address: order.address, phone: order.phone, due: null } : null,
@@ -92,11 +95,13 @@ function OrderDialog({ order, onClose }: { order: Order; onClose: () => void }) 
       <dl className="facts">
         <dt>Sent</dt><dd>{when(order.at)}</dd><dt>Phone</dt><dd><a href={`tel:${order.phone.replaceAll(' ', '')}`}>{order.phone}</a></dd>
         <dt>Deliver to</dt><dd>{order.address || 'The customer collects it'}</dd>
+        {order.party_ref && <><dt>Their order number</dt><dd>{order.party_ref}</dd></>}
         {order.note && <><dt>Note</dt><dd>{order.note}</dd></>}
         <dt>State</dt><dd>{STATES[order.state]}{order.by && `, answered by ${order.by}`} {order.paid && <Tag tone="good">Paid online</Tag>}</dd>
       </dl>
       <Table rows={order.lines} rowKey={(line) => line.item_id} columns={[
         { title: 'Item', get: (line) => line.name }, { title: 'Quantity', get: (line) => line.qty, kind: 'qty' },
+        ...(order.lines.some((line) => line.free) ? [{ title: 'Free', get: (line: Order['lines'][number]) => line.free || null, kind: 'qty' as const }] : []),
         { title: 'Price', get: (line) => line.price, kind: 'money' }, { title: 'Amount', get: (line) => times(line.price, line.qty), kind: 'money' },
       ]} />
       <div className="grand"><span>Total</span><strong>{rupees(order.total)}</strong></div>
@@ -107,6 +112,7 @@ function OrderDialog({ order, onClose }: { order: Order; onClose: () => void }) 
           <button key={one} disabled={busy} onClick={() => void run(async () => { await post(`online-orders/${order.id}/steps`, { state: one }); onClose(); })}>{STATES[one]}</button>))}
         <button onClick={() => whatsapp(order.phone, `${me.business}: we have your order for ${rupees(order.total)}. Follow it here: ${location.origin}/#/order/${me.shop_code}/${order.id}`)}>WhatsApp</button>
         {order.state === 'new' && edit && <button disabled={busy} onClick={() => void run(async () => { await post(`online-orders/${order.id}/end`, { kind: 'declined' }); onClose(); })}>Decline</button>}
+        {order.state === 'new' && edit && order.party_id && can('billing.orders.edit') && <button disabled={busy} onClick={() => void run(async () => { await post(`online-orders/${order.id}/sale-order`); onClose(); })}>Take it: bill it later</button>}
         {order.state === 'new' && edit && can('billing.counter.edit') && can('items.list.view') && <button className="primary" disabled={busy} onClick={() => void run(take)}>Take it: make the bill</button>}
       </div>
     </Dialog>

@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from app import approvals, documents, receipts, serials, stock
+from app.bill_files import simple
 from app.core import (
     IST,
     Caller,
@@ -48,6 +49,8 @@ class PurchaseLine(BaseModel):
     new_mrp: Paise | None = None
     batch: NewBatch | None = None
     serials: Serials = []
+    called: Annotated[str, Field(max_length=120)] = ""  # on the supplier's bill, to know it next time
+    their_item: UUID | None = None  # in the shop of a supplier who uses this app
 
 
 class Purchase(BaseModel):
@@ -176,6 +179,7 @@ def add_purchase(body: Purchase, caller: Edit):
         "tax_day": today() if (last := locked_until(caller)) and body.supplier_date <= last else None,
         "round_off": difference, "note": body.note, "order_id": body.order_id, "request_hash": request_hash,
     }, lines)
+    learn_names(caller, body)
     for one in came:
         receipts.finish(caller, one["id"], body.id)
     serials.receive(caller, body.id, lines, [line.serials for line in body.lines])
@@ -187,6 +191,16 @@ def add_purchase(body: Purchase, caller: Edit):
     if paid < body.total:
         add_entry(caller, supplier["id"], body.total - paid, "document", document_id=body.id)
     return saved
+
+
+def learn_names(caller: Caller, body: Purchase) -> None:
+    known = {simple(line.called): line for line in body.lines if simple(line.called)}
+    with caller.db.cursor() as cursor:
+        cursor.executemany(
+            "INSERT INTO supplier_items (business_id, supplier_id, called, item_id, their_item) VALUES (%s, %s, %s, %s, %s) "
+            "ON CONFLICT (supplier_id, called) DO UPDATE SET item_id = excluded.item_id, "
+            "  their_item = coalesce(excluded.their_item, supplier_items.their_item)",
+            [(caller.business_id, body.supplier_id, called, line.item_id, line.their_item) for called, line in known.items()])
 
 
 def settle(caller: Caller, came: list[dict], lines: list[Line]) -> None:

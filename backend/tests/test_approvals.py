@@ -4,8 +4,10 @@ from uuid import uuid4
 
 import pytest
 from conftest import PASSWORD
+from test_two_steps import turn_on
 
 from app import forget
+from app.security import code_at
 
 TODAY = date.today().isoformat()
 
@@ -153,6 +155,21 @@ def test_the_manager_signs_on_the_cashiers_screen(desk):
     (row,) = desk.ok("GET", "/api/approvals")
     assert (row["state"], row["answered_by"]) == ("used", "Maya")
     assert any(not one["ok"] for one in desk.ok("GET", "/api/sign-ins"))
+
+
+def test_a_manager_with_an_authenticator_app_types_its_code_too(desk):
+    secret, step, _ = turn_on(desk, desk.maya)
+    body = returning(desk)
+    asked = ask(desk, desk.ravi.post("/api/returns", json=body), body)
+
+    def signing(**code):
+        return desk.ravi.post(f"/api/approvals/{asked['id']}/sign", json={"username": "maya", "password": PASSWORD, **code}).status_code
+
+    assert signing() == 428
+    assert signing(code="000000x") == 400  # 401 would sign out the cashier's screen.
+    assert state(desk, asked) == "waiting"
+    assert signing(code=code_at(secret, step + 1)) == 204
+    assert state(desk, asked) == "approved"
 
 
 def test_guessing_a_password_at_the_counter_is_stopped(desk):

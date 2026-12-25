@@ -22,7 +22,7 @@ from psycopg import Connection
 from psycopg.errors import UniqueViolation
 from pydantic import BaseModel, StringConstraints, model_validator
 
-from app import messages, vault
+from app import messages, two_steps, vault
 from app.core import Caller, SignedIn
 from app.db import act_as, transaction
 from app.faults import report, visitor
@@ -110,6 +110,7 @@ class Login(BaseModel):
     email: LoginEmail | None = None
     phone: LoginPhone | None = None
     password: Annotated[str, StringConstraints(max_length=200)]
+    code: two_steps.Code = ""  # from an authenticator app, for those who turned that on
 
     @model_validator(mode="after")
     def one(self):
@@ -147,6 +148,13 @@ def login(body: Login, request: Request, response: Response):
     if len(fits) > 1:
         return choices(fits)
     person = fits[0] if fits else None
+    if person and person["state"] == "active":
+        with transaction(pool) as db:
+            stop = two_steps.check(db, person, body.code)
+            if stop and stop[0] == 401:
+                record(db, person, False, "password", request)
+        if stop:
+            raise HTTPException(*stop)
     with transaction(pool) as db:
         if not person:
             db.execute("INSERT INTO login_failures (code, username) VALUES (%s, %s)", who)
@@ -314,6 +322,7 @@ def show_proof(request: Request, proof: Held = None):
 
 class Person(BaseModel):
     id: UUID
+    code: two_steps.Code = ""
 
 
 @router.post("/api/login/proof", status_code=204)
@@ -327,14 +336,17 @@ def login_with_proof(body: Person, request: Request, response: Response, proof: 
         if not person:
             raise HTTPException(404, "No such login")
         if person["state"] != "active":
-            refusal = why_closed(db, person["state"], person["reason"])
-        record(db, person, not refusal, row["kind"], request)
+            refusal = 403, why_closed(db, person["state"], person["reason"])
+        else:
+            refusal = two_steps.check(db, person, body.code)
+        if not refusal or refusal[0] != 428:
+            record(db, person, not refusal, row["kind"], request)
         if not refusal:
             keep_address(db, person["user_id"], row)
             use_up(db, row)
             start_session(db, person, row["kind"], request, response)
     if refusal:
-        raise HTTPException(403, refusal)
+        raise HTTPException(*refusal)
     response.delete_cookie("proof")
 
 
@@ -499,8 +511,20 @@ def ask_own_code(body: Address, caller: SignedIn, request: Request):
     return {"id": made["id"]}
 
 
+@router.post("/api/me/two-steps")
+def turn_on_two_steps(body: two_steps.TurnOn, caller: SignedIn, session: Session):
+    prove_self(caller, session, body.password)
+    return two_steps.turn_on(caller, body)
+
+
 class Current(BaseModel):
     password: str = ""
+
+
+@router.post("/api/me/two-steps/off", status_code=204)
+def turn_off_two_steps(body: Current, caller: SignedIn, session: Session):
+    prove_self(caller, session, body.password)
+    two_steps.turn_off(caller.db, caller.user_id)
 
 
 @router.post("/api/me/addresses", status_code=204)

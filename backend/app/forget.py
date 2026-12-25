@@ -137,7 +137,7 @@ STEPS: list[tuple[str, list[str]]] = [
         "DELETE FROM assistant_uses WHERE at < now() - interval '1 year'",
         "DELETE FROM sent_messages WHERE at < now() - interval '1 year'",
         "DELETE FROM bill_links WHERE at < now() - interval '1 year'",
-        "DELETE FROM statement_links WHERE at < now() - interval '1 year'",
+        "DELETE FROM statement_links l WHERE at < now() - interval '1 year' AND NOT EXISTS (SELECT FROM supplier_links s WHERE s.token = l.token)",
         "DELETE FROM sign_ins WHERE at < now() - interval '1 year'",
         "DELETE FROM sign_ups WHERE at < now() - interval '1 year'",
         "DELETE FROM error_log WHERE at < now() - interval '1 year'",

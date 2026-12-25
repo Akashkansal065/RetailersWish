@@ -4,6 +4,7 @@ import { App } from './App';
 import { ServiceNoticePage, ShopNoticePage, TermsPage } from './pages/Notice';
 import { BillPage } from './pages/BillLink';
 import { StatementPage } from './pages/StatementLink';
+import { CustomerScreen } from './pages/CustomerScreen';
 import { FollowPage, ShopPage } from './pages/Online';
 import { Safe, watchForProblems } from './problems';
 import './fonts';
@@ -13,6 +14,7 @@ import './style.css';
 /** These pages need no sign-in: a shop's page for its customers, their orders and bills, the privacy notices and the terms. */
 function open(hash: string) {
   const [, page, code] = /^#\/(shop|privacy|terms)(?:\/([\w-]+))?$/.exec(hash.split('?')[0]) ?? [];
+  if (hash === '#/customer-screen') return <CustomerScreen />;
   const [, bill] = /^#\/bill\/([\w-]+)$/.exec(hash.split('?')[0]) ?? [];
   if (bill) return <BillPage key={bill} token={bill} />;
   const [, statement] = /^#\/statement\/([\w-]+)$/.exec(hash.split('?')[0]) ?? [];

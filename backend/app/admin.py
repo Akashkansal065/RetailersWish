@@ -76,6 +76,7 @@ def reset_password(db, args) -> None:
     if not user:
         sys.exit("No such user")
     db.execute("DELETE FROM sessions WHERE user_id = %s", user)
+    db.execute("DELETE FROM two_steps WHERE user_id = %s", user)  # Their phone may be what is lost.
     print("Password changed. The user is signed out everywhere.")
 
 
@@ -125,6 +126,9 @@ def change_secrets_key(db, args) -> None:
             "UPDATE panel_users SET totp = %s WHERE id = %s",
             (vault.encrypt(name, vault.decrypt(name, value)), user),
         )
+    for user, value in db.execute("SELECT user_id, secret FROM two_steps FOR UPDATE").fetchall():
+        name = f"two-steps:{user}"
+        db.execute("UPDATE two_steps SET secret = %s WHERE user_id = %s", (vault.encrypt(name, vault.decrypt(name, value)), user))
     print("Done. The old key can now be taken out of SECRETS_KEY.")
 
 

@@ -38,7 +38,7 @@ STAYS = frozenset({
     "item_photos", "items", "member_levels", "offer_items", "offers", "parties", "pay_terms", "plan_payments", "portal_sessions", "price_list_items",
     "price_lists", "privacy_request_events", "privacy_requests", "rebates", "recipes", "refill_stops", "repeating_expenses", "repeating_journals", "roles",
     "sales_targets", "salespeople", "sent_messages", "sessions", "shop_keys", "shop_notes", "sign_ins", "staff_things", "standing_orders",
-    "store_levels", "stores", "subscription_addons", "subscriptions", "tds_kinds", "ticket_messages", "tickets", "users",
+    "store_levels", "stores", "subscription_addons", "subscriptions", "supplier_items", "supplier_links", "tds_kinds", "ticket_messages", "tickets", "two_steps", "users",
 })
 
 # Signs that this was not practice. The nightly job looks once more.

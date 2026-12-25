@@ -41,6 +41,8 @@ export async function startServer(port) {
       run(['python', '-m', 'app.admin', 'panel-owner', '--username', username, '--name', 'Mayank'], { input: `${PASSWORD}\n` });
       return serve('app.panel.main:app', port + 1);
     },
+    /** Another shop, for what two shops do together. */
+    shop: (code, shop, owner, username) => run(['python', '-m', 'app.admin', 'create-business', '--code', code, '--name', shop, '--owner', owner, '--username', username], { input: `${PASSWORD}\n` }),
     sql: (text) => sql(name, text),
     /** What the nightly job does after its backup. */
     forget: () => run(['python', '-m', 'app.forget']),

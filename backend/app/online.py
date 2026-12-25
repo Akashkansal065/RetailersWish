@@ -174,7 +174,7 @@ def step(order_id: UUID, body: OrderStep, caller: Edit):
 def online_orders(start: date, end: date, caller: See):
     """Orders that nobody has answered, and those of this period."""
     return caller.db.execute(
-        "SELECT o.id, o.name, o.phone, o.address, o.note, o.lines, o.total, o.at, "
+        "SELECT o.id, o.name, o.phone, o.address, o.note, o.lines, o.total, o.at, o.party_id, o.party_ref, "
         f"      {STATE} AS state, u.name AS by, "
         "       EXISTS (SELECT FROM payment_requests q WHERE q.order_id = o.id AND q.paid_at IS NOT NULL) AS paid "
         "FROM online_orders o LEFT JOIN online_order_ends e ON e.order_id = o.id "
@@ -190,12 +190,22 @@ class End(BaseModel):
 
 @router.post("/api/online-orders/{order_id}/end", status_code=204)
 def end_order(order_id: UUID, body: End, caller: Edit):
+    unanswered(caller, order_id)
+    answer(caller, order_id, body.kind)
+
+
+def unanswered(caller: Caller, order_id: UUID) -> dict:
     lock(caller, order_id)
-    if not caller.db.execute("SELECT 1 FROM online_orders WHERE id = %s", (order_id,)).fetchone():
+    order = caller.db.execute("SELECT * FROM online_orders WHERE id = %s", (order_id,)).fetchone()
+    if not order:
         raise HTTPException(404, "Not found")
     if caller.db.execute("SELECT 1 FROM online_order_ends WHERE order_id = %s", (order_id,)).fetchone():
         raise HTTPException(409, "Someone already answered this order")
+    return order
+
+
+def answer(caller: Caller, order_id: UUID, kind: str) -> None:
     caller.db.execute(
         "INSERT INTO online_order_ends (order_id, business_id, kind, user_id) VALUES (%s, %s, %s, %s)",
-        (order_id, caller.business_id, body.kind, caller.user_id),
+        (order_id, caller.business_id, kind, caller.user_id),
     )
