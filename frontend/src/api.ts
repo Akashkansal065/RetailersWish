@@ -94,6 +94,7 @@ export interface Business {
   medical: boolean; distributor: boolean; scale_prefix: string; scale_holds: 'weight' | 'price'; // The labels of a weighing scale.
   visit_places: boolean; online_pay: boolean;
   let_go_limit: number; usual_credit: number | null; overdue_ignore: number; stock_check: 'off' | 'warn' | 'stop'; hsn_digits: 4 | 6; late_marks: number | null; point_days: number | null; late_bp: number; late_free: number; quote_terms: string; order_terms: string;
+  cleaned_at?: string | null; // The practice bills from before are gone.
   pays?: boolean; // Razorpay can tell a counter that the money came.
   rx_ask: 'all' | 'H1'; // Which medicines need a prescription on the bill.
   point_spend: number; point_value: number; // One point for this many paise spent, and what it pays.
@@ -122,7 +123,7 @@ export interface Credit { code: string; amount: number }
 export type Kind = 'sale' | 'sale_return' | 'sale_credit' | 'sale_debit' | 'purchase' | 'purchase_return' | 'purchase_credit' | 'purchase_debit';
 /** A saved bill, purchase, return or note as the server sends it. */
 export interface Document {
-  id: string; kind: Kind; store: string; store_address: string;
+  id: string; kind: Kind; store: string; own_gstin?: string | null; store_address: string; // The GSTIN it was made under.
   number: string; at: string; made_by: string; party_id: string | null;
   party_name: string; party_gstin: string | null; place: string; gst_scheme: Business['gst_scheme'];
   original_number: string | null; supplier_ref: string | null; supplier_date: string | null;

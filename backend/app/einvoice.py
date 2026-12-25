@@ -22,7 +22,7 @@ See = Annotated[Caller, needs("billing.einvoices.view")]
 SeeTrips = Annotated[Caller, needs("billing.ewaybills.view")]
 EditTrips = Annotated[Caller, needs("billing.ewaybills.edit")]
 
-TYPES = {"sale": "INV", "sale_return": "CRN", "sale_credit": "CRN", "sale_debit": "DBN"}
+TYPES = {"sale": "INV", "transfer": "INV", "sale_return": "CRN", "sale_credit": "CRN", "sale_debit": "DBN"}
 CODE = (
     "LEFT JOIN LATERAL (SELECT number, ack, day, qr FROM document_codes c WHERE c.document_id = d.id "
     "  AND c.kind = '{kind}' ORDER BY c.seq DESC LIMIT 1) {name} ON true "
@@ -30,8 +30,8 @@ CODE = (
 DOCUMENTS = (
     "SELECT d.id, d.kind, d.number, d.at, d.party_name, d.party_gstin, d.place, d.taxable, d.cgst, d.sgst, "
     "  d.igst, d.round_off, d.total, o.number AS original_number, o.at AS original_at, "
-    "  b.name AS seller, b.gstin, b.state_code, s.address AS from_address, s.city AS from_city, "
-    "  s.pincode AS from_pincode, coalesce(p.address, '') AS address, coalesce(p.city, '') AS city, "
+    "  b.name AS seller, coalesce(s.gstin, b.gstin) AS gstin, CASE WHEN s.gstin IS NULL THEN b.state_code ELSE left(s.gstin, 2) END AS state_code, "
+    "  s.address AS from_address, s.city AS from_city, s.pincode AS from_pincode, coalesce(p.address, '') AS address, coalesce(p.city, '') AS city, "
     "  coalesce(p.pincode, '') AS pincode, coalesce(p.phone, '') AS phone, y.address AS delivery_address, "
     "  coalesce(nullif(i.number, ''), '') AS irn, coalesce(nullif(w.number, ''), '') AS eway "
     "FROM documents d JOIN businesses b ON b.id = d.business_id JOIN stores s ON s.id = d.store_id "
@@ -39,7 +39,23 @@ DOCUMENTS = (
     "LEFT JOIN deliveries y ON y.document_id = d.id "
     + CODE.format(kind="einvoice", name="i") + CODE.format(kind="eway", name="w")
 )
+# Goods for a store of the business that has another GSTIN, which the law treats as a customer.
+TRANSFERS = (
+    "SELECT t.id, 'transfer' AS kind, t.number, t.at, b.name || ', ' || o.name AS party_name, t.to_gstin AS party_gstin, "
+    "  left(t.to_gstin, 2) AS place, l.taxable, l.cgst, l.sgst, l.igst, 0 AS round_off, l.taxable + l.cgst + l.sgst + l.igst AS total, "
+    "  NULL AS original_number, NULL AS original_at, b.name AS seller, t.gstin, left(t.gstin, 2) AS state_code, "
+    "  s.address AS from_address, s.city AS from_city, s.pincode AS from_pincode, o.address, o.city, o.pincode, '' AS phone, "
+    "  coalesce((SELECT number FROM document_codes c WHERE c.transfer_id = t.id AND c.kind = 'einvoice' ORDER BY c.seq DESC LIMIT 1), '') AS irn "
+    "FROM transfers t JOIN businesses b ON b.id = t.business_id JOIN stores s ON s.id = t.from_store JOIN stores o ON o.id = t.to_store "
+    "CROSS JOIN LATERAL (SELECT sum(taxable)::bigint AS taxable, sum(cgst)::bigint AS cgst, sum(sgst)::bigint AS sgst, "
+    "  sum(igst)::bigint AS igst FROM transfer_lines x WHERE x.transfer_id = t.id) l "
+    "WHERE t.gstin IS NOT NULL AND l.cgst + l.igst > 0 AND NOT EXISTS (SELECT FROM transfer_receipts r WHERE r.transfer_id = t.id AND r.cancelled) "
+)
 # Notes that change a value have no quantity.
+TRANSFER_LINES = (
+    "SELECT l.transfer_id AS document_id, l.line, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.taxable, l.cgst, l.sgst, l.igst, "
+    "  l.taxable + l.cgst + l.sgst + l.igst AS total, 0 AS free FROM transfer_lines l WHERE l.transfer_id = ANY(%s) ORDER BY 1, l.line"
+)
 LINES = (
     "SELECT l.document_id, l.line, l.name, l.hsn, l.unit, l.gst_bp, l.qty, l.taxable, l.cgst, l.sgst, "
     "  l.igst, l.total, l.free FROM document_lines l WHERE l.document_id = ANY(%s) ORDER BY l.document_id, l.line"
@@ -55,9 +71,9 @@ def tidy(text: str, most: int) -> str:
     return " ".join(re.sub(r"[\"\\\r\n\t]", " ", text).split())[:most]
 
 
-def with_lines(caller: Caller, documents: list[dict]) -> list[dict]:
+def with_lines(caller: Caller, documents: list[dict], query: str = LINES) -> list[dict]:
     lines: dict[UUID, list] = {}
-    for row in caller.db.execute(LINES, ([one["id"] for one in documents],)):
+    for row in caller.db.execute(query, ([one["id"] for one in documents],)):
         lines.setdefault(row["document_id"], []).append(row)
     return [one | {"lines": lines[one["id"]]} for one in documents]
 
@@ -131,7 +147,10 @@ def einvoices(start: date, end: date, caller: See):
         # A bill of supply, with nothing on it that has GST, needs none.
         "AND EXISTS (SELECT FROM document_lines l WHERE l.document_id = d.id AND l.gst_bp > 0) "
         "AND d.at >= %s AND d.at < %s ORDER BY d.at, d.number LIMIT 2000", between(start, end),
-    ).fetchall())
+    ).fetchall()) + with_lines(caller, caller.db.execute(
+        # The store that sends the goods makes the invoice.
+        TRANSFERS + "AND t.at >= %s AND t.at < %s AND (current_store() IS NULL OR t.from_store = current_store()) ORDER BY t.at",
+        between(start, end)).fetchall(), TRANSFER_LINES)
     rows, file = [], []
     for one in documents:
         gaps = missing(one)
@@ -145,7 +164,11 @@ def einvoices(start: date, end: date, caller: See):
         "AND d.total >= %s AND d.at >= %s AND d.at < %s AND EXISTS (SELECT FROM document_lines l JOIN items i ON i.id = l.item_id "
         "  WHERE l.document_id = d.id AND NOT i.is_service) AND NOT EXISTS (SELECT FROM document_codes c WHERE c.document_id = d.id "
         "  AND c.kind = 'eway' AND c.number <> '') ORDER BY d.at DESC LIMIT 200", (EWAY_FROM, *between(start, end))).fetchall()
-    return {"documents": rows, "file": file, "can_send": gstn.ready(caller.db), "eway": eway}
+    # The portal takes a file of one GSTIN at a time.
+    files: dict[str, list] = {}
+    for one in file:
+        files.setdefault(one["SellerDtls"]["Gstin"], []).append(one)
+    return {"documents": rows, "file": file, "files": files, "can_send": gstn.ready(caller.db), "eway": eway}
 
 
 class Trip(BaseModel):
@@ -189,23 +212,25 @@ def eway_file(document_id: UUID, body: Trip, caller: EditTrips):
 
 @router.post("/api/transfers/{transfer_id}/eway-file")
 def transfer_eway(transfer_id: UUID, body: Trip, caller: Annotated[Caller, needs("stock.transfers.edit")]):
-    """For goods that go to another store of the same GSTIN with a delivery challan."""
+    """For goods that go to another store, with a delivery challan or, for another GSTIN, an invoice."""
     one = caller.db.execute(
-        "SELECT t.number, t.at, b.name AS seller, b.gstin, b.state_code, s.address AS from_address, s.city AS from_city, "
-        "  s.pincode AS from_pincode, '' AS place, b.gstin AS party_gstin, o.name AS party_name, 0 AS cgst, 0 AS sgst, 0 AS igst, 0 AS round_off "
+        "SELECT t.number, t.at, b.name AS seller, f.gstin, f.state_code, t.to_gstin, s.address AS from_address, s.city AS from_city, "
+        "  s.pincode AS from_pincode, coalesce(left(t.to_gstin, 2), '') AS place, coalesce(t.to_gstin, f.gstin) AS party_gstin, o.name AS party_name, 0 AS round_off "
         "FROM transfers t JOIN stores s ON s.id = t.from_store JOIN stores o ON o.id = t.to_store JOIN businesses b ON b.id = t.business_id "
-        "WHERE t.id = %s", (transfer_id,)).fetchone()
+        "JOIN store_tax f ON f.id = s.id WHERE t.id = %s", (transfer_id,)).fetchone()
     if not one:
         raise HTTPException(404, "Not found")
     if not one["gstin"]:
         raise HTTPException(409, "Fill in the GSTIN of the business first")
     if not body.vehicle and not body.transporter_id:
         raise HTTPException(422, "Enter the vehicle number, or the transporter's ID")
-    one["lines"] = [row | {"gst_bp": 0, "igst": 0} for row in caller.db.execute(
-        "SELECT name, hsn, unit, qty, round(coalesce(cost, 0) * qty / 1000.0)::bigint AS taxable FROM transfer_lines WHERE transfer_id = %s ORDER BY line",
-        (transfer_id,))]
-    one["taxable"] = one["total"] = sum(line["taxable"] for line in one["lines"])
-    return waybill(one | {"address": "-", "city": "---", "pincode": "100000"}, body, "CHL", 5)  # 5 is "for own use"
+    one["lines"] = caller.db.execute(
+        "SELECT name, hsn, unit, qty, gst_bp, cgst, sgst, igst, round(coalesce(cost, 0) * qty / 1000.0)::bigint AS taxable "
+        "FROM transfer_lines WHERE transfer_id = %s ORDER BY line", (transfer_id,)).fetchall()
+    one |= {part: sum(line[part] for line in one["lines"]) for part in ("taxable", "cgst", "sgst", "igst")}
+    one["total"] = one["taxable"] + one["cgst"] + one["sgst"] + one["igst"]
+    one |= {"address": "-", "city": "---", "pincode": "100000"}
+    return waybill(one, body, "INV", 1) if one["to_gstin"] else waybill(one, body, "CHL", 5)  # 5 is "for own use"
 
 
 def waybill(one: dict, body: Trip, document: str, why: int) -> dict:
@@ -241,9 +266,9 @@ def waybill(one: dict, body: Trip, document: str, why: int) -> dict:
     }]}
 
 
-def keep_code(caller: Caller, document_id: UUID, kind: str, code: dict) -> None:
+def keep_code(caller: Caller, document_id: UUID, kind: str, code: dict, transfer: bool = False) -> None:
     caller.db.execute(
-        "INSERT INTO document_codes (business_id, document_id, kind, number, ack, day, qr, user_id) "
+        f"INSERT INTO document_codes (business_id, {'transfer_id' if transfer else 'document_id'}, kind, number, ack, day, qr, user_id) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
         (caller.business_id, document_id, kind, code["number"], code["ack"], code["day"], code["qr"], caller.user_id),
     )
@@ -255,19 +280,20 @@ def send_invoice(document_id: UUID, caller: Annotated[Caller, needs("billing.ein
     lock(caller, document_id)
     one = caller.db.execute(
         DOCUMENTS + "WHERE d.id = %s AND d.kind LIKE 'sale%%' AND d.gst_scheme = 'regular' AND d.party_gstin IS NOT NULL",
-        (document_id,)).fetchone()
+        (document_id,)).fetchone() or caller.db.execute(TRANSFERS + "AND t.id = %s", (document_id,)).fetchone()
     if not one:
         raise HTTPException(404, "Not found")
     if one["irn"]:
         return {"number": one["irn"]}
-    [one] = with_lines(caller, [one])
+    transfer = one["kind"] == "transfer"
+    [one] = with_lines(caller, [one], TRANSFER_LINES if transfer else LINES)
     if gaps := missing(one):
         raise HTTPException(409, f"Fill in first: {'; '.join(gaps)}")
     try:
         code = gstn.register(caller, invoice(one))
     except gstn.Refused as problem:
         raise HTTPException(424, f"The government's system refused it: {problem}") from None
-    keep_code(caller, document_id, "einvoice", code)
+    keep_code(caller, document_id, "einvoice", code, transfer)
     return {"number": code["number"]}
 
 
@@ -291,7 +317,7 @@ def send_eway(document_id: UUID, body: Trip, caller: EditTrips):
         "ExpShipDtls": {"Addr1": tidy(body.to_address, 100), "Loc": tidy(body.to_city, 100), "Pin": int(body.to_pincode),
                         "Stcd": one["place"] or one["state_code"]}}
     try:
-        code = gstn.eway(caller, one["irn"], trip)
+        code = gstn.eway(caller, one["gstin"], one["irn"], trip)
     except gstn.Refused as problem:
         raise HTTPException(424, f"The government's system refused it: {problem}") from None
     keep_code(caller, document_id, "eway", code)
@@ -318,8 +344,7 @@ def add_code(
     if body.number and not re.fullmatch(shape, body.number):
         raise HTTPException(422, "An IRN has 64 letters and digits" if body.kind == "einvoice"
                             else "An e-way bill number has 12 digits")
-    if not caller.db.execute(
-        "SELECT 1 FROM documents WHERE id = %s AND kind LIKE 'sale%%'", (document_id,)
-    ).fetchone():
+    transfer = not caller.db.execute("SELECT 1 FROM documents WHERE id = %s AND kind LIKE 'sale%%'", (document_id,)).fetchone()
+    if transfer and not caller.db.execute("SELECT 1 FROM transfers WHERE id = %s AND gstin IS NOT NULL", (document_id,)).fetchone():
         raise HTTPException(404, "Not found")
-    keep_code(caller, document_id, body.kind, body.model_dump())
+    keep_code(caller, document_id, body.kind, body.model_dump(), transfer)

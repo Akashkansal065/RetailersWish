@@ -42,6 +42,8 @@ export async function startServer(port) {
       return serve('app.panel.main:app', port + 1);
     },
     sql: (text) => sql(name, text),
+    /** What the nightly job does after its backup. */
+    forget: () => run(['python', '-m', 'app.forget']),
     async stop() {
       await Promise.all(children.map((child) => new Promise((done) => { child.once('exit', done); child.kill(); })));
       sql('postgres', `DROP DATABASE ${name} WITH (FORCE)`);

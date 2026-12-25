@@ -67,9 +67,10 @@ export function fromCounter({ bill, cashier, earned, print }: StoredBill): Print
 }
 
 /** The shop's name, and the address of the store that made this document. */
-export async function shopDetails(me: Me, doc: Pick<Document, 'store' | 'store_address'>): Promise<Shop> {
+export async function shopDetails(me: Me, doc: Pick<Document, 'store' | 'store_address' | 'own_gstin'>): Promise<Shop> {
   try {
-    return { business: await get<Business>('business'), store: { name: doc.store, address: doc.store_address } };
+    const business = await get<Business>('business');
+    return { business: { ...business, gstin: doc.own_gstin ?? business.gstin }, store: { name: doc.store, address: doc.store_address } };
   } catch (error) {
     const saved = await read<CounterData>(`data:${me.business_id}`);
     if (saved) return saved;
@@ -320,10 +321,12 @@ export interface Transfer {
   id: string; number: string; at: string; note: string; from_store: string; to_store: string; from_name: string; to_name: string;
   sent_by: string; ended_at: string | null; ended_by: string | null; ended_note: string | null;
   state: 'on_the_way' | 'received' | 'cancelled'; missing: number;
+  gstin: string | null; to_gstin: string | null; // Only when the two stores have different ones. Then it is an invoice with GST.
 }
-export interface TransferLine { line: number; item_id: string; name: string; hsn: string; unit: string; qty: number; received: number | null; cost?: number | null }
+export interface TransferLine { line: number; item_id: string; name: string; hsn: string; unit: string; qty: number; received: number | null; cost?: number | null; gst_bp?: number; taxable?: number; cgst?: number; sgst?: number; igst?: number }
 
-export function printTransfer(doc: Transfer & { lines: TransferLine[] }, business: Business, addresses: Record<string, string>) {
+export function printTransfer(doc: Transfer & { lines: TransferLine[]; codes: Document['codes'] }, business: Business, addresses: Record<string, string>) {
+  if (doc.gstin) return printTransferInvoice(doc, business, addresses);
   const priced = doc.lines.every((line) => line.cost != null);
   const place = (title: string, name: string, id: string) => <p>{title}: <b>{name}</b> {addresses[id]}</p>;
   printOn(
@@ -350,13 +353,45 @@ export function printTransfer(doc: Transfer & { lines: TransferLine[] }, busines
     </div>, 210, 297);
 }
 
+/** Goods for a store with another GSTIN, which is a sale for the GST law. */
+function printTransferInvoice(doc: Transfer & { lines: TransferLine[]; codes: Document['codes'] }, business: Business, addresses: Record<string, string>) {
+  const total = (part: 'taxable' | 'cgst' | 'sgst' | 'igst') => sum(doc.lines.map((line) => line[part] ?? 0));
+  const invoice = doc.codes.find((one) => one.kind === 'einvoice');
+  const party = (title: string, name: string, id: string, gstin: string) => <p>{title}: <b>{business.name}, {name}</b> {addresses[id]}<br />GSTIN {gstin}</p>;
+  printOn(
+    <div className="sheet">
+      <h1>{business.name}</h1>
+      <h2>{doc.lines.some((line) => line.gst_bp) ? 'Tax Invoice' : 'Bill of Supply'}</h2>
+      <p>Goods for our own store under another GSTIN</p>
+      <div className="details">
+        <p>No. <b>{doc.number}</b></p><p>{when(doc.at)}</p>
+        {party('From', doc.from_name, doc.from_store, doc.gstin!)}{party('To', doc.to_name, doc.to_store, doc.to_gstin!)}
+        <p>Place of supply: {STATES[doc.to_gstin!.slice(0, 2)]} ({doc.to_gstin!.slice(0, 2)})</p>
+      </div>
+      <table className="lines">
+        <thead><tr><th>#</th><th>Item</th><th>HSN</th><th>Qty</th><th>Rate</th><th>Value</th><th>GST %</th><th>GST</th></tr></thead>
+        <tbody>{doc.lines.map((line) => (
+          <tr key={line.line}><td>{line.line}</td><td>{line.name}</td><td>{line.hsn}</td><td>{quantity(line.qty)} {line.unit}</td><td>{money(line.cost!)}</td>
+            <td>{money(line.taxable!)}</td><td>{line.gst_bp! / 100}</td><td>{money(line.cgst! + line.sgst! + line.igst!)}</td></tr>
+        ))}</tbody>
+      </table>
+      <table className="sums"><tbody><tr><td>Taxable value</td><td>{money(total('taxable'))}</td></tr>
+        {(['cgst', 'sgst', 'igst'] as const).map((part) => total(part) > 0 && <tr key={part}><td>{part.toUpperCase()}</td><td>{money(total(part))}</td></tr>)}
+        <tr className="grand"><td>Total</td><td>{rupees(total('taxable') + total('cgst') + total('sgst') + total('igst'))}</td></tr></tbody></table>
+      {invoice && <div className="codes"><p className="irn">IRN {invoice.number}</p>{invoice.ack && <p>Ack. {invoice.ack}{invoice.day && `, ${day(invoice.day)}`}</p>}{invoice.qr && <Qr text={invoice.qr} size="42mm" label="E-invoice" />}</div>}
+      <p>Tax is payable on reverse charge: no</p>
+      {doc.note && <p>{doc.note}</p>}
+      <p className="sign">For {business.name}<br /><br /><br />Authorised signatory</p>
+    </div>, 210, 297);
+}
+
 // ---- The shop's own invoice for a purchase under reverse charge ----
 
-export function printOwnInvoice(one: { own_number: string; supplier?: string | null; bill_number?: string | null; bill_day?: string | null; category: string; note: string; gst_bp?: number | null; taxable: number | null; cgst: number | null; sgst: number | null; igst: number | null }, business: Business) {
+export function printOwnInvoice(one: { own_number: string; own_gstin?: string | null; supplier?: string | null; bill_number?: string | null; bill_day?: string | null; category: string; note: string; gst_bp?: number | null; taxable: number | null; cgst: number | null; sgst: number | null; igst: number | null }, business: Business) {
   const tax = (one.cgst ?? 0) + (one.sgst ?? 0) + (one.igst ?? 0);
   printOn(
     <div className="sheet">
-      <h1>{business.name}</h1><p>GSTIN {business.gstin}</p>
+      <h1>{business.name}</h1><p>GSTIN {one.own_gstin ?? business.gstin}</p>
       <h2>Invoice to ourselves (reverse charge)</h2>
       <div className="details"><p>No. <b>{one.own_number}</b></p><p>{one.bill_day && day(one.bill_day)}</p><p>Supplier without GSTIN: <b>{one.supplier}</b></p><p>Supplier&apos;s bill {one.bill_number}</p></div>
       <table className="lines"><thead><tr><th>What</th><th>Value</th><th>GST %</th><th>GST</th></tr></thead>
@@ -419,7 +454,7 @@ export interface Order {
   made_by: string; total: number | null; state: 'open' | 'partly' | 'received' | 'closed';
 }
 export interface WholeOrder extends Order {
-  phone: string; gstin: string | null; address: string; store_address: string;
+  phone: string; gstin: string | null; own_gstin: string | null; address: string; store_address: string;
   lines: { line: number; item_id: string; name: string; unit: string; gst_bp: number; qty: number; price: number | null; received: number }[];
   purchases: { id: string; number: string; at: string; total: number; supplier_ref: string }[];
 }
@@ -431,7 +466,7 @@ export function printOrder(order: WholeOrder, business: Business) {
       <h1>{business.name}</h1>
       <p className="address">{order.store_address}</p>
       {business.phone && <p>Phone {business.phone}</p>}
-      {business.gstin && <p>GSTIN {business.gstin}</p>}
+      {order.own_gstin && <p>GSTIN {order.own_gstin}</p>}
       <h2>Purchase Order</h2>
       <div className="details">
         <p>No. <b>{order.number}</b></p><p>{when(order.at)}</p>

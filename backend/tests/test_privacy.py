@@ -315,8 +315,8 @@ NOT_PERSONAL = {
     "/api/privacy-overview", "/api/access-log", "/api/shop/{code}", "/api/sign-up",
     "/api/me/login", "/api/proof", "/api/google", "/api/google/back",
     # Goods, money and settings. A supplier or a colleague may be named, but not described.
-    "/api/accounts", "/api/batches", "/api/beats", "/api/breaches", "/api/business", "/api/closing",
-    "/api/counts", "/api/counts/{count_id}", "/api/expenses", "/api/repeating-expenses", "/api/help", "/api/help/{ticket}", "/api/items",
+    "/api/accounts", "/api/batches", "/api/beats", "/api/breaches", "/api/business", "/api/clean-start", "/api/gst-portal", "/api/gstin-lookup", "/api/closing",
+    "/api/counts", "/api/counts/{count_id}", "/api/expenses", "/api/repeating-expenses", "/api/repeating-journals", "/api/help", "/api/help/{ticket}", "/api/items",
     "/api/journals", "/api/offers", "/api/orders", "/api/orders/suggestions", "/api/orders/{order_id}",
     "/api/permissions", "/api/price-lists", "/api/purchase-returns/{return_id}", "/api/purchases",
     "/api/purchases/{purchase_id}", "/api/reports/books", "/api/reports/gst", "/api/reports/profit",

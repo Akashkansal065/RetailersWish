@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core import Caller, every_store, lock, needs
+from app.core import IST, Caller, every_store, lock, needs
 from app.documents import TAKEN_OFF
 from app.fields import MAX_AMOUNT, Note
 from app.taxes import divide
@@ -65,8 +65,12 @@ def settle_points(caller: Caller, bill) -> None:
     if bill.points:
         paid = bill.points.amount
         enter(caller, bill.party_id, -bill.points.points, "used", amount=paid, **more)
-    spend = caller.db.execute("SELECT point_spend AS n FROM businesses").fetchone()["n"]
-    if spend and (earned := (bill.total - paid) // spend):
+    # The counter works out the same number for the printed bill, see newBill in device.ts.
+    rule = caller.db.execute(
+        "SELECT b.point_spend AS spend, coalesce((SELECT l.points_percent FROM parties p JOIN member_levels l ON l.id = p.level_id "
+        "  WHERE p.id = %s AND (p.member_until IS NULL OR p.member_until >= %s)), 100) AS percent FROM businesses b",
+        (bill.party_id, bill.at.astimezone(IST).date())).fetchone()
+    if rule["spend"] and (earned := (bill.total - paid) * rule["percent"] // (rule["spend"] * 100)):
         enter(caller, bill.party_id, earned, "earned", **more)
 
 

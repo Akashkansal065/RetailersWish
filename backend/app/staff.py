@@ -9,7 +9,7 @@ from psycopg import Connection
 from psycopg.errors import CheckViolation, ForeignKeyViolation, UniqueViolation
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
-from app.core import Caller, held_by, needs, update
+from app.core import Caller, every_store, held_by, needs, update
 from app.fields import (
     Address,
     City,
@@ -35,6 +35,7 @@ from app.permissions import (
     complete,
     without_tabs,
 )
+from app.registrations import of_store
 from app.security import hash_password, token_hash
 
 router = APIRouter()
@@ -94,8 +95,9 @@ class BusinessEdit(BaseModel):
 
 
 @router.get("/api/business")
-def business(caller: Annotated[Caller, needs("business.details.view")]):
-    return caller.db.execute(
+def business(caller: Annotated[Caller, needs("business.details.view")], whole: bool = False):
+    """With the GSTIN and state of the store that is chosen, unless whole asks for the business's own."""
+    found = caller.db.execute(
         "SELECT id, code, name, gst_scheme, gstin, state_code, phone, bill_footer, discount_limit, "
         "       credit_days, point_spend, point_value, upi_id, online, online_note, online_pay, "
         "       medical, distributor, rx_ask, scale_prefix, scale_holds, visit_places, "
@@ -103,6 +105,17 @@ def business(caller: Annotated[Caller, needs("business.details.view")]):
         "       (privacy_name || privacy_phone || privacy_email) <> '' AS privacy "
         "FROM businesses"
     ).fetchone()
+    return found if whole or not caller.store else found | of_store(caller, caller.store)
+
+
+def check_gstins(caller: Caller) -> None:
+    """All GSTINs of a business have its PAN in them, and share its scheme (section 10(2) of the CGST Act)."""
+    main = caller.db.execute("SELECT gstin FROM businesses").fetchone()["gstin"]
+    for row in caller.db.execute("SELECT name, gstin FROM stores WHERE gstin IS NOT NULL"):
+        if not main:
+            raise HTTPException(409, f"{row['name']} has a GSTIN of its own. Take it out under Stores first.")
+        if row["gstin"][2:12] != main[2:12]:
+            raise HTTPException(422, f"The GSTIN of {row['name']} must have the same PAN as that of the business, {main[2:12]}")
 
 
 @router.patch("/api/business", status_code=204)
@@ -116,6 +129,8 @@ def edit_business(body: BusinessEdit, caller: Annotated[Caller, needs("business.
         raise HTTPException(
             422, "A GST scheme needs a GSTIN, and the state must match its first two digits"
         ) from None
+    if {"gstin", "gst_scheme"} & body.model_fields_set:
+        check_gstins(caller)
     if body.distributor and not before["distributor"]:
         # Ready to give to the people who take orders outside. The shop may change it.
         caller.db.execute(
@@ -134,6 +149,7 @@ class NewStore(BaseModel):
     fssai: Licence = ""
     drug_licence_until: date | None = None
     fssai_until: date | None = None
+    gstin: Gstin | None = None  # when it is another one than the business has
 
 
 class StoreEdit(BaseModel):
@@ -146,12 +162,13 @@ class StoreEdit(BaseModel):
     fssai: Licence = None
     drug_licence_until: date | None = None
     fssai_until: date | None = None
+    gstin: Gstin | None = None
 
 
 @router.get("/api/stores")
 def stores(caller: Annotated[Caller, needs("stores.list.view")]):
     return caller.db.execute(
-        "SELECT id, name, address, city, pincode, drug_licence, pharmacist, fssai, drug_licence_until, fssai_until FROM stores ORDER BY name"
+        "SELECT id, name, address, city, pincode, drug_licence, pharmacist, fssai, drug_licence_until, fssai_until, gstin FROM stores ORDER BY name"
     ).fetchall()
 
 
@@ -161,22 +178,39 @@ def add_store(body: NewStore, caller: Annotated[Caller, needs("stores.list.edit"
     refuse_over_limit(caller, "stores")
     try:
         values = body.model_dump() | {"business_id": caller.business_id}
-        return caller.db.execute(
+        added = caller.db.execute(
             f"INSERT INTO stores ({', '.join(values)}) "
             f"VALUES ({', '.join(['%s'] * len(values))}) RETURNING id", list(values.values()),
         ).fetchone()
     except UniqueViolation:
         raise HTTPException(409, "Another store has this name") from None
+    check_gstins(caller)
+    return added
 
 
 @router.patch("/api/stores/{store_id}", status_code=204)
 def edit_store(
     store_id: UUID, body: StoreEdit, caller: Annotated[Caller, needs("stores.list.edit")]
 ):
+    before = of_store(caller, store_id)
     try:
         update(caller, "stores", store_id, body)
     except UniqueViolation:
         raise HTTPException(409, "Another store has this name") from None
+    if "gstin" not in body.model_fields_set:
+        return
+    check_gstins(caller)
+    after = of_store(caller, store_id)
+    if before["gstin"] == after["gstin"]:
+        return
+    # Its earlier bills would move to the returns of another GSTIN. A typing mistake can be put right.
+    with every_store(caller):
+        used = caller.db.execute(
+            "SELECT EXISTS (SELECT FROM documents WHERE store_id = %(store)s AND gst_scheme <> 'unregistered') "
+            "  OR EXISTS (SELECT FROM transfers WHERE %(store)s IN (from_store, to_store)) AS yes", {"store": store_id}).fetchone()["yes"]
+    alone = body.gstin and before["gstin"] != caller.db.execute("SELECT gstin FROM businesses").fetchone()["gstin"]
+    if used and not (alone and before["state_code"] == after["state_code"]):
+        raise HTTPException(409, "This store already has bills under its GSTIN, and their returns stay with it. Add a new store for the new GSTIN.")
 
 
 # ---- Roles ----

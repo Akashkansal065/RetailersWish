@@ -326,7 +326,7 @@ function Billing({ counter, data, problem, onRefresh }: {
         { lines: bill!, coupon: couponWorks ? coupon : '', from: cart.from, order: cart.order, advance, salesperson: cart.salesperson, delivery: cart.delivery, rx: cart.rx, ref: (cart.ref ?? '').trim(),
           goods: lines.map(({ item, batch, qty }) => ({ brand: item.brand, pack: item.pack, schedule: item.schedule,
             batches: batch ? [{ number: batch.number, expires: batch.expires, mrp: batch.mrp, qty: qty! }] : [] })), offers: given, points: points ? { points, amount: points * worth } : null, customer, place: cart.place, payments: settled.payments, credits: paidWith, note: cart.note },
-        counter, business, me,
+        counter, data, me,
       );
       setLast({ stored, returned: cart.exchange?.id, kept: cart.exchange?.how === 'credit' ? spare : 0, change: settled.change + (cart.exchange && !['dues', 'credit'].includes(cart.exchange.how) ? spare : 0) });
       setCart({ ...EMPTY, salesperson: cart.salesperson }); // Often the same person helps the next customer.

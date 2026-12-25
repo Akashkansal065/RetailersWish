@@ -11,6 +11,7 @@ from uuid import UUID, uuid5
 
 from fastapi import APIRouter, HTTPException
 from psycopg.errors import UniqueViolation
+from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.core import (
@@ -30,7 +31,7 @@ from app.core import (
 )
 from app.documents import next_number
 from app.fields import MAX_AMOUNT, Name, Note
-from app.money import record
+from app.money import next_time, record
 
 router = APIRouter()
 
@@ -83,6 +84,7 @@ BUILT_IN = {
     "in_cgst": ("CGST on purchases", "tax", True),
     "in_sgst": ("SGST on purchases", "tax", True),
     "in_igst": ("IGST on purchases", "tax", True),
+    "gst_on_way": ("GST on goods between stores", "tax", False),
     "reverse_due": ("GST to pay under reverse charge", "tax", True),
     "sales": ("Sales", "sales", False),
     "other_income": ("Other income", "income", True),
@@ -96,6 +98,7 @@ BUILT_IN = {
     "points": ("Loyalty points used", "expense", False),
     "round_off": ("Rounding", "expense", False),
     "let_go": ("Dues let go", "expense", False),
+    "expense:GST that cannot be claimed": ("GST that cannot be claimed", "expense", True),
 }
 EXPENSE = "expense:"
 
@@ -258,6 +261,20 @@ class Journal(BaseModel):
     lines: Annotated[list[JournalLine], Field(min_length=2, max_length=60)]
 
 
+def check_sums(lines: list[JournalLine]) -> None:
+    if sum(line.amount for line in lines) or not all(line.amount for line in lines):
+        raise HTTPException(422, "The debits and credits must be the same, and no line may be empty")
+
+
+def check_accounts(caller: Caller, lines: list[JournalLine]) -> None:
+    known = all_accounts(caller)
+    for line in lines:
+        account = known.get(line.account)
+        new_category = line.account.startswith(EXPENSE) and len(line.account) > len(EXPENSE)
+        if not (new_category or (account and account["manual"] and account["active"])):
+            raise HTTPException(422, f"{account['name'] if account else 'An account'} cannot be used here")
+
+
 def add_journal(caller: Caller, body: Journal, reverses: UUID | None = None) -> dict:
     request_hash = fingerprint(body)
     lock(caller, body.id)
@@ -268,18 +285,12 @@ def add_journal(caller: Caller, body: Journal, reverses: UUID | None = None) -> 
         if old.pop("request_hash") != request_hash:
             raise HTTPException(409, "Something different was already saved with this ID")
         return old
-    if sum(line.amount for line in body.lines) or not all(line.amount for line in body.lines):
-        raise HTTPException(422, "The debits and credits must be the same, and no line may be empty")
+    check_sums(body.lines)
     refuse_locked(caller, body.day)
     if body.day > today() or body.day.year < 2000:
         raise HTTPException(422, "The date is wrong")
     if not reverses:
-        known = all_accounts(caller)
-        for line in body.lines:
-            account = known.get(line.account)
-            new_category = line.account.startswith(EXPENSE) and len(line.account) > len(EXPENSE)
-            if not (new_category or (account and account["manual"] and account["active"])):
-                raise HTTPException(422, f"{account['name'] if account else 'An account'} cannot be used here")
+        check_accounts(caller, body.lines)
     # An entry for an earlier day sits in the middle of that day.
     at = datetime.now(UTC) if body.day == today() else day_start(body.day) + timedelta(hours=12)
     number = next_number(caller, "J", at)
@@ -372,6 +383,66 @@ def reverse_journal(caller: Caller, old: dict, new_id: UUID) -> None:
                         lines=[JournalLine(**line) for line in lines]), journal_id,
     )
     caller.store = before
+
+
+# ---- Entries that repeat every month ----
+
+
+class RepeatingJournal(BaseModel):
+    id: UUID
+    note: Annotated[Note, Field(min_length=1)]
+    lines: Annotated[list[JournalLine], Field(min_length=2, max_length=60)]
+    day: Annotated[int, Field(ge=1, le=31)]
+    after: date | None = None  # The one of this day was made by hand.
+
+
+@router.get("/api/repeating-journals")
+def repeating_journals(caller: See):
+    """Those that go on, and those that stopped by themselves because something was wrong."""
+    names = {code: one["name"] for code, one in all_accounts(caller).items()}
+    rows = caller.db.execute(
+        "SELECT id, note, lines, day, next_on, active, problem FROM repeating_journals WHERE active OR problem <> '' ORDER BY active, next_on, note").fetchall()
+    for row in rows:
+        for line in row["lines"]:
+            line["name"] = names.get(line["account"], line["account"].removeprefix(EXPENSE))
+    return rows
+
+
+@router.post("/api/repeating-journals", status_code=204)
+def add_repeating_journal(body: RepeatingJournal, caller: Edit):
+    """The first one enters itself on the next such day, today included."""
+    check_sums(body.lines)
+    check_accounts(caller, body.lines)
+    store = one_store(caller) if any(line.account in MONEY for line in body.lines) else None
+    caller.db.execute(
+        "INSERT INTO repeating_journals (id, business_id, store_id, note, lines, day, next_on, user_id) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
+        (body.id, caller.business_id, store, body.note, Jsonb([line.model_dump() for line in body.lines]), body.day,
+         next_time(body.day, max(body.after or date.min, today() - timedelta(days=1))), caller.user_id))
+
+
+@router.post("/api/repeating-journals/{journal_id}/stop", status_code=204)
+def stop_repeating_journal(journal_id: UUID, caller: Edit):
+    if not caller.db.execute("UPDATE repeating_journals SET active = false, problem = '' WHERE id = %s", (journal_id,)).rowcount:
+        raise HTTPException(404, "Not found")
+
+
+def enter_journals(caller: Caller) -> int:
+    """Enter what has come due. The jobs run this, and running it twice changes nothing."""
+    due = caller.db.execute("SELECT * FROM repeating_journals WHERE active AND next_on <= %s FOR UPDATE", (today(),)).fetchall()
+    for one in due:
+        day, before, problem = one["next_on"], caller.store, ""
+        caller.store = one["store_id"]
+        try:
+            with caller.db.transaction():
+                while day <= today():  # After a pause every month that was missed is entered.
+                    add_journal(caller, Journal(id=uuid5(one["id"], str(day)), day=day, note=one["note"], lines=one["lines"]))
+                    day = next_time(one["day"], day)
+        except HTTPException as error:  # Such as an account that was closed, or a month that is locked.
+            problem, day = str(error.detail), one["next_on"]
+        caller.store = before
+        caller.db.execute("UPDATE repeating_journals SET next_on = %s, active = %s, problem = %s WHERE id = %s", (day, not problem, problem, one["id"]))
+    return len(due)
 
 
 # ---- Locking finished months ----

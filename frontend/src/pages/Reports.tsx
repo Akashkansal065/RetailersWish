@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { get } from '../api';
+import { forGstin, GstinPick, type Gstins } from '../gstins';
 import { LicenceNotice, type Licence } from './FollowUp';
 import { TrendCharts } from './Insights';
 import { METHODS, day, download, rupees, STATES, whatsapp } from '../format';
@@ -140,7 +141,7 @@ export function DuesPage() {
 
 interface Tax { taxable: number; cgst: number; sgst: number; igst: number }
 interface Listed extends Tax { number: string; at: string; party_name: string; party_gstin: string | null; place: string; total: number; original_number: string | null; gst_bp: number }
-interface Gst {
+interface Gst extends Gstins {
   b2b: Listed[]; b2b_returns: Listed[]; b2c_large: Listed[]; b2b_debits: Listed[]; b2c_large_debits: Listed[]; late: { count: number; total: number }; b2c_large_returns: Listed[];
   b2c: (Tax & { place: string; gst_bp: number })[];
   hsn: (Tax & { buyer: string; hsn: string; unit: string; gst_bp: number; qty: number })[];
@@ -168,7 +169,8 @@ export function GstPage() {
   const [period, setPeriod] = useState(lastMonth);
   const [notes, setNotes] = useState<string[]>();
   const { busy, error: problem, run } = useAction();
-  const { data, error } = useLoad<Gst>(`reports/gst?${query(period)}`);
+  const [gstin, setGstin] = useState('');
+  const { data, error } = useLoad<Gst>(`reports/gst?${query(period)}${forGstin(gstin)}`);
   if (!data) return <Page title="GST summary"><Loading error={error} /></Page>;
   const part = <T,>(title: string, note: string, rows: T[], columns: Column<T>[], total = true) => (
     <section key={title}><h2>{title}</h2><p className="quiet">{note}</p>
@@ -176,11 +178,11 @@ export function GstPage() {
   );
   return (
     <Page title="GST summary" actions={<button className="primary" disabled={busy} onClick={() => void run(async () => {
-      const { file, problems } = await get<{ file: { gstin: string; fp: string }; problems: string[] }>(`reports/gstr1?${query(period)}`);
+      const { file, problems } = await get<{ file: { gstin: string; fp: string }; problems: string[] }>(`reports/gstr1?${query(period)}${forGstin(data.gstin)}`);
       download(`GSTR1-${file.gstin}-${file.fp}.json`, JSON.stringify(file), 'application/json');
       setNotes(problems);
     })}>Save GSTR-1 file</button>}>
-      <div className="filters"><PeriodPick value={period} onChange={(next) => { setPeriod(next); setNotes(undefined); }} /></div>
+      <div className="filters"><PeriodPick value={period} onChange={(next) => { setPeriod(next); setNotes(undefined); }} /><GstinPick data={data} onChange={(one) => { setGstin(one); setNotes(undefined); }} /></div>
       <Problem text={problem} />
       {notes && <div className={notes.length ? 'warning' : 'done'} role="status"><div>The file is saved. On the GST portal, open GSTR-1, choose “Prepare offline”, then “Upload”. Compare the totals there with this page before you file.
         {notes.length > 0 && <ul>{notes.map((one) => <li key={one}>{one}</li>)}</ul>}</div></div>}
@@ -194,7 +196,7 @@ export function GstPage() {
       {part('Debit notes', 'GSTR-1 debit notes: amounts added to earlier bills', [...data.b2b_debits, ...data.b2c_large_debits], RETURNED)}
       {part('HSN summary', 'GSTR-1 table 12, less returns', data.hsn, HSN)}
       {part('Bill numbers used', 'GSTR-1 table 13. A missing number may still be on a counter.', data.documents, [
-        { title: 'Kind', get: (row) => (row.kind === 'sale' ? 'Bills' : row.series === 'SD' ? 'Debit notes' : 'Credit notes') }, { title: 'Series', get: (row) => row.series },
+        { title: 'Kind', get: (row) => (DOCUMENT_KINDS[row.kind] ?? 'Credit notes') }, { title: 'Series', get: (row) => row.series },
         { title: 'From', get: (row) => row.first }, { title: 'To', get: (row) => row.last },
         { title: 'Count', get: (row) => row.count, kind: 'count' }, { title: 'Missing', get: (row) => row.missing, kind: 'count' },
       ], false)}
@@ -204,6 +206,7 @@ export function GstPage() {
     </Page>
   );
 }
+const DOCUMENT_KINDS: Record<string, string> = { sale: 'Bills', sale_debit: 'Debit notes', self: 'Invoices to ourselves', transfer: 'Goods for our other GSTINs' };
 const HSN: Column<Gst['hsn'][number]>[] = [
   { title: 'Sold to', get: (row) => (row.buyer === 'B2B' ? 'Registered' : 'Others') }, { title: 'HSN', get: (row) => row.hsn || null, show: (row) => row.hsn || <small>Not set</small> },
   { title: 'Unit', get: (row) => row.unit }, { title: 'Quantity', get: (row) => row.qty, kind: 'qty' }, RATE, ...TAX,

@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { get, patch, post, remove, type Business } from '../api';
 import type { Ways } from '../codes';
-import { STATES } from '../format';
+import { day, STATES, when } from '../format';
 import { gstinProblem } from '../gst';
 import { usePrinters } from '../printing';
 import { Amount,
-  Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useLoad, useMe,
+  Confirm, Dialog, Field, Form, Loading, NumberInput, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe,
 } from '../ui';
 
 // ---- Business and store ----
@@ -14,13 +14,44 @@ const SCHEMES: [string, string][] = [['regular', 'Regular (charges GST)'], ['com
 
 export function BusinessPage({ onStores }: { onStores: () => void }) {
   const { can } = useMe();
-  const { data, error, reload } = useLoad<Business & { code: string }>('business');
+  const { data, error, reload } = useLoad<Business & { code: string }>('business?whole=true');
   return (
     <Page title="Business details">
       {!data ? <Loading error={error} /> : (
         <div className="card narrow"><BusinessForm business={data} edit={can('business.details.edit')} onSaved={() => { reload(); onStores(); }} /></div>
       )}
+      {data && <CleanStart code={data.code} />}
     </Page>
+  );
+}
+
+interface Clean { allowed: boolean; why: string; until: string; last: { asked_at: string; done_at: string | null; problem: string } | null; bills: number; purchases: number; money: number }
+
+/** Takes away what was entered for practice, before the shop bills in earnest. */
+function CleanStart({ code }: { code: string }) {
+  const { can } = useMe();
+  const { data, reload } = useLoad<Clean>('clean-start');
+  const [asking, setAsking] = useState(false);
+  const [typed, setTyped] = useState('');
+  const { error, run } = useAction();
+  if (!data || !data.allowed || !can('business.details.edit') || (data.why && !data.last?.problem)) return null;
+  const waiting = data.last && !data.last.done_at && !data.last.problem;
+  return (
+    <div className="card narrow"><h2>Start clean after practising</h2>
+      {data.last?.done_at && <p className="good" role="status">The practice bills were taken away on {when(data.last.done_at)}.</p>}
+      {data.last?.problem && <p className="warning">Nothing was taken away. {data.last.problem}</p>}
+      {waiting ? <><p className="warning">Everything entered until then goes tonight, after the backup at 2 o'clock. Start real billing tomorrow.</p>
+        <button onClick={() => void run(async () => { await remove('clean-start'); reload(); })}>Do not start clean</button></>
+        : !data.why && <><p>If you only tried things out so far, you can take away all bills, purchases, payments, stock and dues. Your items, customers, suppliers, staff and settings stay. This is possible until {day(data.until)}.</p>
+          <button onClick={() => setAsking(true)}>Start clean…</button></>}
+      <Problem text={error} />
+      {asking && <Dialog title="Start clean?" onClose={() => setAsking(false)}>
+        <Form label="Start clean tonight" onCancel={() => setAsking(false)} save={async () => { await post('clean-start', { code: typed }); setAsking(false); setTyped(''); reload(); }}>
+          <div className="warning">This takes away {data.bills} bills, {data.purchases} purchases and {data.money} payments and expenses, with all stock, dues, salaries and orders. It cannot be undone. The law asks you to keep real bills for years, so do this only if all of them were for practice.</div>
+          <p>It happens tonight, after the backup at 2 o'clock, and you can stop it until then. Afterwards enter your opening stock and what customers owe again, for example from Excel. Bill numbers start from 1.</p>
+          <Text label="Type your shop code to confirm" value={typed} onChange={setTyped} required maxLength={60} autoComplete="off" hint={code} />
+        </Form></Dialog>}
+    </div>
   );
 }
 
@@ -95,7 +126,7 @@ function BusinessForm({ business, edit, onSaved }: { business: Business & { code
   );
 }
 
-interface Store { id: string; name: string; address: string; city: string; pincode: string; drug_licence: string; pharmacist: string; fssai: string; drug_licence_until: string | null; fssai_until: string | null }
+interface Store { id: string; name: string; address: string; city: string; pincode: string; drug_licence: string; pharmacist: string; fssai: string; drug_licence_until: string | null; fssai_until: string | null; gstin: string | null }
 
 export function StorePage({ onStores }: { onStores: () => void }) {
   const [adding, setAdding] = useState(false);
@@ -103,8 +134,8 @@ export function StorePage({ onStores }: { onStores: () => void }) {
   const { data, error, reload } = useLoad<Store[]>('stores');
   return (
     <Page title="Stores" actions={can('stores.list.edit') && <button className="primary" onClick={() => setAdding(true)}>Add store</button>}>
-      <p className="quiet">Every store shares the items, prices, customers, suppliers and GSTIN, so all of them must be in the same state.
-        Stock, bills and cash are separate.</p>
+      <p className="quiet">Every store shares the items, prices, customers and suppliers. Stock, bills and cash are separate.
+        A store in another state needs a GSTIN of its own.</p>
       {!data ? <Loading error={error} /> : data.map((store) => (
         <div className="card narrow" key={store.id}><StoreForm store={store} edit={can('stores.list.edit')} onSaved={() => { reload(); onStores(); }} /></div>
       ))}
@@ -126,6 +157,7 @@ function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onS
   const [address, setAddress] = useState(store?.address ?? '');
   const [city, setCity] = useState(store?.city ?? '');
   const [pincode, setPincode] = useState(store?.pincode ?? '');
+  const [gstin, setGstin] = useState(store?.gstin ?? '');
   const [saved, setSaved] = useState(false);
   const fields = (
     <fieldset disabled={!edit}>
@@ -133,6 +165,8 @@ function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onS
       <Field label="Address on bills"><textarea value={address} maxLength={500} rows={4} onChange={(e) => setAddress(e.target.value)} /></Field>
       <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} hint="For e-way bills" />
         <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" /></div>
+      <Text label="GSTIN of this store" value={gstin} onChange={(value) => setGstin(value.toUpperCase())} maxLength={15}
+        hint={gstinProblem(gstin) ?? 'Only if it is another one than the business has. It then files its own returns, and goods sent there get an invoice with GST.'} />
       {(me.medical || licences.drug_licence) && <>{licence('Drug licence numbers', 'drug_licence', 'Printed on every bill, such as 20B-12345, 21B-12346')}{until('Drug licences valid until', 'drug_licence_until')}{licence('Registered pharmacist', 'pharmacist', 'Name and registration number')}</>}
       {licence('FSSAI licence number', 'fssai', 'For shops that sell food. Printed on bills.')}
       {licences.fssai && until('FSSAI licence valid until', 'fssai_until')}
@@ -140,7 +174,7 @@ function StoreForm({ store, edit, onSaved }: { store?: Store; edit: boolean; onS
   );
   if (!edit) return fields;
   return <Form save={async () => {
-    const body = { name, address, city, pincode, ...licences, drug_licence_until: ends.drug_licence_until || null, fssai_until: ends.fssai_until || null };
+    const body = { name, address, city, pincode, ...licences, drug_licence_until: ends.drug_licence_until || null, fssai_until: ends.fssai_until || null, gstin: gstin.trim() || null };
     await (store ? patch(`stores/${store.id}`, body) : post('stores', body));
     setSaved(true);
     onSaved();
@@ -344,7 +378,7 @@ function RoleDialog({ role, catalogue, edit, onClose, onSaved, onRemove }: {
 // ---- Change history ----
 
 export interface Change { id: number; at: string; by: string; action: string; table_name: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null }
-const TABLES: Record<string, string> = { holidays: 'Holiday', staff_extras: 'Bonus or deduction', recipes: 'Kit or recipe', item_barcodes: 'Another barcode', bank_rules: 'Rule for the bank statement', assets: 'Equipment', businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service' };
+const TABLES: Record<string, string> = { holidays: 'Holiday', staff_extras: 'Bonus or deduction', recipes: 'Kit or recipe', item_barcodes: 'Another barcode', bank_rules: 'Rule for the bank statement', assets: 'Equipment', businesses: 'Business', stores: 'Store', users: 'Staff', roles: 'Role', items: 'Item', parties: 'Customer or supplier', employees: 'Employee', subscriptions: 'Subscription', plan_payments: 'Subscription payment', subscription_addons: 'Subscription add-on', repeating_expenses: 'Monthly expense', member_levels: 'Member level', instalment_plans: 'Instalment plan', work_orders: 'Repair or alteration', standing_orders: 'Daily delivery', sales_targets: 'Sales target', crate_kinds: 'Kind of crate', shop_keys: 'Key of an outside service', clean_starts: 'Clean start', repeating_journals: 'Monthly journal entry' };
 const ACTIONS: Record<string, string> = { insert: 'Added', update: 'Changed', delete: 'Deleted' };
 const HIDDEN = new Set(['google_sub', 'email_verified_at', 'phone_verified_at', 'invoice', 'link', 'id', 'business_id', 'created_at', 'password_hash', 'name', 'addons']);
 const PAISE = new Set(['price', 'mrp', 'cost', 'amount', 'advance_cut', 'deposit', 'interest']);

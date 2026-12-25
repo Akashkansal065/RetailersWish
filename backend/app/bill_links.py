@@ -41,9 +41,9 @@ def show(token: Annotated[str, Field(max_length=60)], request: Request):
         db.execute("SELECT set_config('app.business_id', %s, true)", (str(found["business_id"]),))
         bill = db.execute(
             "SELECT d.kind, d.number, d.at, d.party_name, d.party_gstin, d.place, d.gst_scheme, d.round_off, d.total, "
-            "  '' AS note, d.due, d.advance, u.name AS made_by, s.drug_licence, s.pharmacist, s.fssai, s.name AS store, "
+            "  '' AS note, d.due, d.advance, u.name AS made_by, s.drug_licence, s.pharmacist, s.fssai, s.name AS store, coalesce(s.gstin, b.gstin) AS own_gstin, "
             "  s.address AS store_address, NULL AS original_number FROM documents d JOIN users u ON u.id = d.user_id "
-            "JOIN stores s ON s.id = d.store_id WHERE d.id = %s", (found["document_id"],)).fetchone()
+            "JOIN stores s ON s.id = d.store_id JOIN businesses b ON b.id = d.business_id WHERE d.id = %s", (found["document_id"],)).fetchone()
         bill["lines"] = db.execute(
             "SELECT line, item_id, name, hsn, unit, gst_bp, qty, free, price, discount, taxable, cgst, sgst, igst, total, "
             "  0 AS returned FROM document_lines WHERE document_id = %s ORDER BY line", (found["document_id"],)).fetchall()
@@ -58,4 +58,5 @@ def show(token: Annotated[str, Field(max_length=60)], request: Request):
         shop = db.execute(
             "SELECT code, name, gst_scheme, gstin, state_code, phone, bill_footer, upi_id, medical, distributor, "
             "  (privacy_name || privacy_phone || privacy_email) <> '' AS privacy FROM businesses").fetchone()
+    shop["gstin"] = bill.pop("own_gstin")
     return {"bill": bill, "shop": shop}

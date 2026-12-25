@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Bars } from '../charts';
+import { forGstin, GstinPick, type Gstins } from '../gstins';
 import { post, remove } from '../api';
 import { day, isoDay, packs, percent, rupees, STATES } from '../format';
 import {
@@ -107,7 +108,7 @@ function History({ id }: { id: string }) {
 
 interface Taxes { cgst: number; sgst: number; igst: number }
 interface Part extends Taxes { taxable: number }
-interface Sheet3b {
+interface Sheet3b extends Gstins {
   outward: Part; without_gst: number; reverse: Part; to_other_states: (Part & { place: string })[];
   portal: { claim: Taxes; check: Taxes; missing: number } | null; given_back: Part; reversals: (Taxes & { id: string; day: string; note: string })[]; share_without_gst: number; bought_without_gst: number;
   credit: { reverse: Part; other: Part }; to_pay: { cash: Taxes; credit_left: Taxes };
@@ -132,7 +133,8 @@ function Gstr3b() {
   const { can } = useMe();
   const [portal, setPortal] = useState(false);
   const [giving, setGiving] = useState(false);
-  const { data, error, reload } = useLoad<Sheet3b>(`reports/gstr3b?${query(period)}&by_portal=${portal}`);
+  const [gstin, setGstin] = useState('');
+  const { data, error, reload } = useLoad<Sheet3b>(`reports/gstr3b?${query(period)}&by_portal=${portal}${forGstin(gstin)}`);
   const { error: problem, run } = useAction();
   const rows: Row[] = data ? [
     { table: '3.1 (a)', what: 'Sales with GST', ...data.outward }, { table: '3.1 (c)', what: 'Sales without GST', taxable: data.without_gst },
@@ -144,7 +146,7 @@ function Gstr3b() {
   ] : [];
   return (
     <Page title="GSTR-3B worksheet">
-      <div className="filters"><PeriodPick value={period} onChange={setPeriod} />{can('money.accounts.edit') && <button onClick={() => setGiving(true)}>Give credit back</button>}</div>
+      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /><GstinPick data={data} onChange={setGstin} />{can('money.accounts.edit') && <button onClick={() => setGiving(true)}>Give credit back</button>}</div>
       <div className="warning">This is a worksheet, not a filed return. Claim only what GSTR-2B on the portal shows, so match supplier bills first. Credit from earlier months is not counted here. Ask your accountant before you file.</div>
       {!data ? <Loading error={error} /> : <Table rows={rows} rowKey={(row) => row.table + row.what} name="GSTR-3B worksheet" columns={COLUMNS} />}
       {data?.portal && <><h2>What the portal allows</h2>
@@ -155,7 +157,7 @@ function Gstr3b() {
       {Boolean(data?.reversals.length) && <><h2>Credit given back</h2><Table rows={data!.reversals} rowKey={(row) => row.id} total columns={[
         { title: 'Month', get: (row) => row.day, kind: 'day' }, { title: 'Why', get: (row) => row.note }, { title: 'IGST', get: (row) => row.igst, kind: 'money' }, { title: 'CGST', get: (row) => row.cgst, kind: 'money' }, { title: 'SGST', get: (row) => row.sgst, kind: 'money' },
         { title: ' ', get: () => '', show: (row) => can('money.accounts.edit') && <button className="plain" aria-label={`Remove ${row.note}`} onClick={() => void run(async () => { await remove(`credit-reversals/${row.id}`); reload(); })}>✕</button> }]} /></>}
-      {giving && data && <Dialog title="Give credit back" onClose={() => setGiving(false)}><GiveBack end={period.end} share={data.share_without_gst} onClose={() => setGiving(false)} onSaved={() => { setGiving(false); reload(); }} /></Dialog>}
+      {giving && data && <Dialog title="Give credit back" onClose={() => setGiving(false)}><GiveBack gstin={data.gstin} end={period.end} share={data.share_without_gst} onClose={() => setGiving(false)} onSaved={() => { setGiving(false); reload(); }} /></Dialog>}
     </Page>
   );
 }
@@ -163,12 +165,12 @@ function Gstr3b() {
 const taxSum = (one: Taxes) => one.cgst + one.sgst + one.igst;
 
 /** The sum comes from the accountant. The button only works out the share of the sales without GST. */
-function GiveBack({ end, share, onClose, onSaved }: { end: string; share: number; onClose: () => void; onSaved: () => void }) {
+function GiveBack({ gstin, end, share, onClose, onSaved }: { gstin: string | null; end: string; share: number; onClose: () => void; onSaved: () => void }) {
   const [id] = useState(() => crypto.randomUUID());
   const [common, setCommon] = useState<number | null>(null);
   const [form, setForm] = useState<{ cgst: number | null; sgst: number | null; igst: number | null }>({ cgst: null, sgst: null, igst: null });
   const [note, setNote] = useState(share ? 'Goods sold without GST' : '');
-  return <Form onCancel={onClose} save={async () => { await post('credit-reversals', { id, day: end, note, cgst: form.cgst ?? 0, sgst: form.sgst ?? 0, igst: form.igst ?? 0 }); onSaved(); }}>
+  return <Form onCancel={onClose} save={async () => { await post('credit-reversals', { id, gstin, day: end, note, cgst: form.cgst ?? 0, sgst: form.sgst ?? 0, igst: form.igst ?? 0 }); onSaved(); }}>
     <p>GST on purchases that the shop may not keep. It becomes an expense, and more GST is left to pay.</p>
     {share > 0 && <Amount label="GST on what is used for all sales, such as rent" value={common} onChange={(value) => { setCommon(value); const half = Math.round(((value ?? 0) * share) / 20000); setForm({ ...form, cgst: half, sgst: half }); }} hint={`${percent(share)} of it is filled in below, as half CGST and half SGST`} />}
     <div className="grid"><Amount label="CGST" value={form.cgst} onChange={(cgst) => setForm({ ...form, cgst })} /><Amount label="SGST" value={form.sgst} onChange={(sgst) => setForm({ ...form, sgst })} /><Amount label="IGST" value={form.igst} onChange={(igst) => setForm({ ...form, igst })} /></div>
@@ -186,10 +188,11 @@ function Cmp08() {
   const [period, setPeriod] = useState(lastQuarter);
   const [rate, setRate] = useState<number | null>(100);
   const [exempt, setExempt] = useState(false);
-  const { data, error } = useLoad<{ sales: number; taxed: number; cgst: number; sgst: number; reverse: Part; to_pay: number }>(`reports/cmp08?${query(period)}&rate_bp=${rate ?? 0}&without_exempt=${exempt}`);
+  const [gstin, setGstin] = useState('');
+  const { data, error } = useLoad<Gstins & { sales: number; taxed: number; cgst: number; sgst: number; reverse: Part; to_pay: number }>(`reports/cmp08?${query(period)}&rate_bp=${rate ?? 0}&without_exempt=${exempt}${forGstin(gstin)}`);
   return (
     <Page title="CMP-08 worksheet">
-      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /><Amount label="Rate %" value={rate} onChange={setRate} />
+      <div className="filters"><PeriodPick value={period} onChange={setPeriod} /><GstinPick data={data} onChange={setGstin} /><Amount label="Rate %" value={rate} onChange={setRate} />
         <label className="check"><input type="checkbox" checked={exempt} onChange={(event) => setExempt(event.target.checked)} /> Leave out goods with 0% GST</label></div>
       <p className="quiet">For each quarter. Most traders under the composition scheme pay 1%. Traders pay nothing on exempt goods. Leave them out only if the GST rates of all your items are filled in. Ask your accountant before you file.</p>
       {!data ? <Loading error={error} /> : <>

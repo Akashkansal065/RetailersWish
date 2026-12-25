@@ -44,6 +44,18 @@ is so large that it should be planned first.
 `backend/tests/test_staff_more.py`, `test_selling_more.py`, `test_stock_more.py`, `test_money_more.py` and
 `test_gst_more.py` check the rules, and `npm run test:study` the screens.
 
+## Built in a third round
+
+| Area | What |
+|---|---|
+| Several GSTINs | A store in another state has a GSTIN of its own. Its bills, credit notes, returns, GSTR-2B and e-invoices go under it. Goods from one GSTIN to another are an invoice with GST on their cost, which the other store claims when they arrive |
+| Starting clean | In its first 90 days an owner can have the practice bills taken away. It happens at night after the backup, and not once months are locked, the government knows a bill or a customer paid through Razorpay |
+| GST portal | GSTR-2B without a file after a code from the portal, and the name and address of a customer or supplier from their GSTIN. Both need a GST provider (GSP), and have only met a stand-in so far |
+| Small ones | Points for each member level, journal entries that repeat every month, a cost that several stores share, attendance from the file of a fingerprint device |
+
+`backend/tests/test_several_gstins.py`, `test_clean_start.py`, `test_gst_portal.py` and `test_small_extras.py` check the rules,
+and `npm run test:gstins` the screens.
+
 The 14 features that were agreed before (freight in the cost, kits and recipes, shifts of cashiers, profit by
 store, goods held for orders, goods before their bill, requests between stores, ordering in time, coupons,
 several barcodes, who bought a batch, monthly accounts, bank rules, equipment) are built as well.
@@ -61,18 +73,18 @@ All of these are fixed, and `backend/tests/test_found_by_comparing.py` keeps the
 - Cancelled journal entries were offered as matches for the bank statement.
 - People who left unpaid vanished from the list to pay. Former staff could still sign in.
 - The income tax estimate left out months without a payslip.
+- After credit was given back, its expense account was missing from the books, and the profit by store and the Tally file broke.
 - "MT" was reported as metres instead of tonnes. Bills without any GST went into the e-invoice file.
 
 ## Not built
 
 | What | Why |
 |---|---|
-| Several GSTINs in one business | Needs a decision. It touches bill numbers, transfers, returns and the books |
-| GSTIN lookup, accepting bills on the GST portal (IMS), download of GSTR-2B | Needs a paid GST service |
-| Starting clean after the trial | The ledgers refuse deletion on purpose, so this needs a decision |
+| Accepting or rejecting bills on the GST portal (IMS) | It changes something at the government, so it should first be tried in a provider's sandbox. The decisions are kept here and made on the portal by hand |
 | Tax deducted on large purchases of goods | Only for buyers with a turnover above ₹10 crore |
-| An e-invoice for the shop's own invoices under reverse charge | Needs the e-invoice service, and only large businesses have to |
-| Attendance from a fingerprint device, sharing one cost between stores, journal entries that repeat by themselves, different points for each level | Small, and nobody asked yet |
+| An e-invoice for the shop's own invoices under reverse charge | As we read the rules, bills from suppliers without a GSTIN need none |
+| Passing GST on through an input service distributor | Only for businesses with several GSTINs that share services. It needs an accountant first |
+| A fingerprint device that sends its times by itself | Small, and nobody asked yet |
 | Factories, projects, leads, supplier scorecards, recruitment, shares, several currencies | Not for small shops |
 
 ## For the accountant
@@ -80,4 +92,6 @@ All of these are fixed, and `backend/tests/test_found_by_comparing.py` keeps the
 These follow the rules as we know them, and the shop can change each figure. An accountant should look at them
 before a shop relies on them: the rates and limits for tax taken off payments, the share of credit to give back
 (rule 42 in its simplest form), gratuity and the pay for unused leave, interest on late bills with the GST of the
-goods, and turnover discounts that leave the GST as it is.
+goods, turnover discounts that leave the GST as it is, and GST at cost on goods between two GSTINs of one business. Since
+April 2025 GST on services that several GSTINs share, such as an audit, has to be passed on through an input service distributor.
+The app shares only the cost, and leaves the GST with the store that paid.

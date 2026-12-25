@@ -9,6 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 from pydantic import AfterValidator, BaseModel, Field, ValidationError
 
+from app import gstn
 from app.core import Caller, every_store, lock, needs, one_store, update
 from app.dues import open_bills
 from app.fields import Address, City, Gstin, Licence, Name, Note, Phone, Pincode
@@ -16,6 +17,24 @@ from app.money import Payment, another_bank, moment, record, reverse_money
 from app.sheets import MAX_ROWS, cell, read_file, read_rows
 
 router = APIRouter()
+
+AnyParty = Annotated[Caller, needs("customers.list.edit", "suppliers.list.edit")]
+
+
+@router.get("/api/gstin-lookup")
+def can_look_up(caller: AnyParty):
+    """Whether the forms can offer to fill in a name and address from a GSTIN."""
+    held = caller.db.execute("SELECT count(*) AS n FROM shop_keys WHERE name IN ('einvoice.username', 'einvoice.password')").fetchone()["n"]
+    return {"ready": held == 2 and gstn.ready(caller.db)}
+
+
+@router.post("/api/gstin-lookup/{gstin}")
+def look_up(gstin: Gstin, caller: AnyParty):
+    """Asks the government's e-invoice system, with the shop's own login there."""
+    try:
+        return gstn.look_up(caller, gstin)
+    except gstn.Refused as problem:
+        raise HTTPException(424, f"The government's system did not answer: {problem}") from None
 
 CreditDays = Annotated[int, Field(ge=0, le=3650)]
 

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { get, post, type Business, type Item } from '../api';
-import { quantity, when } from '../format';
+import { get, post, type Business, type Document, type Item } from '../api';
+import { quantity, rupees, when } from '../format';
 import { printTransfer, type Transfer, type TransferLine } from '../printing';
 import {
   byCode, Confirm, Dialog, Finder, Form, Loading, NumberInput, Page, PeriodPick, Pick, Problem, query, Table, Tag, Text, thisMonth,
@@ -9,7 +9,8 @@ import {
 import { TransferEway } from './Government';
 
 const STATES = { on_the_way: 'On the way', received: 'Received', cancelled: 'Cancelled' };
-type Whole = Transfer & { lines: TransferLine[] };
+type Whole = Transfer & { lines: TransferLine[]; codes: Document['codes'] };
+interface StoreAt { id: string; address: string; city: string; pincode: string; gstin: string | null }
 
 export function TransfersPage() {
   const { can, several } = useMe();
@@ -44,7 +45,8 @@ export function TransfersPage() {
 interface Draft { item: Item; qty: number | null }
 
 function Send({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string) => void }) {
-  const { me, store } = useMe();
+  const { me, store, can } = useMe();
+  const places = useLoad<StoreAt[]>(can('stores.list.view') ? 'stores' : null).data;
   const items = useLoad<Item[]>('items?active_only=true');
   const [id] = useState(() => crypto.randomUUID());
   const [to, setTo] = useState('');
@@ -52,6 +54,7 @@ function Send({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string)
   const [note, setNote] = useState('');
   const [problem, setProblem] = useState('');
   const finder = useRef<HTMLInputElement>(null);
+  const gstinOf = (one: string) => places?.find((place) => place.id === one)?.gstin;
   const add = (item: Item, count = 1000) => {
     setProblem('');
     setLines((old) => (old.some((line) => line.item.id === item.id)
@@ -74,6 +77,7 @@ function Send({ onClose, onSaved }: { onClose: () => void; onSaved: (id: string)
         }}>
           <Pick label="Send to" value={to} onChange={setTo} required
             options={[['', 'Choose'], ...me.stores.filter((one) => one.id !== store!.id).map((one) => [one.id, one.name] as [string, string])]} />
+          {places && to && gstinOf(to) !== gstinOf(store!.id) && <p className="quiet">That store has another GSTIN, so this makes an invoice with GST on what the goods cost you. The other store can claim it.</p>}
           <Finder list={items.data} inputRef={finder} autoFocus label="Items to send" placeholder="Scan or type an item" onPick={add} />
           <Problem text={problem} />
           {lines.length > 0 && (
@@ -110,6 +114,7 @@ function TransferDialog({ id, onClose }: { id: string; onClose: () => void }) {
       <dl className="facts">
         <dt>From</dt><dd>{data.from_name}, sent {when(data.at)} by {data.sent_by}</dd>
         <dt>To</dt><dd>{data.to_name}{data.ended_at && `, ${STATES[data.state].toLowerCase()} ${when(data.ended_at)} by ${data.ended_by}`}</dd>
+        {data.gstin && <><dt>Invoice</dt><dd>From GSTIN {data.gstin} to {data.to_gstin}{data.lines[0]?.taxable != null && `, ${rupees(sum(data.lines, 'taxable'))} and GST of ${rupees(sum(data.lines, 'cgst') + sum(data.lines, 'sgst') + sum(data.lines, 'igst'))}`}</dd></>}
         {data.note && <><dt>Note</dt><dd>{data.note}</dd></>}
         {data.ended_note && <><dt>On arrival</dt><dd>{data.ended_note}</dd></>}
       </dl>
@@ -122,12 +127,12 @@ function TransferDialog({ id, onClose }: { id: string; onClose: () => void }) {
       <Problem text={problem} />
       <div className="actions end">
         {open && at(data.from_store) && <button onClick={() => setDoing('cancel')}>Cancel transfer</button>}
-        {can('business.details.view') && can('stores.list.view') && <button onClick={() => void run(async () => {
-          const [business, stores] = await Promise.all([get<Business>('business'), get<{ id: string; address: string }[]>('stores')]);
+        {can('business.details.view') && can('stores.list.view') && (!data.gstin || data.lines[0]?.taxable != null) && <button onClick={() => void run(async () => {
+          const [business, stores] = await Promise.all([get<Business>('business'), get<StoreAt[]>('stores')]);
           printTransfer(data, business, Object.fromEntries(stores.map((one) => [one.id, one.address])));
-        })}>Print delivery challan</button>}
+        })}>{data.gstin ? 'Print invoice' : 'Print delivery challan'}</button>}
         {can('stock.transfers.edit') && can('stores.list.view') && <button onClick={() => void run(async () => {
-            const stores = await get<{ id: string; address: string; city: string; pincode: string }[]>('stores');
+            const stores = await get<StoreAt[]>('stores');
             setEway(stores.find((one) => one.id === data.to_store));
           })}>E-way bill</button>}
         {open && at(data.to_store) && <button className="primary" onClick={() => setDoing('receive')}>Receive</button>}
@@ -139,6 +144,8 @@ function TransferDialog({ id, onClose }: { id: string; onClose: () => void }) {
     </Dialog>
   );
 }
+
+const sum = (lines: TransferLine[], part: 'taxable' | 'cgst' | 'sgst' | 'igst') => lines.reduce((all, line) => all + (line[part] ?? 0), 0);
 
 function Receive({ transfer, onClose, onSaved }: { transfer: Whole; onClose: () => void; onSaved: () => void }) {
   const [qty, setQty] = useState<Record<number, number | null>>(() => Object.fromEntries(transfer.lines.map((line) => [line.line, line.qty])));
@@ -158,7 +165,7 @@ function Receive({ transfer, onClose, onSaved }: { transfer: Whole; onClose: () 
                 onChange={(value) => setQty((old) => ({ ...old, [line.line]: value }))} /> {line.unit}</td></tr>
           ))}</tbody></table>
         <Text label={short ? 'What happened to the rest' : 'Note'} value={note} onChange={setNote} required={short} maxLength={300} />
-        {short && <p className="quiet">What did not arrive is out of both stores' stock.</p>}
+        {short && <p className="quiet">What did not arrive is out of both stores' stock.{transfer.gstin && ' Its GST cannot be claimed.'}</p>}
       </Form>
     </Dialog>
   );

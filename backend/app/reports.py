@@ -11,6 +11,7 @@ from app.documents import ADDS, BELOW_COST, LATE, SALE_KINDS
 from app.items import LOW_STORES
 from app.licences import licences
 from app.money import NOT_CANCELLED
+from app.registrations import chosen, registrations
 
 router = APIRouter()
 
@@ -19,6 +20,10 @@ SALES = f"d.kind IN {SALE_KINDS} AND d.at >= %(start)s AND d.at < %(end)s"
 DAY = "(d.at AT TIME ZONE 'Asia/Kolkata')::date"
 # Interstate bills above this, to people without a GSTIN, are listed one by one in GSTR-1.
 LARGE_B2C = 100_000_00
+KEPT_TRANSFER = "NOT EXISTS (SELECT FROM transfer_receipts x WHERE x.transfer_id = t.id AND x.cancelled)"
+TRANSFER_TOTAL = (
+    "CROSS JOIN LATERAL (SELECT sum(w.taxable + w.cgst + w.sgst + w.igst)::bigint AS total FROM transfer_lines w WHERE w.transfer_id = t.id) w"
+)
 BILLS, CREDITS, DEBITS = "'sale'", "'sale_return', 'sale_credit'", "'sale_debit'"
 
 
@@ -205,9 +210,11 @@ def store_report(start: date, end: date, caller: Annotated[Caller, needs("report
             "      WHERE d.store_id = s.id AND c.at >= %(start)s AND c.at < %(end)s), 0)::bigint AS extra "
             "FROM stores s ORDER BY s.name", period).fetchall()
         spent = caller.db.execute(
-            "SELECT coalesce(m.store_id, c.store_id, d.store_id, e.store_id) AS store, x.account, sum(x.amount)::bigint AS amount "
-            "FROM postings x LEFT JOIN money_entries m ON m.id = x.ref LEFT JOIN cash_closings c ON c.id = x.ref "
-            "LEFT JOIN documents d ON d.id::text = x.voucher LEFT JOIN payslips p ON p.id = x.ref LEFT JOIN employees e ON e.id = p.employee_id "
+            "SELECT coalesce(h.store_id, m.store_id, c.store_id, d.store_id, e.store_id, t.to_store) AS store, x.account, round(sum(x.amount * coalesce(h.part, 1)))::bigint AS amount "
+            "FROM postings x LEFT JOIN money_entries m ON m.id = x.ref "
+            "LEFT JOIN (SELECT entry_id, store_id, amount / sum(amount) OVER (PARTITION BY entry_id) AS part FROM expense_shares) h "
+            "  ON h.entry_id = coalesce(m.reverses, m.id) LEFT JOIN cash_closings c ON c.id = x.ref "
+            "LEFT JOIN transfers t ON t.id = x.ref LEFT JOIN documents d ON d.id::text = x.voucher LEFT JOIN payslips p ON p.id = x.ref LEFT JOIN employees e ON e.id = p.employee_id "
             "WHERE x.at >= %(start)s AND x.at < %(end)s GROUP BY 1, 2 HAVING sum(x.amount) <> 0", period).fetchall()
         known = all_accounts(caller)
     others = {"id": None, "name": "", "sales": 0, "cost": 0, "unknown_cost": 0, "corrections": 0, "extra": 0}
@@ -225,26 +232,31 @@ def store_report(start: date, end: date, caller: Annotated[Caller, needs("report
 
 
 @router.get("/api/reports/gst")
-def gst_report(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")]):
+def gst_report(start: date, end: date, caller: Annotated[Caller, needs("reports.gst.view")], gstin: str | None = None):
     """The figures an accountant needs for GSTR-1 and GSTR-3B, laid out in that order.
 
     Purchases are counted by the date on the supplier's bill, or by the day they
     were entered when that month was already locked. Returns are filed for the
-    whole GSTIN, so this covers every store whichever one is chosen.
+    whole GSTIN, so this covers every store that has it, whichever one is chosen.
     """
+    own = chosen(caller, gstin)
     with every_store(caller):
-        return gst_figures(caller, start, end)
+        return gst_figures(caller, start, end, own) | {"gstins": registrations(caller), "gstin": own and own["gstin"]}
 
 
-def gst_figures(caller: Caller, start: date, end: date) -> dict:
-    period = dates(start, end) | {"large": LARGE_B2C, "first": start, "last": end, "late": LATE}
+def gst_figures(caller: Caller, start: date, end: date, own: dict | None) -> dict:
+    """own is one GSTIN of several, from app/registrations.py."""
+    period = dates(start, end) | {"large": LARGE_B2C, "first": start, "last": end, "late": LATE,
+                                  "own": own and own["gstin"], "stores": own and own["stores"]}
+    here = "(%(own)s::text IS NULL OR {}.store_id = ANY(%(stores)s::uuid[]))".format
     sums = ", ".join(
         f"sum({SIGN} * l.{part})::bigint AS {part}" for part in ("taxable", "cgst", "sgst", "igst")
     )
     plain = ", ".join(f"sum(l.{part})::bigint AS {part}" for part in
                       ("taxable", "cgst", "sgst", "igst"))
     # A credit note made too late changes the dues but not the tax.
-    counted = f"{SALES} AND NOT %(late)s = ANY (d.flags)"
+    sales = f"{SALES} AND {here('d')}"
+    counted = f"{sales} AND NOT %(late)s = ANY (d.flags)"
     joined = "FROM document_lines l JOIN documents d ON d.id = l.document_id "
     # A return follows its bill: both sit in the same section.
     large = (
@@ -263,7 +275,7 @@ def gst_figures(caller: Caller, start: date, end: date) -> dict:
         ).fetchall()
 
     buyer = "CASE WHEN d.party_gstin IS NULL THEN 'B2C' ELSE 'B2B' END"
-    return {
+    figures = {
         "b2b": listing(BILLS, "d.party_gstin IS NOT NULL"),
         "b2b_debits": listing(DEBITS, "d.party_gstin IS NOT NULL"),
         "b2b_returns": listing(CREDITS, "d.party_gstin IS NOT NULL"),
@@ -282,7 +294,7 @@ def gst_figures(caller: Caller, start: date, end: date) -> dict:
         ).fetchall(),
         "late": caller.db.execute(
             f"SELECT count(*) AS count, coalesce(sum(d.total), 0)::bigint AS total "
-            f"FROM documents d WHERE {SALES} AND %(late)s = ANY (d.flags)", period,
+            f"FROM documents d WHERE {sales} AND %(late)s = ANY (d.flags)", period,
         ).fetchone(),
         "hsn": caller.db.execute(
             f"SELECT {buyer} AS buyer, l.hsn, l.unit, l.gst_bp, sum({SIGN} * l.qty)::bigint AS qty, "
@@ -294,27 +306,76 @@ def gst_figures(caller: Caller, start: date, end: date) -> dict:
             "  max(d.number) AS last, count(*) AS count, "
             "  max(split_part(d.number, '/', 3)::int) - min(split_part(d.number, '/', 3)::int) "
             "    + 1 - count(*) AS missing "
-            f"FROM documents d WHERE {SALES} "
+            f"FROM documents d WHERE {sales} "
             "GROUP BY split_part(d.number, '/', 1), split_part(d.number, '/', 2) "
             "ORDER BY 1, 3", period,
         ).fetchall() + caller.db.execute(
             # Invoices that the shop made to itself. A cancelled expense keeps its number.
-            "SELECT 'self' AS kind, 'SI' AS series, min(t.own_number) AS first, max(t.own_number) AS last, "
+            "SELECT 'self' AS kind, split_part(t.own_number, '/', 1) AS series, min(t.own_number) AS first, max(t.own_number) AS last, "
             f"  count(*) FILTER (WHERE {NOT_CANCELLED}) AS count, count(*) FILTER (WHERE NOT {NOT_CANCELLED}) AS missing "
             "FROM expense_taxes t JOIN money_entries m ON m.id = t.entry_id WHERE t.own_number <> '' "
-            "AND t.tax_day BETWEEN %(first)s AND %(last)s GROUP BY split_part(t.own_number, '/', 2) ORDER BY 3", period,
+            f"AND t.tax_day BETWEEN %(first)s AND %(last)s AND {here('m')} GROUP BY 2, split_part(t.own_number, '/', 2) ORDER BY 3", period,
         ).fetchall(),
         "purchases": caller.db.execute(
-            f"SELECT l.gst_bp, {sums} {joined} WHERE "
+            f"SELECT l.gst_bp, {sums} {joined} WHERE {here('d')} AND ("
             "  (d.kind = 'purchase' AND coalesce(d.tax_day, d.supplier_date) BETWEEN %(first)s AND %(last)s) OR "
-            "  (d.kind LIKE 'purchase_%%' AND d.at >= %(start)s AND d.at < %(end)s) "
+            "  (d.kind LIKE 'purchase_%%' AND d.at >= %(start)s AND d.at < %(end)s)) "
             "GROUP BY l.gst_bp ORDER BY l.gst_bp", period,
         ).fetchall(),
         "expenses": caller.db.execute(
             "SELECT t.gst_bp, t.reverse, t.claimed, sum(t.taxable)::bigint AS taxable, sum(t.cgst)::bigint AS cgst, "
             "  sum(t.sgst)::bigint AS sgst, sum(t.igst)::bigint AS igst "
             "FROM expense_taxes t JOIN money_entries m ON m.id = t.entry_id "
-            f"WHERE t.tax_day BETWEEN %(first)s AND %(last)s AND {NOT_CANCELLED} "
+            f"WHERE t.tax_day BETWEEN %(first)s AND %(last)s AND {NOT_CANCELLED} AND {here('m')} "
             "GROUP BY t.reverse, t.claimed, t.gst_bp ORDER BY t.reverse, t.gst_bp", period,
         ).fetchall(),
     }
+    return add_transfers(caller, figures, period) if own else figures
+
+
+def add_transfers(caller: Caller, figures: dict, period: dict) -> dict:
+    """Goods for a store with another GSTIN are a sale there, and what came from one is a purchase."""
+    sent = caller.db.execute(
+        "SELECT t.id, t.number, t.at, o.name AS party_name, t.to_gstin AS party_gstin, left(t.to_gstin, 2) AS place, w.total, "
+        "  NULL AS original_number, l.gst_bp, sum(l.taxable)::bigint AS taxable, sum(l.cgst)::bigint AS cgst, "
+        "  sum(l.sgst)::bigint AS sgst, sum(l.igst)::bigint AS igst "
+        f"FROM transfers t JOIN stores o ON o.id = t.to_store JOIN transfer_lines l ON l.transfer_id = t.id {TRANSFER_TOTAL} "
+        f"WHERE t.gstin = %(own)s AND t.at >= %(start)s AND t.at < %(end)s AND {KEPT_TRANSFER} "
+        "GROUP BY t.id, o.name, w.total, l.gst_bp ORDER BY t.at, t.number, l.gst_bp", period).fetchall()
+    figures["b2b"] += [{key: value for key, value in row.items() if key != "id"} for row in sent]
+    lines = caller.db.execute(
+        "SELECT 'B2B' AS buyer, l.hsn, l.unit, l.gst_bp, sum(l.qty)::bigint AS qty, sum(l.taxable)::bigint AS taxable, "
+        "  sum(l.cgst)::bigint AS cgst, sum(l.sgst)::bigint AS sgst, sum(l.igst)::bigint AS igst "
+        "FROM transfer_lines l JOIN transfers t ON t.id = l.transfer_id "
+        f"WHERE t.gstin = %(own)s AND t.at >= %(start)s AND t.at < %(end)s AND {KEPT_TRANSFER} "
+        "GROUP BY l.hsn, l.unit, l.gst_bp ORDER BY l.hsn, l.gst_bp", period).fetchall()
+    merge(figures["hsn"], lines, "buyer", "hsn", "unit", "gst_bp")
+    figures["zero"] += caller.db.execute(
+        "SELECT left(t.to_gstin, 2) AS place, 'B2B' AS buyer, i.no_gst, sum(l.taxable)::bigint AS taxable "
+        "FROM transfer_lines l JOIN transfers t ON t.id = l.transfer_id JOIN items i ON i.id = l.item_id "
+        f"WHERE t.gstin = %(own)s AND t.at >= %(start)s AND t.at < %(end)s AND l.gst_bp = 0 AND {KEPT_TRANSFER} "
+        "GROUP BY 1, 3", period).fetchall()
+    figures["documents"] += caller.db.execute(
+        "SELECT 'transfer' AS kind, split_part(t.number, '/', 1) AS series, min(t.number) AS first, max(t.number) AS last, "
+        f"  count(*) FILTER (WHERE {KEPT_TRANSFER}) AS count, count(*) FILTER (WHERE NOT {KEPT_TRANSFER}) AS missing "
+        "FROM transfers t WHERE t.gstin = %(own)s AND t.at >= %(start)s AND t.at < %(end)s "
+        "GROUP BY 2, split_part(t.number, '/', 2) ORDER BY 3", period).fetchall()
+    merge(figures["purchases"], caller.db.execute(
+        "SELECT c.gst_bp, sum(c.taxable)::bigint AS taxable, sum(c.cgst)::bigint AS cgst, sum(c.sgst)::bigint AS sgst, sum(c.igst)::bigint AS igst "
+        "FROM transfer_credit c JOIN transfers t ON t.id = c.transfer_id JOIN transfer_receipts r ON r.transfer_id = t.id "
+        "WHERE t.to_gstin = %(own)s AND r.at >= %(start)s AND r.at < %(end)s GROUP BY c.gst_bp", period).fetchall(), "gst_bp")
+    figures["purchases"].sort(key=lambda row: row["gst_bp"])
+    return figures
+
+
+def merge(rows: list[dict], more: list[dict], *same: str) -> None:
+    """Add the sums of rows that belong together."""
+    known = {tuple(row[key] for key in same): row for row in rows}
+    for one in more:
+        found = known.get(tuple(one[key] for key in same))
+        if not found:
+            rows.append(one)
+            continue
+        for key, value in one.items():
+            if key not in same:
+                found[key] += value

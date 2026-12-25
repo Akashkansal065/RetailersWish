@@ -141,9 +141,9 @@ def suggestions(caller: Edit, days: Annotated[int, Query(ge=1, le=365)] = 30):
 @router.get("/api/orders/{order_id}")
 def order(order_id: UUID, caller: See):
     found = caller.db.execute(
-        f"SELECT o.*, p.phone, p.gstin, p.address, w.address AS store_address "
+        f"SELECT o.*, p.phone, p.gstin, p.address, w.address AS store_address, t.gstin AS own_gstin "
         f"FROM ({LISTING}) o JOIN parties p ON p.id = o.supplier_id "
-        "JOIN purchase_orders r ON r.id = o.id JOIN stores w ON w.id = r.store_id WHERE o.id = %s",
+        "JOIN purchase_orders r ON r.id = o.id JOIN stores w ON w.id = r.store_id JOIN store_tax t ON t.id = w.id WHERE o.id = %s",
         (order_id,),
     ).fetchone()
     if not found:

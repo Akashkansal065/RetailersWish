@@ -12,10 +12,10 @@ export function EinvoicesPage() {
   const edit = can('billing.einvoices.edit');
   const [period, setPeriod] = useState(lastMonth);
   const [open, setOpen] = useState<Row>();
-  const { data, error, reload } = useLoad<{ documents: Row[]; file: unknown[]; can_send: boolean; eway: { id: string; number: string; at: string; party_name: string; total: number }[] }>(`einvoices?${query(period)}`);
+  const { data, error, reload } = useLoad<{ documents: Row[]; files: Record<string, unknown[]>; can_send: boolean; eway: { id: string; number: string; at: string; party_name: string; total: number }[] }>(`einvoices?${query(period)}`);
   return (
-    <Page title="E-invoices" actions={data && data.file.length > 0 && <button className="primary"
-      onClick={() => download(`e-invoices-${period.start}-${period.end}.json`, JSON.stringify(data.file), 'application/json')}>Save file for {data.file.length} {data.file.length === 1 ? 'document' : 'documents'}</button>}>
+    <Page title="E-invoices" actions={data && Object.entries(data.files).map(([gstin, file], _, all) => <button className="primary" key={gstin}
+      onClick={() => download(`e-invoices-${all.length > 1 ? `${gstin}-` : ''}${period.start}-${period.end}.json`, JSON.stringify(file), 'application/json')}>Save file for {file.length} {file.length === 1 ? 'document' : 'documents'}{all.length > 1 && ` of ${gstin}`}</button>)}>
       <div className="filters"><PeriodPick value={period} onChange={setPeriod} /></div>
       <p className="quiet">Only for businesses above the government's turnover limit, and only for bills and notes to GST-registered customers.
         Upload the file on the e-invoice portal under “Bulk upload”. Then enter the number and QR text that it gives, so that they print on the bill.</p>
@@ -80,7 +80,7 @@ export function EwayDialog({ id, onClose }: { id: string; onClose: () => void })
 
 const daysOld = (at: string) => Math.floor((Date.now() - Date.parse(at)) / 86_400_000);
 
-/** For goods that go to another store of the shop with a challan. */
+/** For goods that go to another store of the shop. */
 export function TransferEway({ id, number, address, city, pincode, onClose }: { id: string; number: string; address: string; city: string; pincode: string; onClose: () => void }) {
   return <Dialog title={`E-way bill for ${number}`} onClose={onClose}>
     <p className="quiet">Goods worth more than ₹50,000 may need one, also between your own stores. States set their own limits inside the state.</p>

@@ -96,6 +96,8 @@ trigger.
   counter is kept and marked.
 - `app/gstr2b.py` compares purchases with the GSTR-2B file from the GST portal. It was
   written from the published format and has not met a real file yet.
+- A store may have a GSTIN of its own (`stores.gstin`). Read the GSTIN and the state of a store from the view `store_tax`, and the
+  GSTINs of the business from `app/registrations.py`. A new figure for a GST return needs a filter by GSTIN, as in `gst_figures`.
 
 ## Personal data
 
@@ -103,7 +105,8 @@ trigger.
   pay, so that opening it is written down. Otherwise it goes into the list in `tests/test_privacy.py`.
 - A new table with personal data needs a line in `SECTIONS` of `app/privacy.py`, so that people
   can see it, and a step in `app/forget.py`, so that it ends.
-- `python -m app.forget` erases what is no longer needed. Only the database's owner can.
+- `python -m app.forget` erases what is no longer needed. Only the database's owner can. It also carries out the clean starts
+  that owners asked for. A new table with a `business_id` goes into `GOES` or `STAYS` in `app/clean_start.py`.
 - When the notice or the terms change, change their dates in `app/privacy.py` and in
   `frontend/src/notices.ts`.
 
@@ -150,7 +153,7 @@ is done already. Add new ones to `JOBS`.
   shop's own accounts are in `SHOP_KEYS`, and the shop sets them under "Connections".
 - `app/pay.py` believes only Razorpay itself, `app/whatsapp.py` sends only approved templates, and
   `app/gstn.py` follows the published format of the e-invoice system. That one has not met the real
-  system yet: try it in a provider's sandbox first.
+  system yet: try it in a provider's sandbox first. The same is true of `app/gst_portal.py`, which fetches GSTR-2B.
 - `app/assistant.py` gives Claude only reports that the person could open, without phones or addresses.
   What it reads from a bill only fills in a form.
 

@@ -76,7 +76,7 @@ def test_each_document_finds_its_place(trade):
     trade.buy("never reported", 200)
     assert upload(trade, file({GUPTA: [
         invoice("INV-1", 1000), invoice("A7", 600), invoice("B-9", 300), invoice("C-1", 50),
-    ], SHAH: [invoice("INV-1", 1000)]})).json() == {"month": MONTH, "documents": 5}
+    ], SHAH: [invoice("INV-1", 1000)]})).json() == {"month": MONTH, "gstin": SHOP, "documents": 5}
     now = found(trade)
     by = {(row["gstin"], row["number"]): row["state"] for row in now["rows"]}
     assert by == {(GUPTA, "INV-1"): "matched", (GUPTA, "A7"): "differs", (GUPTA, "B-9"): "likely",

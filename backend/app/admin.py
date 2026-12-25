@@ -116,6 +116,7 @@ def change_secrets_key(db, args) -> None:
             "UPDATE shop_keys SET value = %s WHERE business_id = %s AND name = %s",
             (vault.encrypt(label, vault.decrypt(label, value)), business, name),
         )
+    db.execute("DELETE FROM portal_sessions")  # They end within hours anyway.
     for user, value in db.execute(
         "SELECT id, totp FROM panel_users WHERE totp IS NOT NULL FOR UPDATE"
     ).fetchall():

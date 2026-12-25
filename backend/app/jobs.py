@@ -16,7 +16,7 @@ from uuid import UUID
 import psycopg
 from psycopg.rows import dict_row
 
-from app import assets, automatic, employees, loyalty, members, money
+from app import accounts, assets, automatic, employees, loyalty, members, money
 from app.core import Caller, today
 from app.db import act_as
 from app.permissions import ALL
@@ -24,6 +24,7 @@ from app.permissions import ALL
 # Each returns how much it did. They run again and again, so each has to notice what is done already.
 JOBS: dict[str, Callable[[Caller], int]] = {
     "repeating expenses": money.enter_repeating,
+    "repeating entries": accounts.enter_journals,
     "equipment": assets.lose_value,
     "logins closed": employees.close_logins,
     "points expired": loyalty.expire_points,

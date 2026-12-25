@@ -14,6 +14,7 @@ npm run test:sign-in      # codes by SMS, Google, a forgotten password, one phon
 npm run test:privacy      # notices, consent, requests, breaches
 npm run test:goods-in     # freight, kits, shifts, coupons, held goods, requests between stores
 npm run test:compared     # let-go dues, slabs, stopped batches, holidays, money in and out
+npm run test:gstins       # several GSTINs, starting clean, shared costs, entries that repeat, the fingerprint device
 npm run test:study        # leave, free items, contracts, counts by batch, cheques, tax taken off, credit given back
 npm run test:medical      # a medical store
 npm run test:distributor  # a distributor, with a phone on the beat

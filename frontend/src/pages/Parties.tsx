@@ -4,7 +4,7 @@ import { day, downloadCsv, isoDay, METHODS, rupees, whatsapp, when } from '../fo
 import { gstinProblem, pinProblem } from '../gst';
 import { ImportDialog } from '../importing';
 import {
-  Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Table, Tag, Text, useLoad, useMe, BankPick,
+  Amount, Confirm, Dialog, Field, Form, Loading, matches, MethodPick, Page, Pick, Problem, Table, Tag, Text, useAction, useLoad, useMe, BankPick,
 } from '../ui';
 import { SetOffDialog } from './Cheques';
 import { OpenBills } from './SellingMore';
@@ -51,6 +51,9 @@ export function PartyForm({ kind, party, onSaved, onClose }: {
   const levels = useLoad<Level[]>(terms ? 'member-levels' : null);
   const [month, date] = birth.split('-');
   const others = useLoad<Customer[]>(gstin.trim().length === 15 && can(`${kind}s.list.view`) ? `${kind}s` : null);
+  const lookup = useLoad<{ ready: boolean }>('gstin-lookup').data?.ready;
+  const [known, setKnown] = useState<{ gstin: string; status: string; active: boolean; composition: boolean }>();
+  const asking = useAction();
   const twin = others.data?.find((one) => one.id !== id && one.gstin === gstin.trim().toUpperCase());
   return (
     <Form onCancel={onClose} save={async () => {
@@ -64,6 +67,13 @@ export function PartyForm({ kind, party, onSaved, onClose }: {
       <Text label="Name" value={name} onChange={setName} required maxLength={120} autoFocus />
       <Text label="Phone" value={phone} onChange={setPhone} type="tel" pattern="[0-9+ \-]{0,20}" />
       <Text label="GSTIN" value={gstin} onChange={setGstin} maxLength={15} hint={gstinProblem(gstin) ?? (twin ? `${twin.name} has the same GSTIN already` : 'Only for a GST-registered business')} />
+      {lookup && gstin.trim().length === 15 && !gstinProblem(gstin) && <button type="button" disabled={asking.busy} onClick={() => void asking.run(async () => {
+        const found = await post<{ name: string; address: string; city: string; pincode: string; status: string; active: boolean; composition: boolean }>(`gstin-lookup/${gstin.trim().toUpperCase()}`);
+        setName(name || found.name); setAddress(address || found.address); setCity(city || found.city); setPincode(pincode || found.pincode);
+        setKnown({ ...found, gstin });
+      })}>{asking.busy ? 'Asking…' : 'Fill in from the GSTIN'}</button>}
+      <Problem text={asking.error} />
+      {known?.gstin === gstin && <p className={known.active ? 'good' : 'warning'} role="status">This GSTIN is: {known.status}.{known.composition && ' They are under the composition scheme, so their bills have no GST.'}</p>}
       <Field label="Address"><textarea value={address} maxLength={500} onChange={(e) => setAddress(e.target.value)} /></Field>
       <div className="two"><Text label="Town" value={city} onChange={setCity} maxLength={50} />
         <Text label="PIN code" value={pincode} onChange={setPincode} pattern="[1-9][0-9]{5}" inputMode="numeric" hint={pinProblem(gstin, pincode)} /></div>

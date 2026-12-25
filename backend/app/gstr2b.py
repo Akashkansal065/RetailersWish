@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from app.core import IST, Caller, every_store, financial_year, needs, today
 from app.fields import MAX_AMOUNT, Note
 from app.money import NOT_CANCELLED
+from app.registrations import chosen, registrations
 from app.sheets import read_file
 
 router = APIRouter()
@@ -40,7 +41,7 @@ SECTIONS = {
     "cdnr": ("nt", "ntnum", None), "cdnra": ("nt", "ntnum", "ontnum"),
 }
 # The shop's own documents that each kind on the portal can belong to.
-OURS = {"bill": ("purchase", "expense"), "credit": ("purchase_return", "purchase_credit"), "debit": ("purchase_debit",)}
+OURS = {"bill": ("purchase", "expense", "transfer"), "credit": ("purchase_return", "purchase_credit"), "debit": ("purchase_debit",)}
 
 
 # ---- Reading the file ----
@@ -113,16 +114,16 @@ async def upload(request: Request, caller: Edit, add: bool = False):
 
 def save_file(caller: Caller, data: bytes, add: bool) -> dict:
     found = read_portal_file(data)
-    ours = caller.db.execute("SELECT gstin FROM businesses").fetchone()["gstin"]
+    ours = [one["gstin"] for one in registrations(caller)]
     if not ours:
         raise HTTPException(422, "First enter the shop's GSTIN in Business details")
-    if found["gstin"] != ours:
-        raise HTTPException(422, f"This file is for {found['gstin'] or 'another GSTIN'}, and the shop's GSTIN is {ours}")
+    if found["gstin"] not in ours:
+        raise HTTPException(422, f"This file is for {found['gstin'] or 'another GSTIN'}, and the shop's GSTIN is {' or '.join(ours)}")
     file_id = uuid4()
     caller.db.execute(
-        "INSERT INTO gst_files (id, business_id, month, adds, made_on, user_id) "
-        "VALUES (%s, %s, %s, %s, %s, %s)",
-        (file_id, caller.business_id, found["month"], add, found["made_on"], caller.user_id),
+        "INSERT INTO gst_files (id, business_id, month, adds, made_on, user_id, gstin) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (file_id, caller.business_id, found["month"], add, found["made_on"], caller.user_id, found["gstin"] if len(ours) > 1 else None),
     )
     if found["rows"]:
         columns = list(found["rows"][0])
@@ -133,15 +134,20 @@ def save_file(caller: Caller, data: bytes, add: bool) -> dict:
                 [(caller.business_id, file_id, place, *(row[one] for one in columns))
                  for place, row in enumerate(found["rows"], start=1)],
             )
-    return {"month": found["month"], "documents": len(found["rows"])}
+    return {"month": found["month"], "gstin": found["gstin"], "documents": len(found["rows"])}
 
 
 # ---- Matching ----
 
-# File f still counts: no later file of its month replaced it.
+# File f belongs to this GSTIN and still counts: no later file of its month replaced it.
+FOR = "(%(own)s::text IS NULL OR {0}.gstin = %(own)s OR ({0}.gstin IS NULL AND %(main)s))".format
 CURRENT = (
-    "NOT EXISTS (SELECT FROM gst_files n WHERE n.month = f.month AND NOT n.adds AND n.seq > f.seq)"
+    f"{FOR('f')} AND NOT EXISTS (SELECT FROM gst_files n WHERE n.month = f.month AND NOT n.adds AND n.seq > f.seq AND {FOR('n')})"
 )
+
+
+def whose(own: dict | None) -> dict:
+    return {"own": own and own["gstin"], "main": own and own["main"], "stores": own and own["stores"]}
 
 
 def plain(number: str) -> str:
@@ -158,11 +164,11 @@ def key_of(row: dict, number: str | None = None) -> str:
     return f"{row['gstin']}:{row['kind']}:{year_of(row['day'])}:{plain(number or row['number'])}"
 
 
-def portal_rows(caller: Caller) -> list[dict]:
+def portal_rows(caller: Caller, own: dict | None) -> list[dict]:
     """The rows of every month, without those that were amended later."""
     rows = caller.db.execute(
         "SELECT f.month, r.* FROM gst_file_rows r JOIN gst_files f ON f.id = r.file_id "
-        f"WHERE {CURRENT} ORDER BY f.month, r.supplier, r.day, r.number"
+        f"WHERE {CURRENT} ORDER BY f.month, r.supplier, r.day, r.number", whose(own)
     ).fetchall()
     amended, unique = {}, {}
     for row in rows:
@@ -266,7 +272,7 @@ def match(rows: list[dict], documents: list[dict], choices: dict[str, dict]) -> 
             row["state"] = "matched"
 
 
-def our_documents(caller: Caller) -> list[dict]:
+def our_documents(caller: Caller, own: dict | None) -> list[dict]:
     with every_store(caller):
         return caller.db.execute(
             "SELECT d.id, d.kind, d.number, d.party_name, (SELECT p.phone FROM parties p WHERE p.id = d.party_id) AS phone, d.party_gstin, d.supplier_ref, d.taxable, "
@@ -275,19 +281,26 @@ def our_documents(caller: Caller) -> list[dict]:
             # A bill that was sent back in full was a mistake, or its tax is gone.
             "  d.kind = 'purchase' AND coalesce((SELECT sum(r.taxable) FROM documents r "
             "    WHERE r.original_id = d.id AND r.kind = 'purchase_return'), 0) >= d.taxable AS undone "
-            "FROM documents d WHERE d.kind LIKE 'purchase%%' AND d.party_gstin IS NOT NULL "
+            "FROM documents d WHERE d.kind LIKE 'purchase%%' AND d.party_gstin IS NOT NULL AND (%(own)s::text IS NULL OR d.store_id = ANY(%(stores)s::uuid[])) "
             "  AND d.cgst + d.sgst + d.igst > 0 UNION ALL "
             # Rent, courier and phone bills are entered as expenses.
             "SELECT m.id, 'expense', m.category, t.supplier, '', t.gstin, t.bill_number, t.taxable, t.cgst, t.sgst, t.igst, "
             "  t.taxable + t.cgst + t.sgst + t.igst, t.bill_day, false "
             "FROM expense_taxes t JOIN money_entries m ON m.id = t.entry_id "
-            f"WHERE t.gstin IS NOT NULL AND {NOT_CANCELLED} ORDER BY day, number"
+            f"WHERE t.gstin IS NOT NULL AND {NOT_CANCELLED} AND (%(own)s::text IS NULL OR m.store_id = ANY(%(stores)s::uuid[])) UNION ALL "
+            # Goods from a store with another GSTIN. The credit counts once they have arrived.
+            "SELECT t.id, 'transfer', t.number, f.name, '', t.gstin, t.number, w.taxable, w.cgst, w.sgst, w.igst, "
+            "  w.taxable + w.cgst + w.sgst + w.igst, (t.at AT TIME ZONE 'Asia/Kolkata')::date, false "
+            "FROM transfers t JOIN stores f ON f.id = t.from_store JOIN transfer_receipts r ON r.transfer_id = t.id AND NOT r.cancelled "
+            "CROSS JOIN LATERAL (SELECT sum(taxable)::bigint AS taxable, sum(cgst)::bigint AS cgst, sum(sgst)::bigint AS sgst, "
+            "  sum(igst)::bigint AS igst FROM transfer_lines l WHERE l.transfer_id = t.id) w "
+            "WHERE t.to_gstin = %(own)s AND w.cgst + w.sgst + w.igst > 0 ORDER BY day, number", whose(own)
         ).fetchall()
 
 
-def compare(caller: Caller) -> tuple[list[dict], list[dict]]:
+def compare(caller: Caller, own: dict | None) -> tuple[list[dict], list[dict]]:
     """Every row of the portal with its match, and the shop's documents that no row matches."""
-    rows, documents = portal_rows(caller), our_documents(caller)
+    rows, documents = portal_rows(caller, own), our_documents(caller, own)
     choices = {
         row["key"]: row for row in caller.db.execute(
             "SELECT DISTINCT ON (c.key) c.key, c.choice, c.note, c.document_id, u.name AS by, c.at "
@@ -304,16 +317,17 @@ def tax_of(row: dict) -> int:
 
 
 @router.get("/api/gst-match")
-def gst_match(caller: See, month: date | None = None):
+def gst_match(caller: See, month: date | None = None, gstin: str | None = None):
     """One month of the portal's list, next to the shop's own bills. The newest month
     unless another is chosen."""
+    own = chosen(caller, gstin)
     files = caller.db.execute(
         "SELECT f.month, f.made_on, f.at, u.name AS by FROM gst_files f JOIN users u ON u.id = f.user_id "
-        f"WHERE {CURRENT} ORDER BY f.month DESC, f.seq"
+        f"WHERE {CURRENT} ORDER BY f.month DESC, f.seq", whose(own)
     ).fetchall()
     months = list(dict.fromkeys(row["month"] for row in files))
     month = month.replace(day=1) if month else months[0] if months else None
-    rows, missing = compare(caller)
+    rows, missing = compare(caller, own)
     shown = [row for row in rows if row["month"] == month]
     sums = {"claim": 0, "check": 0, "wait": 0, "cannot": 0}
     for row in shown:
@@ -338,13 +352,14 @@ def gst_match(caller: See, month: date | None = None):
             if one["kind"] in OURS["bill"] and not one["undone"] and months[-1] <= one["day"] < end
         ]
     return {
+        "gstins": registrations(caller), "gstin": own and own["gstin"],
         "months": months, "month": month, "rows": shown, "sums": sums, "missing": late,
         # The last day to claim the GST of a financial year is 30 November after it.
         "last_chance": last_chance(missing),
         "missing_tax": sum(sum(one[tax] for tax in TAXES) for one in late),
         "files": [row for row in files if row["month"] == month],
         # For matching by hand.
-        "unmatched": [one for one in missing if month and not one["undone"] and one["kind"] != "expense"],
+        "unmatched": [one for one in missing if month and not one["undone"] and one["kind"] not in ("expense", "transfer")],
     }
 
 
@@ -366,8 +381,8 @@ class Choice(BaseModel):
 
 
 @router.post("/api/gst-match/choices", status_code=204)
-def choose(body: Annotated[list[Choice], Field(min_length=1, max_length=2000)], caller: Edit):
-    rows, missing = compare(caller)
+def choose(body: Annotated[list[Choice], Field(min_length=1, max_length=2000)], caller: Edit, gstin: str | None = None):
+    rows, missing = compare(caller, chosen(caller, gstin))
     known = {row["key"]: row for row in rows}
     free = {one["id"]: one for one in missing}
     for one in body:
@@ -380,7 +395,7 @@ def choose(body: Annotated[list[Choice], Field(min_length=1, max_length=2000)], 
             if not ours or ours["party_gstin"][2:12] != row["gstin"][2:12] or ours["kind"] not in OURS[row["kind"]]:
                 raise HTTPException(422, "Choose a bill of the same supplier that has no match yet")
             del free[one.document_id]
-        if row["ours"] and row["ours"]["kind"] == "expense":
+        if row["ours"] and row["ours"]["kind"] in ("expense", "transfer"):
             one.document_id = None  # It is found again by its number or its amount.
     with caller.db.cursor() as cursor:
         cursor.executemany(
